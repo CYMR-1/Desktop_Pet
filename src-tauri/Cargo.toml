@@ -1,18 +1,18 @@
 [package]
 name = "desktop-pet"
 version = "0.1.1"
-description = "基于 Tauri 2 的轻量级跨平台桌面宠物应用"
+description = "基于 Tauri 2 的 Windows 轻量级桌面宠物应用"
 authors = ["CYMR-1"]
 edition = "2021"
 
 [lib]
 name = "desktop_pet_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = ["tray-icon", "image-png", "macos-private-api"] }
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

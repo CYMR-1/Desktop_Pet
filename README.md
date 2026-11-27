@@ -1,6 +1,6 @@
 # Desktop Pet
 
-基于 **Tauri 2 + React + TypeScript + Vite** 构建的轻量级跨平台桌面宠物应用。
+基于 **Tauri 2 + React + TypeScript + Vite** 构建的 **Windows** 轻量级桌面宠物应用。
 
 ## 核心特性
 
@@ -28,7 +28,7 @@ Desktop_Pet/
 │   └── styles/                # 透明窗口样式与轻量状态动画
 ├── src-tauri/
 │   ├── capabilities/          # Tauri 2 最小权限声明
-│   ├── icons/                 # 跨平台应用图标
+│   ├── icons/                 # Windows 应用与托盘图标
 │   ├── src/                   # Rust 后端命令、系统托盘与热区穿透控制
 │   ├── Cargo.toml             # Rust 依赖配置
 │   └── tauri.conf.json        # Tauri 2 应用与窗口配置
@@ -67,10 +67,7 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 # 运行 Rust 单元测试
 cargo test --manifest-path src-tauri/Cargo.toml
 
-# 打包全平台桌面端安装包
-npm.cmd run tauri build
-
-# 仅打包 Windows NSIS 安装程序（输出至 src-tauri/target/release/bundle/nsis/）
+# 打包 Windows NSIS 安装程序（输出至 src-tauri/target/release/bundle/nsis/，与 tauri build 等效）
 npm.cmd run build:win
 ```
 

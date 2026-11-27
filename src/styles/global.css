@@ -10,7 +10,7 @@ body,
   overflow: hidden;
   user-select: none;
   -webkit-user-select: none;
-  font-family: "Microsoft YaHei UI", "PingFang SC", "Segoe UI", sans-serif;
+  font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif;
 }
 
 * {

@@ -407,7 +407,6 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
 }
 
 /// Tauri 应用入口
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .manage(PetWindowState::default())
