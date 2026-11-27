@@ -1,0 +1,20 @@
+# 项目内部约定文档与临时素材目录（不入库）
+AGENTS.md
+素材/
+
+# 密钥与本地敏感配置
+.env
+.env.*
+*.local.json
+config.local.*
+
+# 依赖与构建产物
+node_modules/
+dist/
+src-tauri/target/
+
+# 临时与系统文件
+*.log
+*.tmp
+.DS_Store
+Thumbs.db

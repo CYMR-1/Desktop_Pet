@@ -1,0 +1,242 @@
+/* 全局透明窗口基底，严禁出现滚动条、背景色或误选文本 */
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+  font-family: "Microsoft YaHei UI", "PingFang SC", "Segoe UI", sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+.pet-stage {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 8px 12px 10px;
+  pointer-events: none;
+}
+
+.bubble-slot {
+  width: 100%;
+  min-height: 62px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  margin-bottom: 6px;
+}
+
+.speech-bubble {
+  pointer-events: auto;
+  max-width: 224px;
+  padding: 7px 11px;
+  border-radius: 12px;
+  background: rgba(24, 24, 30, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
+  color: #f7f7fa;
+  font-size: 12px;
+  line-height: 1.45;
+  text-align: center;
+  animation: bubble-pop 160ms ease-out;
+}
+
+.speech-bubble-text {
+  display: block;
+  word-break: break-word;
+}
+
+.pet-hit-area {
+  pointer-events: auto;
+  width: 186px;
+  height: 196px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: grab;
+  outline: none;
+  transform-origin: center bottom;
+}
+
+.pet-hit-area:active {
+  cursor: grabbing;
+}
+
+.pet-image {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  pointer-events: none;
+  filter: drop-shadow(0 6px 10px rgba(0, 0, 0, 0.22));
+}
+
+/* 状态机对应的轻量 CSS 动效 */
+.pet-state-idle {
+  animation: pet-idle-breathe 3.2s ease-in-out infinite;
+}
+
+.pet-state-walk {
+  animation: pet-walk-step 0.7s ease-in-out infinite;
+}
+
+.pet-state-drag {
+  animation: pet-drag-sway 0.45s ease-in-out infinite alternate;
+}
+
+.pet-state-happy {
+  animation: pet-happy-bounce 0.55s ease-in-out infinite alternate;
+}
+
+.pet-state-sleep {
+  animation: pet-sleep-float 4.2s ease-in-out infinite;
+  opacity: 0.94;
+}
+
+.pet-state-angry {
+  animation: pet-angry-shake 0.18s linear infinite;
+}
+
+.context-menu {
+  pointer-events: auto;
+  position: fixed;
+  z-index: 20;
+  min-width: 158px;
+  padding: 6px;
+  border-radius: 10px;
+  background: rgba(24, 25, 32, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.36);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.context-menu-section-label {
+  padding: 3px 8px 2px;
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.54);
+}
+
+.context-menu-divider {
+  height: 1px;
+  margin: 4px 4px;
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.context-menu-item {
+  width: 100%;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: #f3f4f6;
+  font-size: 12px;
+  line-height: 1.4;
+  padding: 6px 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  cursor: pointer;
+  text-align: left;
+  transition: background-color 120ms ease;
+}
+
+.context-menu-item:hover {
+  background: rgba(255, 255, 255, 0.11);
+}
+
+.context-menu-item.is-active {
+  background: rgba(255, 138, 101, 0.22);
+  color: #ffd8cb;
+}
+
+.context-menu-badge {
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.65);
+}
+
+@keyframes bubble-pop {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes pet-idle-breathe {
+  0%,
+  100% {
+    transform: translateY(0) scaleY(1);
+  }
+  50% {
+    transform: translateY(-2px) scaleY(1.018);
+  }
+}
+
+@keyframes pet-walk-step {
+  0%,
+  100% {
+    transform: translateY(0) rotate(0deg);
+  }
+  25% {
+    transform: translateY(-4px) rotate(-2deg);
+  }
+  75% {
+    transform: translateY(-4px) rotate(2deg);
+  }
+}
+
+@keyframes pet-drag-sway {
+  from {
+    transform: rotate(-4deg) scale(1.03);
+  }
+  to {
+    transform: rotate(4deg) scale(1.03);
+  }
+}
+
+@keyframes pet-happy-bounce {
+  from {
+    transform: translateY(0) scale(1);
+  }
+  to {
+    transform: translateY(-7px) scale(1.03);
+  }
+}
+
+@keyframes pet-sleep-float {
+  0%,
+  100% {
+    transform: translateY(0) scale(0.99);
+  }
+  50% {
+    transform: translateY(2px) scale(1.01);
+  }
+}
+
+@keyframes pet-angry-shake {
+  0% {
+    transform: translateX(-2px) rotate(-1.5deg);
+  }
+  50% {
+    transform: translateX(2px) rotate(1.5deg);
+  }
+  100% {
+    transform: translateX(-2px) rotate(-1.5deg);
+  }
+}
