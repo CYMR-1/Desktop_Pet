@@ -8,6 +8,7 @@ import {
   type AppSettings,
   type InteractiveRect,
   type PetId,
+  type WalkSpeed,
 } from "./core/types";
 import { usePetStateMachine } from "./core/usePetStateMachine";
 import {
@@ -16,11 +17,13 @@ import {
   isTauriRuntime,
   openSettingsWindow,
   resetPetPosition,
+  saveCurrentPetPosition,
   setAlwaysOnTopEnabled,
   setCurrentPet,
   setDraggingState,
   setPassthroughLocked,
   startWindowDragging,
+  stepPetWalk,
   subscribeSettingsChanged,
   subscribeTrayEvents,
   subscribeWindowMoved,
@@ -30,6 +33,12 @@ import {
 const DRAG_THRESHOLD_PX = 5;
 const DRAG_SETTLE_DEBOUNCE_MS = 180;
 const HIT_AREA_PADDING_PX = 2;
+
+const WALK_STEP_CONFIG: Record<WalkSpeed, { stepPx: number; intervalMs: number }> = {
+  slow: { stepPx: 1.4, intervalMs: 70 },
+  normal: { stepPx: 2.4, intervalMs: 60 },
+  fast: { stepPx: 3.8, intervalMs: 55 },
+};
 
 function toInteractiveRect(element: HTMLElement | null): InteractiveRect | null {
   if (!element) {
@@ -57,9 +66,27 @@ export function App() {
   const [showSpeechBubble, setShowSpeechBubble] = useState<boolean>(
     DEFAULT_APP_SETTINGS.showSpeechBubble
   );
+  const [bubbleDurationSeconds, setBubbleDurationSeconds] = useState<number>(
+    DEFAULT_APP_SETTINGS.bubbleDurationSeconds
+  );
   const [idleSleepSeconds, setIdleSleepSeconds] = useState<number>(
     DEFAULT_APP_SETTINGS.idleSleepSeconds
   );
+  const [enableAngryReaction, setEnableAngryReaction] = useState<boolean>(
+    DEFAULT_APP_SETTINGS.enableAngryReaction
+  );
+  const [rememberPosition, setRememberPosition] = useState<boolean>(
+    DEFAULT_APP_SETTINGS.rememberPosition
+  );
+  const [lockPosition, setLockPosition] = useState<boolean>(DEFAULT_APP_SETTINGS.lockPosition);
+  const [flipHorizontal, setFlipHorizontal] = useState<boolean>(
+    DEFAULT_APP_SETTINGS.flipHorizontal
+  );
+  const [autoWalkEnabled, setAutoWalkEnabled] = useState<boolean>(
+    DEFAULT_APP_SETTINGS.autoWalkEnabled
+  );
+  const [walkSpeed, setWalkSpeed] = useState<WalkSpeed>(DEFAULT_APP_SETTINGS.walkSpeed);
+  const [walkFacingLeft, setWalkFacingLeft] = useState<boolean | null>(null);
   const [menuState, setMenuState] = useState<{ open: boolean; x: number; y: number }>({
     open: false,
     x: 0,
@@ -72,6 +99,7 @@ export function App() {
     state,
     bubbleText,
     triggerClickInteraction,
+    setWalking,
     beginDrag,
     endDrag,
     switchPet,
@@ -79,7 +107,9 @@ export function App() {
   } = usePetStateMachine({
     initialPetId: DEFAULT_APP_SETTINGS.petId,
     showSpeechBubble,
+    bubbleDurationSeconds,
     idleSleepSeconds,
+    enableAngryReaction,
   });
 
   const petRef = useRef<HTMLDivElement | null>(null);
@@ -87,10 +117,15 @@ export function App() {
   const menuRef = useRef<HTMLDivElement | null>(null);
 
   const currentPetIdRef = useRef<PetId>(petId);
+  const rememberPositionRef = useRef<boolean>(rememberPosition);
   const isDraggingRef = useRef(false);
   const settleTimerRef = useRef<number | null>(null);
+  const walkDirectionRef = useRef<number>(-1);
+  const stateRef = useRef(state);
 
   currentPetIdRef.current = petId;
+  rememberPositionRef.current = rememberPosition;
+  stateRef.current = state;
 
   const closeMenu = useCallback(() => {
     setMenuState((prev) => (prev.open ? { ...prev, open: false } : prev));
@@ -104,7 +139,14 @@ export function App() {
       setAlwaysOnTop(nextSettings.alwaysOnTop);
       setPassthroughLockedState(nextSettings.passthroughLocked);
       setShowSpeechBubble(nextSettings.showSpeechBubble);
+      setBubbleDurationSeconds(nextSettings.bubbleDurationSeconds);
       setIdleSleepSeconds(nextSettings.idleSleepSeconds);
+      setEnableAngryReaction(nextSettings.enableAngryReaction);
+      setRememberPosition(nextSettings.rememberPosition);
+      setLockPosition(nextSettings.lockPosition);
+      setFlipHorizontal(nextSettings.flipHorizontal);
+      setAutoWalkEnabled(nextSettings.autoWalkEnabled);
+      setWalkSpeed(nextSettings.walkSpeed);
 
       if (nextSettings.passthroughLocked) {
         closeMenu();
@@ -118,7 +160,7 @@ export function App() {
     [closeMenu, switchPet]
   );
 
-  /** 完成拖拽落位并触发显示器工作区边界保护 */
+  /** 完成拖拽落位并触发显示器工作区边界保护及位置记忆 */
   const finishDrag = useCallback(() => {
     if (settleTimerRef.current !== null) {
       window.clearTimeout(settleTimerRef.current);
@@ -130,7 +172,11 @@ export function App() {
     isDraggingRef.current = false;
     endDrag();
     void setDraggingState(false);
-    void clampWindowPosition();
+    void clampWindowPosition().finally(() => {
+      if (rememberPositionRef.current) {
+        void saveCurrentPetPosition();
+      }
+    });
   }, [endDrag]);
 
   const scheduleDragSettle = useCallback(() => {
@@ -248,7 +294,7 @@ export function App() {
       }
     });
 
-    // 响应设置窗口发出的重置主宠物窗口位置请求
+    // 兼容旧事件通知：主窗口响应重置位置
     if (isTauriRuntime()) {
       void listen("pet:request-reset-position", () => {
         void resetPetPosition();
@@ -272,6 +318,100 @@ export function App() {
       }
     };
   }, [applySettings, closeMenu, scheduleDragSettle, switchPet]);
+
+  // 桌面自主漫步调度：仅在允许漫步、未锁定位置、未打开菜单且处于待机/漫步态时生效
+  useEffect(() => {
+    if (!isTauriRuntime() || !autoWalkEnabled || lockPosition || passthroughLocked || menuState.open) {
+      setWalkFacingLeft(null);
+      setWalking(false);
+      return;
+    }
+
+    let cancelled = false;
+    let idleWaitTimer: number | null = null;
+    let walkStopTimer: number | null = null;
+    let stepTimer: number | null = null;
+    let stepping = false;
+
+    const clearWalkTimers = () => {
+      if (idleWaitTimer !== null) {
+        window.clearTimeout(idleWaitTimer);
+        idleWaitTimer = null;
+      }
+      if (walkStopTimer !== null) {
+        window.clearTimeout(walkStopTimer);
+        walkStopTimer = null;
+      }
+      if (stepTimer !== null) {
+        window.clearInterval(stepTimer);
+        stepTimer = null;
+      }
+    };
+
+    const scheduleNextWalk = () => {
+      if (cancelled) {
+        return;
+      }
+      const waitMs = 8000 + Math.floor(Math.random() * 9000);
+      idleWaitTimer = window.setTimeout(() => {
+        idleWaitTimer = null;
+        if (cancelled || isDraggingRef.current || stateRef.current !== "idle") {
+          scheduleNextWalk();
+          return;
+        }
+
+        // 随机选择起步方向并切换漫步动画
+        walkDirectionRef.current = Math.random() < 0.5 ? -1 : 1;
+        setWalkFacingLeft(walkDirectionRef.current > 0);
+        setWalking(true);
+
+        const speedCfg = WALK_STEP_CONFIG[walkSpeed];
+        stepTimer = window.setInterval(() => {
+          if (cancelled || stepping || isDraggingRef.current || stateRef.current !== "walk") {
+            return;
+          }
+          stepping = true;
+          void stepPetWalk(walkDirectionRef.current, speedCfg.stepPx)
+            .then((result) => {
+              if (cancelled) {
+                return;
+              }
+              if (result.hitEdge) {
+                walkDirectionRef.current = result.direction;
+                setWalkFacingLeft(walkDirectionRef.current > 0);
+              }
+            })
+            .finally(() => {
+              stepping = false;
+            });
+        }, speedCfg.intervalMs);
+
+        const durationMs = 3000 + Math.floor(Math.random() * 2800);
+        walkStopTimer = window.setTimeout(() => {
+          if (stepTimer !== null) {
+            window.clearInterval(stepTimer);
+            stepTimer = null;
+          }
+          walkStopTimer = null;
+          setWalkFacingLeft(null);
+          setWalking(false);
+          if (rememberPositionRef.current) {
+            void saveCurrentPetPosition();
+          }
+          scheduleNextWalk();
+        }, durationMs);
+      }, waitMs);
+    };
+
+    scheduleNextWalk();
+
+    return () => {
+      cancelled = true;
+      clearWalkTimers();
+      setWalkFacingLeft(null);
+      setWalking(false);
+    };
+  }, [autoWalkEnabled, lockPosition, menuState.open, passthroughLocked, setWalking, walkSpeed]);
 
   useEffect(() => {
     if (!menuState.open) {
@@ -304,6 +444,7 @@ export function App() {
 
     event.preventDefault();
     closeMenu();
+    setWalkFacingLeft(null);
     wakeUp();
 
     const startX = event.clientX;
@@ -317,7 +458,7 @@ export function App() {
     };
 
     const handlePointerMove = (moveEvent: PointerEvent) => {
-      if (dragInitiated) {
+      if (dragInitiated || lockPosition) {
         return;
       }
       const deltaX = moveEvent.clientX - startX;
@@ -358,6 +499,7 @@ export function App() {
 
   const handlePetContextMenu = (event: React.MouseEvent<HTMLDivElement>) => {
     event.preventDefault();
+    setWalkFacingLeft(null);
     wakeUp();
     setMenuState({
       open: true,
@@ -399,6 +541,8 @@ export function App() {
     "--pet-opacity": String(opacity),
   } as CSSProperties;
 
+  const effectiveFacingLeft = state === "walk" && walkFacingLeft !== null ? walkFacingLeft : flipHorizontal;
+
   return (
     <main
       className="pet-stage"
@@ -413,6 +557,8 @@ export function App() {
         ref={petRef}
         profile={profile}
         state={state}
+        facingLeft={effectiveFacingLeft}
+        lockedPosition={lockPosition}
         onPointerDown={handlePetPointerDown}
         onContextMenu={handlePetContextMenu}
       />

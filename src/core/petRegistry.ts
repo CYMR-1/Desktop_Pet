@@ -3,12 +3,12 @@ import hutaoDrag from "../assets/pets/hutao/drag.png";
 import hutaoHappy from "../assets/pets/hutao/happy.png";
 import hutaoIdle from "../assets/pets/hutao/idle.png";
 import hutaoSleep from "../assets/pets/hutao/sleep.png";
-import hutaoWalk from "../assets/pets/hutao/walk.png";
+import hutaoWalk from "../assets/pets/hutao/walk.gif";
 
 import odetteDrag from "../assets/pets/odette/drag.png";
 import odetteHappy from "../assets/pets/odette/happy.png";
 import odetteIdle from "../assets/pets/odette/idle.png";
-import odetteWalk from "../assets/pets/odette/walk.png";
+import odetteWalk from "../assets/pets/odette/walk.gif";
 
 import type { PetAssetConfig, PetId, PetProfile, PetState } from "./types";
 
@@ -39,7 +39,7 @@ export const PET_REGISTRY: Record<PetId, PetProfile> = {
     name: "奥黛塔",
     assets: {
       idle: { src: odetteIdle, alt: "奥黛塔待机" },
-      walk: { src: odetteWalk, alt: "奥黛塔堆雪人" },
+      walk: { src: odetteWalk, alt: "奥黛塔漫步" },
       drag: { src: odetteDrag, alt: "奥黛塔被拎起" },
       happy: { src: odetteHappy, alt: "奥黛塔谢幕" },
     },

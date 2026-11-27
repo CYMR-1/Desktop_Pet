@@ -7,6 +7,7 @@ import {
   type InteractiveRect,
   type PetId,
   type SettingsPayload,
+  type WalkStepResult,
 } from "./types";
 
 const LOCAL_PREVIEW_STORAGE_KEY = "desktop-pet.preview-settings";
@@ -82,12 +83,47 @@ export async function clampWindowPosition(): Promise<void> {
   await invoke("clamp_window_position");
 }
 
+/** 保存主宠物窗口当前桌面坐标（供下次启动恢复） */
+export async function saveCurrentPetPosition(): Promise<void> {
+  if (!isTauriRuntime()) {
+    return;
+  }
+  await invoke("save_current_pet_position");
+}
+
+/** 执行一次自主漫步位移（自动限制在当前显示器工作区内） */
+export async function stepPetWalk(
+  direction: number,
+  stepLogicalPx: number
+): Promise<WalkStepResult> {
+  if (!isTauriRuntime()) {
+    return { moved: false, hitEdge: false, direction };
+  }
+  return invoke<WalkStepResult>("step_pet_walk", { direction, stepLogicalPx });
+}
+
 /** 将宠物窗口重置到工作区右下角 */
 export async function resetPetPosition(): Promise<void> {
   if (!isTauriRuntime()) {
     return;
   }
   await invoke("reset_pet_position");
+}
+
+/** 切换主宠物窗口显示或隐藏，返回切换后的可见状态 */
+export async function togglePetVisibility(): Promise<boolean> {
+  if (!isTauriRuntime()) {
+    return true;
+  }
+  return invoke<boolean>("toggle_pet_visibility");
+}
+
+/** 查询主宠物窗口当前是否可见 */
+export async function getPetVisibility(): Promise<boolean> {
+  if (!isTauriRuntime()) {
+    return true;
+  }
+  return invoke<boolean>("get_pet_visibility");
 }
 
 /** 查询当前窗口是否置顶 */
@@ -127,10 +163,28 @@ export async function setCurrentPet(petId: PetId): Promise<AppSettings> {
 /** 打开或聚焦独立设置窗口 */
 export async function openSettingsWindow(): Promise<void> {
   if (!isTauriRuntime()) {
-    window.open("?window=settings", "_blank", "width=760,height=540");
+    window.open("?window=settings", "desktop-pet-settings", "width=780,height=560");
     return;
   }
   await invoke("open_settings_window");
+}
+
+/** 安全关闭（隐藏）独立设置窗口 */
+export async function closeSettingsWindow(): Promise<void> {
+  if (!isTauriRuntime()) {
+    window.close();
+    return;
+  }
+  await invoke("close_settings_window");
+}
+
+/** 安全退出整个 Desktop Pet 应用程序 */
+export async function exitApp(): Promise<void> {
+  if (!isTauriRuntime()) {
+    window.close();
+    return;
+  }
+  await invoke("exit_app");
 }
 
 /** 获取当前配置与版本、配置路径元信息 */

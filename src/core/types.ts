@@ -4,6 +4,9 @@ export type PetId = "hutao" | "odette";
 /** 宠物行为状态（与渲染层解耦，便于后续切换序列帧或 Live2D） */
 export type PetState = "idle" | "walk" | "drag" | "happy" | "sleep" | "angry";
 
+/** 自主漫步速度档位 */
+export type WalkSpeed = "slow" | "normal" | "fast";
+
 /** 单个状态的贴图资源配置 */
 export interface PetAssetConfig {
   src: string;
@@ -28,6 +31,13 @@ export interface InteractiveRect {
   height: number;
 }
 
+/** 自主漫步单步执行结果 */
+export interface WalkStepResult {
+  moved: boolean;
+  hitEdge: boolean;
+  direction: number;
+}
+
 /** 预留的大模型对话配置（仅保存在本机用户配置目录） */
 export interface LlmSettings {
   enabled: boolean;
@@ -47,6 +57,17 @@ export interface AppSettings {
   passthroughLocked: boolean;
   showSpeechBubble: boolean;
   idleSleepSeconds: number;
+  autoStart: boolean;
+  startMinimized: boolean;
+  rememberPosition: boolean;
+  lastX: number | null;
+  lastY: number | null;
+  lockPosition: boolean;
+  flipHorizontal: boolean;
+  autoWalkEnabled: boolean;
+  walkSpeed: WalkSpeed;
+  bubbleDurationSeconds: number;
+  enableAngryReaction: boolean;
   llm: LlmSettings;
 }
 
@@ -67,6 +88,17 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   passthroughLocked: false,
   showSpeechBubble: true,
   idleSleepSeconds: 45,
+  autoStart: false,
+  startMinimized: false,
+  rememberPosition: true,
+  lastX: null,
+  lastY: null,
+  lockPosition: false,
+  flipHorizontal: false,
+  autoWalkEnabled: true,
+  walkSpeed: "normal",
+  bubbleDurationSeconds: 3,
+  enableAngryReaction: true,
   llm: {
     enabled: false,
     baseUrl: "",

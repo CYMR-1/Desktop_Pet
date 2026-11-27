@@ -1,4 +1,3 @@
-import { emitTo } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { PET_LIST, PET_REGISTRY } from "../core/petRegistry";
 import {
@@ -6,16 +5,22 @@ import {
   type AppSettings,
   type LlmSettings,
   type PetId,
+  type WalkSpeed,
 } from "../core/types";
 import {
+  closeSettingsWindow,
+  exitApp,
+  getPetVisibility,
   getSettings,
   isTauriRuntime,
+  resetPetPosition,
   resetSettings,
   saveSettings,
   subscribeSettingsChanged,
+  togglePetVisibility,
 } from "../core/windowController";
 
-type SettingsSection = "appearance" | "behavior" | "llm" | "about";
+type SettingsSection = "general" | "appearance" | "behavior" | "llm" | "about";
 
 interface IdleSleepOption {
   value: number;
@@ -29,6 +34,18 @@ const IDLE_SLEEP_OPTIONS: IdleSleepOption[] = [
   { value: 60, label: "60 秒" },
   { value: 120, label: "120 秒" },
   { value: 300, label: "300 秒" },
+];
+
+const BUBBLE_DURATION_OPTIONS: IdleSleepOption[] = [
+  { value: 2, label: "2 秒" },
+  { value: 3, label: "3 秒" },
+  { value: 5, label: "5 秒" },
+];
+
+const WALK_SPEED_OPTIONS: { value: WalkSpeed; label: string }[] = [
+  { value: "slow", label: "慢速" },
+  { value: "normal", label: "适中" },
+  { value: "fast", label: "轻快" },
 ];
 
 const PET_TAGLINES: Record<PetId, string> = {
@@ -47,14 +64,19 @@ interface NavItemConfig {
 
 const NAV_ITEMS: NavItemConfig[] = [
   {
+    id: "general",
+    label: "常规",
+    subtitle: "管理开机启动、托盘行为、桌面位置记忆与快捷控制",
+  },
+  {
     id: "appearance",
     label: "外观与角色",
-    subtitle: "切换当前陪伴角色，调节桌面显示尺寸与透明度",
+    subtitle: "切换当前陪伴角色，调节桌面显示尺寸、透明度与朝向",
   },
   {
     id: "behavior",
-    label: "行为与窗口",
-    subtitle: "管理置顶、鼠标穿透、台词气泡与闲置打盹策略",
+    label: "行为与互动",
+    subtitle: "管理置顶、鼠标穿透、自主漫步速度与台词互动反应",
   },
   {
     id: "llm",
@@ -64,13 +86,27 @@ const NAV_ITEMS: NavItemConfig[] = [
   {
     id: "about",
     label: "关于与维护",
-    subtitle: "查看版本、本机配置文件路径及恢复默认设置",
+    subtitle: "查看版本、本机配置文件路径、恢复默认或退出程序",
   },
 ];
 
 /** 导航图标（轻量内联 SVG，避免外部图标依赖） */
 function SectionIcon({ section }: { section: SettingsSection }) {
   switch (section) {
+    case "general":
+      return (
+        <svg className="settings-nav-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+          <path
+            d="M4 5.5h12M4 10h12M4 14.5h12"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+          />
+          <circle cx="7" cy="5.5" r="1.35" fill="currentColor" />
+          <circle cx="13" cy="10" r="1.35" fill="currentColor" />
+          <circle cx="8.5" cy="14.5" r="1.35" fill="currentColor" />
+        </svg>
+      );
     case "appearance":
       return (
         <svg className="settings-nav-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
@@ -133,8 +169,9 @@ function SectionIcon({ section }: { section: SettingsSection }) {
 
 /** 独立 Tauri 2 设置窗口组件 */
 export function SettingsWindow() {
-  const [activeSection, setActiveSection] = useState<SettingsSection>("appearance");
+  const [activeSection, setActiveSection] = useState<SettingsSection>("general");
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_APP_SETTINGS);
+  const [petVisible, setPetVisible] = useState(true);
   const [llmDraft, setLlmDraft] = useState<LlmSettings>(DEFAULT_APP_SETTINGS.llm);
   const [llmDirty, setLlmDirty] = useState(false);
   const [showApiKey, setShowApiKey] = useState(false);
@@ -151,6 +188,7 @@ export function SettingsWindow() {
   const [resetting, setResetting] = useState(false);
   const [toastText, setToastText] = useState<string | null>(null);
 
+  const settingsRef = useRef<AppSettings>(DEFAULT_APP_SETTINGS);
   const savedLlmRef = useRef<LlmSettings>(DEFAULT_APP_SETTINGS.llm);
   const llmDirtyRef = useRef(false);
   const saveTimerRef = useRef<number | null>(null);
@@ -158,6 +196,7 @@ export function SettingsWindow() {
   const toastTimerRef = useRef<number | null>(null);
   const copyTimerRef = useRef<number | null>(null);
 
+  settingsRef.current = settings;
   llmDirtyRef.current = llmDirty;
 
   const showToast = useCallback((message: string) => {
@@ -171,7 +210,7 @@ export function SettingsWindow() {
     }, TOAST_DURATION_MS);
   }, []);
 
-  /** 通过 120ms 防抖自动保存外观与行为变更（绝不附带未保存的 AI 草稿） */
+  /** 通过 120ms 防抖自动保存常规/外观/行为变更（绝不附带未保存的 AI 草稿） */
   const scheduleAutoSave = useCallback(
     (nextSettings: AppSettings) => {
       const payloadToSave: AppSettings = {
@@ -194,24 +233,30 @@ export function SettingsWindow() {
         void saveSettings(target)
           .then((saved) => {
             savedLlmRef.current = saved.llm;
+            settingsRef.current = saved;
+            setSettings(saved);
             showToast("已保存");
           })
-          .catch(() => {
-            showToast("保存失败，请重试");
+          .catch((error: unknown) => {
+            const reason = error instanceof Error ? error.message : String(error);
+            showToast(reason || "保存失败，请重试");
+            void getSettings().then((payload) => {
+              settingsRef.current = payload.settings;
+              setSettings(payload.settings);
+            });
           });
       }, AUTO_SAVE_DEBOUNCE_MS);
     },
     [showToast]
   );
 
-  /** 更新外观与行为配置并触发防抖自动保存 */
-  const updateAppearanceOrBehavior = useCallback(
+  /** 更新常规/外观/行为配置并触发防抖自动保存 */
+  const updateNonLlmSettings = useCallback(
     (updater: (prev: AppSettings) => AppSettings) => {
-      setSettings((prev) => {
-        const next = updater(prev);
-        scheduleAutoSave(next);
-        return next;
-      });
+      const next = updater(settingsRef.current);
+      settingsRef.current = next;
+      setSettings(next);
+      scheduleAutoSave(next);
     },
     [scheduleAutoSave]
   );
@@ -220,11 +265,20 @@ export function SettingsWindow() {
     let disposed = false;
     let unlistenSettings: () => void = () => {};
 
-    // 初始化读取完整配置与元信息
+    const syncVisibility = () => {
+      void getPetVisibility().then((visible) => {
+        if (!disposed) {
+          setPetVisible(visible);
+        }
+      });
+    };
+
+    // 初始化读取完整配置、宠物可见状态与元信息
     void getSettings().then((payload) => {
       if (disposed) {
         return;
       }
+      settingsRef.current = payload.settings;
       setSettings(payload.settings);
       savedLlmRef.current = payload.settings.llm;
       setLlmDraft(payload.settings.llm);
@@ -232,25 +286,16 @@ export function SettingsWindow() {
       setAppVersion(payload.appVersion);
       setConfigPath(payload.configPath);
     });
+    syncVisibility();
 
-    // 订阅配置广播：实时同步外观与行为，但严禁覆盖用户未保存的 AI 表单草稿
+    // 订阅配置广播：实时同步常规/外观/行为，但严禁覆盖用户未保存的 AI 表单草稿
     void subscribeSettingsChanged((incoming) => {
       if (disposed) {
         return;
       }
       savedLlmRef.current = incoming.llm;
-      setSettings((prev) => ({
-        ...prev,
-        schemaVersion: incoming.schemaVersion,
-        petId: incoming.petId,
-        scale: incoming.scale,
-        opacity: incoming.opacity,
-        alwaysOnTop: incoming.alwaysOnTop,
-        passthroughLocked: incoming.passthroughLocked,
-        showSpeechBubble: incoming.showSpeechBubble,
-        idleSleepSeconds: incoming.idleSleepSeconds,
-        llm: incoming.llm,
-      }));
+      settingsRef.current = incoming;
+      setSettings(incoming);
       if (!llmDirtyRef.current) {
         setLlmDraft(incoming.llm);
       }
@@ -262,9 +307,12 @@ export function SettingsWindow() {
       }
     });
 
+    window.addEventListener("focus", syncVisibility);
+
     return () => {
       disposed = true;
       unlistenSettings();
+      window.removeEventListener("focus", syncVisibility);
       if (saveTimerRef.current !== null) {
         window.clearTimeout(saveTimerRef.current);
         saveTimerRef.current = null;
@@ -304,18 +352,47 @@ export function SettingsWindow() {
     ];
   }, [settings.idleSleepSeconds]);
 
+  const bubbleDurationOptions = useMemo(() => {
+    const exists = BUBBLE_DURATION_OPTIONS.some(
+      (opt) => opt.value === settings.bubbleDurationSeconds
+    );
+    if (exists) {
+      return BUBBLE_DURATION_OPTIONS;
+    }
+    return [
+      ...BUBBLE_DURATION_OPTIONS,
+      {
+        value: settings.bubbleDurationSeconds,
+        label: `${settings.bubbleDurationSeconds} 秒（自定义）`,
+      },
+    ];
+  }, [settings.bubbleDurationSeconds]);
+
   const handleResetPetPosition = async () => {
     if (isTauriRuntime()) {
       try {
-        // 通知主宠物窗口在自身上下文中执行重置，避免移动当前设置窗口
-        await emitTo("main", "pet:request-reset-position");
-        showToast("已重置宠物位置");
+        await resetPetPosition();
+        showToast("已重置宠物到右下角");
       } catch {
         showToast("重置位置失败");
       }
       return;
     }
     showToast("浏览器预览模式无法移动桌面窗口");
+  };
+
+  const handleTogglePetVisibility = async () => {
+    if (!isTauriRuntime()) {
+      setPetVisible((prev) => !prev);
+      return;
+    }
+    try {
+      const nextVisible = await togglePetVisibility();
+      setPetVisible(nextVisible);
+      showToast(nextVisible ? "已显示宠物" : "已隐藏到系统托盘");
+    } catch {
+      showToast("切换显示状态失败");
+    }
   };
 
   const updateLlmField = <K extends keyof LlmSettings>(key: K, value: LlmSettings[K]) => {
@@ -330,7 +407,6 @@ export function SettingsWindow() {
       return;
     }
 
-    // 取消挂起的自动保存，合并最新外观/行为与 AI 草稿一次性保存
     if (saveTimerRef.current !== null) {
       window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
@@ -342,7 +418,7 @@ export function SettingsWindow() {
 
     try {
       const saved = await saveSettings({
-        ...settings,
+        ...settingsRef.current,
         llm: {
           ...llmDraft,
           baseUrl: llmDraft.baseUrl.trim(),
@@ -350,6 +426,7 @@ export function SettingsWindow() {
         },
       });
       savedLlmRef.current = saved.llm;
+      settingsRef.current = saved;
       setSettings(saved);
       setLlmDraft(saved.llm);
       setLlmDirty(false);
@@ -403,6 +480,7 @@ export function SettingsWindow() {
     try {
       const defaults = await resetSettings();
       savedLlmRef.current = defaults.llm;
+      settingsRef.current = defaults;
       setSettings(defaults);
       setLlmDraft(defaults.llm);
       setLlmDirty(false);
@@ -455,9 +533,25 @@ export function SettingsWindow() {
           })}
         </nav>
 
-        <div className="sidebar-footer">
-          <span className="sidebar-footer-dot" aria-hidden="true" />
-          <span>Windows 桌面工坊</span>
+        <div className="sidebar-actions">
+          <button
+            type="button"
+            className="settings-btn settings-sidebar-btn"
+            onClick={() => {
+              void closeSettingsWindow();
+            }}
+          >
+            关闭设置
+          </button>
+          <button
+            type="button"
+            className="settings-btn settings-btn-danger settings-sidebar-btn"
+            onClick={() => {
+              void exitApp();
+            }}
+          >
+            退出程序
+          </button>
         </div>
       </aside>
 
@@ -466,6 +560,141 @@ export function SettingsWindow() {
           <h1 className="settings-title">{activeNavMeta.label}</h1>
           <p className="settings-subtitle">{activeNavMeta.subtitle}</p>
         </header>
+
+        {activeSection === "general" && (
+          <div className="settings-section">
+            <div className="settings-row">
+              <div className="settings-row-info">
+                <div className="settings-label">开机自动启动</div>
+                <div className="settings-desc">
+                  登录 Windows 时自动运行 Desktop Pet（写入当前用户启动项，免管理员权限）
+                </div>
+              </div>
+              <div className="settings-row-control">
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={settings.autoStart}
+                  aria-label="开机自动启动"
+                  className={`settings-switch ${settings.autoStart ? "is-checked" : ""}`}
+                  onClick={() =>
+                    updateNonLlmSettings((prev) => ({
+                      ...prev,
+                      autoStart: !prev.autoStart,
+                    }))
+                  }
+                >
+                  <span className="settings-switch-thumb" />
+                </button>
+              </div>
+            </div>
+
+            <div className="settings-row">
+              <div className="settings-row-info">
+                <div className="settings-label">启动时隐藏到系统托盘</div>
+                <div className="settings-desc">
+                  程序启动后默认隐身驻留右下角系统托盘，点击托盘图标即可召唤宠物
+                </div>
+              </div>
+              <div className="settings-row-control">
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={settings.startMinimized}
+                  aria-label="启动时隐藏到系统托盘"
+                  className={`settings-switch ${settings.startMinimized ? "is-checked" : ""}`}
+                  onClick={() =>
+                    updateNonLlmSettings((prev) => ({
+                      ...prev,
+                      startMinimized: !prev.startMinimized,
+                    }))
+                  }
+                >
+                  <span className="settings-switch-thumb" />
+                </button>
+              </div>
+            </div>
+
+            <div className="settings-row">
+              <div className="settings-row-info">
+                <div className="settings-label">记住上次桌面位置</div>
+                <div className="settings-desc">
+                  自动记录宠物在桌面上的停留坐标，下次启动时恢复原位（关闭则每次回到右下角）
+                </div>
+              </div>
+              <div className="settings-row-control">
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={settings.rememberPosition}
+                  aria-label="记住上次桌面位置"
+                  className={`settings-switch ${settings.rememberPosition ? "is-checked" : ""}`}
+                  onClick={() =>
+                    updateNonLlmSettings((prev) => ({
+                      ...prev,
+                      rememberPosition: !prev.rememberPosition,
+                    }))
+                  }
+                >
+                  <span className="settings-switch-thumb" />
+                </button>
+              </div>
+            </div>
+
+            <div className="settings-row">
+              <div className="settings-row-info">
+                <div className="settings-label">锁定桌面位置</div>
+                <div className="settings-desc">
+                  开启后禁止左键拖拽移动并暂停自主漫步，避免误拖宠物，点击互动与右键菜单仍可用
+                </div>
+              </div>
+              <div className="settings-row-control">
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={settings.lockPosition}
+                  aria-label="锁定桌面位置"
+                  className={`settings-switch ${settings.lockPosition ? "is-checked" : ""}`}
+                  onClick={() =>
+                    updateNonLlmSettings((prev) => ({
+                      ...prev,
+                      lockPosition: !prev.lockPosition,
+                    }))
+                  }
+                >
+                  <span className="settings-switch-thumb" />
+                </button>
+              </div>
+            </div>
+
+            <div className="settings-row">
+              <div className="settings-row-info">
+                <div className="settings-label">快捷控制</div>
+                <div className="settings-desc">快速隐藏/显示桌面上的宠物，或将宠物归位至右下角</div>
+              </div>
+              <div className="settings-row-control">
+                <button
+                  type="button"
+                  className="settings-btn"
+                  onClick={() => {
+                    void handleTogglePetVisibility();
+                  }}
+                >
+                  {petVisible ? "隐藏宠物" : "显示宠物"}
+                </button>
+                <button
+                  type="button"
+                  className="settings-btn"
+                  onClick={() => {
+                    void handleResetPetPosition();
+                  }}
+                >
+                  重置到右下角
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
         {activeSection === "appearance" && (
           <div className="settings-section">
@@ -484,11 +713,12 @@ export function SettingsWindow() {
                       role="radio"
                       aria-checked={selected}
                       className={`pet-choice-card ${selected ? "is-selected" : ""}`}
-                      onClick={() =>
-                        updateAppearanceOrBehavior((prev) =>
-                          prev.petId === pet.id ? prev : { ...prev, petId: pet.id }
-                        )
-                      }
+                      onClick={() => {
+                        if (selected) {
+                          return;
+                        }
+                        updateNonLlmSettings((prev) => ({ ...prev, petId: pet.id }));
+                      }}
                     >
                       <div className="pet-choice-figure">
                         <img
@@ -528,7 +758,7 @@ export function SettingsWindow() {
                   value={scalePercent}
                   onChange={(event) => {
                     const nextScale = Number(event.target.value) / 100;
-                    updateAppearanceOrBehavior((prev) => ({ ...prev, scale: nextScale }));
+                    updateNonLlmSettings((prev) => ({ ...prev, scale: nextScale }));
                   }}
                 />
                 <span className="settings-metric">{scalePercent}%</span>
@@ -537,7 +767,7 @@ export function SettingsWindow() {
                   className="settings-btn settings-btn-ghost"
                   disabled={scalePercent === 100}
                   onClick={() =>
-                    updateAppearanceOrBehavior((prev) => ({ ...prev, scale: 1 }))
+                    updateNonLlmSettings((prev) => ({ ...prev, scale: 1 }))
                   }
                 >
                   恢复 100%
@@ -563,10 +793,34 @@ export function SettingsWindow() {
                   value={opacityPercent}
                   onChange={(event) => {
                     const nextOpacity = Number(event.target.value) / 100;
-                    updateAppearanceOrBehavior((prev) => ({ ...prev, opacity: nextOpacity }));
+                    updateNonLlmSettings((prev) => ({ ...prev, opacity: nextOpacity }));
                   }}
                 />
                 <span className="settings-metric">{opacityPercent}%</span>
+              </div>
+            </div>
+
+            <div className="settings-row">
+              <div className="settings-row-info">
+                <div className="settings-label">默认水平镜像翻转</div>
+                <div className="settings-desc">在待机、开心与交互状态时左右翻转宠物朝向</div>
+              </div>
+              <div className="settings-row-control">
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={settings.flipHorizontal}
+                  aria-label="默认水平镜像翻转"
+                  className={`settings-switch ${settings.flipHorizontal ? "is-checked" : ""}`}
+                  onClick={() =>
+                    updateNonLlmSettings((prev) => ({
+                      ...prev,
+                      flipHorizontal: !prev.flipHorizontal,
+                    }))
+                  }
+                >
+                  <span className="settings-switch-thumb" />
+                </button>
               </div>
             </div>
           </div>
@@ -587,7 +841,7 @@ export function SettingsWindow() {
                   aria-label="窗口置顶"
                   className={`settings-switch ${settings.alwaysOnTop ? "is-checked" : ""}`}
                   onClick={() =>
-                    updateAppearanceOrBehavior((prev) => ({
+                    updateNonLlmSettings((prev) => ({
                       ...prev,
                       alwaysOnTop: !prev.alwaysOnTop,
                     }))
@@ -613,7 +867,7 @@ export function SettingsWindow() {
                   aria-label="锁定鼠标穿透"
                   className={`settings-switch ${settings.passthroughLocked ? "is-checked" : ""}`}
                   onClick={() =>
-                    updateAppearanceOrBehavior((prev) => ({
+                    updateNonLlmSettings((prev) => ({
                       ...prev,
                       passthroughLocked: !prev.passthroughLocked,
                     }))
@@ -621,6 +875,67 @@ export function SettingsWindow() {
                 >
                   <span className="settings-switch-thumb" />
                 </button>
+              </div>
+            </div>
+
+            <div className="settings-row">
+              <div className="settings-row-info">
+                <div className="settings-label">桌面自主漫步</div>
+                <div className="settings-desc">
+                  待机空闲时在当前显示器工作区内偶尔散步（开启「锁定桌面位置」时会自动暂停）
+                </div>
+              </div>
+              <div className="settings-row-control">
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={settings.autoWalkEnabled}
+                  aria-label="桌面自主漫步"
+                  className={`settings-switch ${settings.autoWalkEnabled ? "is-checked" : ""}`}
+                  onClick={() =>
+                    updateNonLlmSettings((prev) => ({
+                      ...prev,
+                      autoWalkEnabled: !prev.autoWalkEnabled,
+                    }))
+                  }
+                >
+                  <span className="settings-switch-thumb" />
+                </button>
+              </div>
+            </div>
+
+            <div className="settings-row">
+              <div className="settings-row-info">
+                <div className="settings-label">漫步移动速度</div>
+                <div className="settings-desc">调整宠物自主在桌面上走动时的步伐节奏</div>
+              </div>
+              <div className="settings-row-control">
+                <div className="settings-segmented" role="radiogroup" aria-label="漫步移动速度">
+                  {WALK_SPEED_OPTIONS.map((option) => {
+                    const active = settings.walkSpeed === option.value;
+                    return (
+                      <button
+                        key={option.value}
+                        type="button"
+                        role="radio"
+                        aria-checked={active}
+                        className={`settings-segment-btn ${active ? "is-active" : ""}`}
+                        disabled={!settings.autoWalkEnabled}
+                        onClick={() => {
+                          if (active) {
+                            return;
+                          }
+                          updateNonLlmSettings((prev) => ({
+                            ...prev,
+                            walkSpeed: option.value,
+                          }));
+                        }}
+                      >
+                        {option.label}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             </div>
 
@@ -637,9 +952,63 @@ export function SettingsWindow() {
                   aria-label="显示互动台词气泡"
                   className={`settings-switch ${settings.showSpeechBubble ? "is-checked" : ""}`}
                   onClick={() =>
-                    updateAppearanceOrBehavior((prev) => ({
+                    updateNonLlmSettings((prev) => ({
                       ...prev,
                       showSpeechBubble: !prev.showSpeechBubble,
+                    }))
+                  }
+                >
+                  <span className="settings-switch-thumb" />
+                </button>
+              </div>
+            </div>
+
+            <div className="settings-row">
+              <div className="settings-row-info">
+                <label className="settings-label" htmlFor="bubble-duration-select">
+                  台词气泡显示时长
+                </label>
+                <div className="settings-desc">互动台词弹出后自动淡出隐藏的停留时间</div>
+              </div>
+              <div className="settings-row-control">
+                <select
+                  id="bubble-duration-select"
+                  className="settings-select"
+                  disabled={!settings.showSpeechBubble}
+                  value={settings.bubbleDurationSeconds}
+                  onChange={(event) => {
+                    const seconds = Number(event.target.value);
+                    updateNonLlmSettings((prev) => ({
+                      ...prev,
+                      bubbleDurationSeconds: seconds,
+                    }));
+                  }}
+                >
+                  {bubbleDurationOptions.map((option) => (
+                    <option key={option.value} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="settings-row">
+              <div className="settings-row-info">
+                <div className="settings-label">连续点击触发「生气」反应</div>
+                <div className="settings-desc">3 秒内连续点击 4 次以上会生气吐槽，关闭则始终保持开心反应</div>
+              </div>
+              <div className="settings-row-control">
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={settings.enableAngryReaction}
+                  aria-label="连续点击触发生气反应"
+                  className={`settings-switch ${settings.enableAngryReaction ? "is-checked" : ""}`}
+                  onClick={() =>
+                    updateNonLlmSettings((prev) => ({
+                      ...prev,
+                      enableAngryReaction: !prev.enableAngryReaction,
                     }))
                   }
                 >
@@ -662,7 +1031,7 @@ export function SettingsWindow() {
                   value={settings.idleSleepSeconds}
                   onChange={(event) => {
                     const seconds = Number(event.target.value);
-                    updateAppearanceOrBehavior((prev) => ({
+                    updateNonLlmSettings((prev) => ({
                       ...prev,
                       idleSleepSeconds: seconds,
                     }));
@@ -674,24 +1043,6 @@ export function SettingsWindow() {
                     </option>
                   ))}
                 </select>
-              </div>
-            </div>
-
-            <div className="settings-row">
-              <div className="settings-row-info">
-                <div className="settings-label">桌面位置校准</div>
-                <div className="settings-desc">宠物被拖离视野或更换显示器分辨率后，可一键归位</div>
-              </div>
-              <div className="settings-row-control">
-                <button
-                  type="button"
-                  className="settings-btn"
-                  onClick={() => {
-                    void handleResetPetPosition();
-                  }}
-                >
-                  重置宠物到右下角
-                </button>
               </div>
             </div>
           </div>
@@ -857,11 +1208,11 @@ export function SettingsWindow() {
               <div className="settings-desc">所有个性化配置与密钥均仅保存在此本机路径下</div>
             </div>
 
-            <div className="settings-row settings-row-danger">
+            <div className="settings-row">
               <div className="settings-row-info">
                 <div className="settings-label">恢复默认设置</div>
                 <div className="settings-desc">
-                  将角色、缩放、透明度、窗口行为与 AI 配置全部重置为初始默认值
+                  将常规、外观、行为与 AI 配置全部重置为初始默认值
                 </div>
               </div>
               <div className="settings-row-control">
@@ -896,6 +1247,24 @@ export function SettingsWindow() {
                     </button>
                   </div>
                 )}
+              </div>
+            </div>
+
+            <div className="settings-row settings-row-danger">
+              <div className="settings-row-info">
+                <div className="settings-label">退出 Desktop Pet</div>
+                <div className="settings-desc">立即关闭宠物主窗口、设置窗口并停止后台驻留进程</div>
+              </div>
+              <div className="settings-row-control">
+                <button
+                  type="button"
+                  className="settings-btn settings-btn-danger-solid"
+                  onClick={() => {
+                    void exitApp();
+                  }}
+                >
+                  退出程序
+                </button>
               </div>
             </div>
           </div>

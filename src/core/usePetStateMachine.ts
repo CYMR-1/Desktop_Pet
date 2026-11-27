@@ -3,13 +3,16 @@ import { PET_REGISTRY, pickPetLine } from "./petRegistry";
 import type { PetId, PetState } from "./types";
 
 const DEFAULT_IDLE_SLEEP_SECONDS = 45;
+const DEFAULT_BUBBLE_DURATION_SECONDS = 3;
 const CLICK_BURST_WINDOW_MS = 3_000;
 const CLICK_BURST_THRESHOLD = 4;
 
 export interface PetStateMachineOptions {
   initialPetId?: PetId;
   showSpeechBubble?: boolean;
+  bubbleDurationSeconds?: number;
   idleSleepSeconds?: number;
+  enableAngryReaction?: boolean;
 }
 
 /** 宠物行为状态机 Hook（完全独立于 UI 与渲染实现） */
@@ -17,7 +20,9 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
   const {
     initialPetId = "hutao",
     showSpeechBubble = true,
+    bubbleDurationSeconds = DEFAULT_BUBBLE_DURATION_SECONDS,
     idleSleepSeconds = DEFAULT_IDLE_SLEEP_SECONDS,
+    enableAngryReaction = true,
   } = options;
 
   const [petId, setPetId] = useState<PetId>(initialPetId);
@@ -31,11 +36,15 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
   const isDraggingRef = useRef(false);
   const petIdRef = useRef<PetId>(initialPetId);
   const showBubbleEnabledRef = useRef<boolean>(showSpeechBubble);
+  const bubbleDurationMsRef = useRef<number>(bubbleDurationSeconds * 1000);
   const idleSleepSecondsRef = useRef<number>(idleSleepSeconds);
+  const enableAngryRef = useRef<boolean>(enableAngryReaction);
 
   petIdRef.current = petId;
   showBubbleEnabledRef.current = showSpeechBubble;
+  bubbleDurationMsRef.current = Math.max(1000, bubbleDurationSeconds * 1000);
   idleSleepSecondsRef.current = idleSleepSeconds;
+  enableAngryRef.current = enableAngryReaction;
 
   const clearTimer = (ref: React.MutableRefObject<number | null>) => {
     if (ref.current !== null) {
@@ -44,17 +53,18 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
     }
   };
 
-  const showBubble = useCallback((text: string, durationMs = 2600) => {
+  const showBubble = useCallback((text: string, durationMs?: number) => {
     clearTimer(bubbleTimerRef);
     if (!showBubbleEnabledRef.current) {
       setBubbleText(null);
       return;
     }
+    const targetMs = durationMs ?? bubbleDurationMsRef.current;
     setBubbleText(text);
     bubbleTimerRef.current = window.setTimeout(() => {
       setBubbleText(null);
       bubbleTimerRef.current = null;
-    }, durationMs);
+    }, targetMs);
   }, []);
 
   const scheduleSleep = useCallback(() => {
@@ -69,7 +79,7 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
       }
       const profile = PET_REGISTRY[petIdRef.current];
       setState("sleep");
-      showBubble(pickPetLine(profile, "sleep"), 3000);
+      showBubble(pickPetLine(profile, "sleep"));
     }, delaySeconds * 1000);
   }, [showBubble]);
 
@@ -99,7 +109,7 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
     };
   }, [scheduleSleep]);
 
-  /** 触发一次点击互动：普通点击开心，短时间内连续狂点进入生气状态 */
+  /** 触发一次点击互动：普通点击开心，短时间内连续狂点（开启时）进入生气状态 */
   const triggerClickInteraction = useCallback(() => {
     const now = Date.now();
     const recent = clickTimestampsRef.current.filter(
@@ -108,12 +118,13 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
     recent.push(now);
     clickTimestampsRef.current = recent;
 
-    const nextState: PetState = recent.length >= CLICK_BURST_THRESHOLD ? "angry" : "happy";
+    const nextState: PetState =
+      enableAngryRef.current && recent.length >= CLICK_BURST_THRESHOLD ? "angry" : "happy";
     const profile = PET_REGISTRY[petIdRef.current];
 
     clearTimer(stateResetTimerRef);
     setState(nextState);
-    showBubble(pickPetLine(profile, nextState), 2400);
+    showBubble(pickPetLine(profile, nextState));
 
     stateResetTimerRef.current = window.setTimeout(() => {
       if (!isDraggingRef.current) {
@@ -125,6 +136,23 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
     scheduleSleep();
   }, [scheduleSleep, showBubble]);
 
+  /** 进入或退出自主漫步状态 */
+  const setWalking = useCallback(
+    (walking: boolean) => {
+      if (isDraggingRef.current) {
+        return;
+      }
+      if (walking) {
+        clearTimer(stateResetTimerRef);
+        setState("walk");
+        scheduleSleep();
+      } else {
+        setState((prev) => (prev === "walk" ? "idle" : prev));
+      }
+    },
+    [scheduleSleep]
+  );
+
   /** 进入拖拽状态 */
   const beginDrag = useCallback(() => {
     isDraggingRef.current = true;
@@ -133,7 +161,7 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
 
     const profile = PET_REGISTRY[petIdRef.current];
     setState("drag");
-    showBubble(pickPetLine(profile, "drag"), 2000);
+    showBubble(pickPetLine(profile, "drag"));
   }, [showBubble]);
 
   /** 结束拖拽并回到待机状态 */
@@ -165,7 +193,7 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
 
       setState("happy");
       const profile = PET_REGISTRY[nextPetId];
-      showBubble(pickPetLine(profile, "happy"), 2600);
+      showBubble(pickPetLine(profile, "happy"));
 
       stateResetTimerRef.current = window.setTimeout(() => {
         if (!isDraggingRef.current) {
@@ -179,9 +207,9 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
     [scheduleSleep, showBubble]
   );
 
-  /** 从睡眠等状态唤醒并重置闲置计时 */
+  /** 从睡眠/漫步等状态唤醒并重置闲置计时 */
   const wakeUp = useCallback(() => {
-    setState((prev) => (prev === "sleep" ? "idle" : prev));
+    setState((prev) => (prev === "sleep" || prev === "walk" ? "idle" : prev));
     scheduleSleep();
   }, [scheduleSleep]);
 
@@ -191,6 +219,7 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
     state,
     bubbleText: showSpeechBubble ? bubbleText : null,
     triggerClickInteraction,
+    setWalking,
     beginDrag,
     endDrag,
     switchPet,
