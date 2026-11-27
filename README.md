@@ -67,6 +67,14 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 # 运行 Rust 单元测试
 cargo test --manifest-path src-tauri/Cargo.toml
 
-# 打包桌面端安装包
+# 打包全平台桌面端安装包
 npm.cmd run tauri build
+
+# 仅打包 Windows NSIS 安装程序（输出至 src-tauri/target/release/bundle/nsis/）
+npm.cmd run build:win
 ```
+
+## 发布与安装程序
+
+- Windows 安装程序采用 NSIS 单文件安装向导（`*-setup.exe`），默认面向当前用户免管理员权限安装，并内建 WebView2 引导检查。
+- 仓库已配置 GitHub Actions 自动发版工作流（`.github/workflows/release.yml`）：推送 `v*` 版本标签（或在 GitHub Actions 页面手动触发并指定标签）后，会自动执行前端构建、`cargo clippy`、`cargo test` 与 Windows NSIS 打包，并将 `*-setup.exe` 上传至对应 GitHub Release。
