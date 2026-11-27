@@ -1,3 +1,4 @@
+pub mod assets;
 pub mod catalog;
 pub mod settings;
 pub mod window_math;
@@ -29,6 +30,8 @@ use window_math::{
 
 const BASE_WINDOW_WIDTH: f64 = 260.0;
 const BASE_WINDOW_HEIGHT: f64 = 290.0;
+const MIN_WINDOW_WIDTH: f64 = 220.0;
+const MIN_WINDOW_HEIGHT: f64 = 330.0;
 
 /// 全局退出标志：置位后立刻中止后台热区轮询并放行窗口关闭销毁
 static APP_EXITING: AtomicBool = AtomicBool::new(false);
@@ -58,6 +61,7 @@ struct PetWindowInner {
     rects: Vec<InteractiveRect>,
     passthrough_locked: bool,
     dragging: bool,
+    menu_open: bool,
     settings: AppSettings,
 }
 
@@ -113,8 +117,8 @@ fn sync_autostart_if_needed(
 
 /// 将主窗口逻辑尺寸同步到当前缩放比例，并夹紧到工作区内
 fn apply_main_window_scale(window: &WebviewWindow, scale: f64) {
-    let width = (BASE_WINDOW_WIDTH * scale).round().max(220.0);
-    let height = (BASE_WINDOW_HEIGHT * scale).round().max(250.0);
+    let width = (BASE_WINDOW_WIDTH * scale).round().max(MIN_WINDOW_WIDTH);
+    let height = (BASE_WINDOW_HEIGHT * scale).round().max(MIN_WINDOW_HEIGHT);
     let _ = window.set_size(Size::Logical(LogicalSize::new(width, height)));
     let _ = clamp_window_position(window.clone());
 }
@@ -317,6 +321,24 @@ fn set_dragging_state(dragging: bool, state: State<'_, PetWindowState>) {
         Err(poisoned) => poisoned.into_inner(),
     };
     guard.dragging = dragging;
+}
+
+/// 同步右键菜单打开状态：打开时聚焦主窗口，以便点击窗口外时触发系统失焦自动关闭
+#[tauri::command]
+fn set_context_menu_open(open: bool, app: AppHandle, state: State<'_, PetWindowState>) {
+    {
+        let mut guard = match state.inner.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.menu_open = open;
+    }
+
+    if open {
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.set_focus();
+        }
+    }
 }
 
 /// 设置锁定鼠标穿透并同步系统托盘与持久化配置
@@ -952,6 +974,9 @@ fn setup_tray(app: &tauri::App, initial_settings: &AppSettings) -> tauri::Result
 /// Tauri 应用入口
 pub fn run() {
     tauri::Builder::default()
+        .register_uri_scheme_protocol("petasset", |ctx, request| {
+            assets::handle_petasset_protocol(ctx.app_handle(), request)
+        })
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.unminimize();
@@ -965,6 +990,8 @@ pub fn run() {
         ))
         .manage(PetWindowState::default())
         .setup(|app| {
+            catalog::init_catalog_from_app(app.handle());
+
             let mut initial_settings = load_settings_from_disk(app.handle());
             if let Ok(autostart_enabled) = app.autolaunch().is_enabled() {
                 initial_settings.auto_start = autostart_enabled;
@@ -983,13 +1010,29 @@ pub fn run() {
             setup_tray(app, &initial_settings)?;
 
             if let Some(window) = app.get_webview_window("main") {
-                let app_for_main_close = app.handle().clone();
-                window.on_window_event(move |event| {
-                    if let tauri::WindowEvent::CloseRequested { .. } = event {
+                let app_for_main_events = app.handle().clone();
+                window.on_window_event(move |event| match event {
+                    tauri::WindowEvent::CloseRequested { .. } => {
                         if !APP_EXITING.load(Ordering::SeqCst) {
-                            exit_application(&app_for_main_close);
+                            exit_application(&app_for_main_events);
                         }
                     }
+                    tauri::WindowEvent::Focused(false) => {
+                        let should_emit = {
+                            let state = app_for_main_events.state::<PetWindowState>();
+                            let mut guard = match state.inner.lock() {
+                                Ok(guard) => guard,
+                                Err(poisoned) => poisoned.into_inner(),
+                            };
+                            let was_open = guard.menu_open;
+                            guard.menu_open = false;
+                            was_open
+                        };
+                        if should_emit {
+                            let _ = app_for_main_events.emit("pet:window-blurred", ());
+                        }
+                    }
+                    _ => {}
                 });
 
                 let _ = window.set_always_on_top(initial_settings.always_on_top);
@@ -1023,6 +1066,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             update_interactive_rects,
             set_dragging_state,
+            set_context_menu_open,
             set_passthrough_locked,
             set_always_on_top_enabled,
             set_lock_position,

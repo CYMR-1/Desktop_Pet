@@ -22,6 +22,7 @@ import {
   saveCurrentPetPosition,
   setAlwaysOnTopEnabled,
   setAutoWalkEnabled as setAutoWalkEnabledRemote,
+  setContextMenuOpen,
   setCurrentPet,
   setDraggingState,
   setLockPosition as setLockPositionRemote,
@@ -30,6 +31,7 @@ import {
   stepPetWalk,
   subscribeSettingsChanged,
   subscribeTrayEvents,
+  subscribeWindowBlurred,
   subscribeWindowMoved,
   togglePetVisibility,
   updateInteractiveRects,
@@ -468,9 +470,13 @@ export function App() {
   }, [state]);
 
   useEffect(() => {
+    void setContextMenuOpen(menuState.open);
     if (!menuState.open) {
       return;
     }
+
+    let disposed = false;
+    let unlistenBlur: () => void = () => {};
 
     const handleGlobalPointerDown = (event: PointerEvent) => {
       if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
@@ -482,12 +488,38 @@ export function App() {
         closeMenu();
       }
     };
+    const handleWindowBlur = () => {
+      closeMenu();
+    };
+    const handleVisibilityChange = () => {
+      if (document.hidden) {
+        closeMenu();
+      }
+    };
 
     window.addEventListener("pointerdown", handleGlobalPointerDown);
     window.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("blur", handleWindowBlur);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    void subscribeWindowBlurred(() => {
+      if (!disposed) {
+        closeMenu();
+      }
+    }).then((unlisten) => {
+      if (disposed) {
+        unlisten();
+      } else {
+        unlistenBlur = unlisten;
+      }
+    });
+
     return () => {
+      disposed = true;
+      unlistenBlur();
       window.removeEventListener("pointerdown", handleGlobalPointerDown);
       window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("blur", handleWindowBlur);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
   }, [closeMenu, menuState.open]);
 

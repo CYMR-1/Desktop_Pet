@@ -10,16 +10,18 @@
 
 - **单一数据源**：`src/core/petCatalog.json`
   - 统一声明 `catalogVersion`、`defaultPetId`、作品分类 `categories` 与角色元信息 `pets`。
-  - **前端**在 `src/core/petRegistry.ts` 中直接导入该 JSON，并与 `src/core/pets/` 下的贴图和台词资源包合并为完整 `PetProfile`。
-  - **Rust 后端**在 `src-tauri/src/catalog.rs` 中通过 `include_str!("../../src/core/petCatalog.json")` 于编译期嵌入并缓存，自动驱动配置合法性校验、系统托盘分类子菜单生成与托盘悬浮提示。
+  - **前端**在 `src/core/petRegistry.ts` 中直接导入该 JSON，并与 `src/core/pets/` 下的贴图 URL 映射和台词资源包合并为完整 `PetProfile`；宠物贴图通过 `src/core/assetUrl.ts`（`resolvePetAssetUrl`）在 Tauri 桌面端走 `http://petasset.localhost/` 外置加载，不内联进前端产物与 `.exe`。
+  - **Rust 后端**在 `src-tauri/src/catalog.rs` 中通过 `init_catalog_from_app` 于运行期优先读取外置 `resources/petCatalog.json`（开发态回退 `src/core/petCatalog.json`，缺失或损坏时回退编译期内置 JSON），自动驱动配置合法性校验、系统托盘分类子菜单生成与托盘悬浮提示。
 - **前端核心分层**：
   - `src/core/types.ts`：定义 `PetProfile`、`PetCategory`、`PetAssetBundle`、`PetRendererKind`、`PetState`、`SettingsSection` 等共享类型契约。
-  - `src/core/pets/`：按角色拆分贴图 `import` 与台词包（如 `hutao.ts`、`odette.ts`），并在 `index.ts` 中汇总导出 `PET_ASSET_BUNDLES`。
+  - `src/core/assetUrl.ts`：对外提供 `resolvePetAssetUrl`，在桌面端走 `petasset` 协议读取外置 `resources/`，在 Vite 预览阶段走 `/__pet_assets__/`。
+  - `src/core/pets/`：按角色拆分贴图路径配置与台词包（如 `hutao.ts`、`odette.ts`），并在 `index.ts` 中汇总导出 `PET_ASSET_BUNDLES`。
   - `src/core/petRegistry.ts`：对外提供 `PET_CATEGORIES`、`PET_LIST`、`PET_REGISTRY`、`getPetProfile`、`getPetCategory`、`getPetsByCategory`、`getCategoryCounts`、`searchPets` 等查询与校验能力。
   - `src/core/features.ts`：集中维护设置窗口一级导航 `SETTINGS_NAV_ITEMS`、平台能力清单 `FEATURE_MODULES` 与 `isValidSettingsSection`。
   - `src/core/usePetStateMachine.ts`：独立于 UI 与渲染层的行为状态机 Hook。
 - **Rust 后端分层**：
-  - `src-tauri/src/catalog.rs`：目录解析、默认角色回退、按分类分组与托盘提示文本生成。
+  - `src-tauri/src/assets.rs`：`petasset` 自定义协议处理、URI 解码、路径安全校验与外置资源文件读取。
+  - `src-tauri/src/catalog.rs`：运行期外置目录加载与内置兜底、默认角色回退、按分类分组与托盘提示文本生成。
   - `src-tauri/src/settings.rs`：配置结构、参数归一化与 `%APPDATA%` 本地磁盘持久化。
   - `src-tauri/src/window_math.rs`：鼠标穿透热区命中检测、工作区边界夹紧与漫步步进计算。
   - `src-tauri/src/lib.rs`：窗口管理、系统托盘装配、热区穿透轮询与 Tauri Commands 注册。
@@ -82,18 +84,17 @@ src/assets/pets/example_pet/
 
 ### 第 3 步：创建角色资源包并在 `src/core/pets/index.ts` 注册
 
-1. 新建 `src/core/pets/example_pet.ts`，导入贴图并导出符合 `PetAssetBundle` 类型的对象（参考 `src/core/pets/hutao.ts` 与 `src/core/pets/odette.ts`）：
+1. 新建 `src/core/pets/example_pet.ts`，通过 `resolvePetAssetUrl` 指定外置贴图相对路径并导出符合 `PetAssetBundle` 类型的对象（参考 `src/core/pets/hutao.ts` 与 `src/core/pets/odette.ts`）：
 
 ```ts
-import exampleIdle from "../../assets/pets/example_pet/idle.png";
-import exampleWalk from "../../assets/pets/example_pet/walk.gif";
+import { resolvePetAssetUrl } from "../assetUrl";
 import type { PetAssetBundle } from "../types";
 
-/** 示例角色贴图资源与台词包 */
+/** 示例角色贴图资源与台词包（外置资源路径按需加载） */
 export const EXAMPLE_PET_ASSET_BUNDLE: PetAssetBundle = {
   assets: {
-    idle: { src: exampleIdle, alt: "示例角色待机" },
-    walk: { src: exampleWalk, alt: "示例角色漫步" },
+    idle: { src: resolvePetAssetUrl("pets/example_pet/idle.png"), alt: "示例角色待机" },
+    walk: { src: resolvePetAssetUrl("pets/example_pet/walk.gif"), alt: "示例角色漫步" },
   },
   lines: {
     idle: ["今天也要元气满满哦。"],
@@ -176,7 +177,8 @@ export const PET_ASSET_BUNDLES: Record<string, PetAssetBundle> = {
 
 | 模块文件 | 核心职责 | 关键导出符号 |
 | --- | --- | --- |
-| `src-tauri/src/catalog.rs` | 编译期嵌入 `src/core/petCatalog.json`，懒解析并缓存目录数据 | `PetCatalog`、`PetCatalogEntry`、`PetCategoryEntry`、`PetThemeCatalog`、`pet_catalog`、`default_pet_id`、`is_valid_pet_id`、`resolve_pet_id`、`find_pet`、`tray_tooltip_for_pet`、`pets_grouped_by_category` |
+| `src-tauri/src/assets.rs` | `petasset` 协议处理、URI 解码、路径防穿越与外置文件读取 | `decode_uri_path`、`sanitize_relative_asset_path`、`mime_type_for_path`、`resolve_external_file`、`handle_petasset_protocol` |
+| `src-tauri/src/catalog.rs` | 运行期优先读取外置 `resources/petCatalog.json`（内置 JSON 兜底）并缓存 | `PetCatalog`、`PetCatalogEntry`、`PetCategoryEntry`、`PetThemeCatalog`、`init_catalog_from_app`、`pet_catalog`、`default_pet_id`、`is_valid_pet_id`、`resolve_pet_id`、`find_pet`、`tray_tooltip_for_pet`、`pets_grouped_by_category` |
 | `src-tauri/src/settings.rs` | 配置结构定义、参数夹紧归一化、窗口坐标防覆盖与磁盘读写 | `SETTINGS_FILE_NAME`、`LlmSettings`、`AppSettings`、`SettingsPayload`、`resolve_persisted_position`、`resolve_settings_path`、`load_settings_from_disk`、`save_settings_to_disk` |
 | `src-tauri/src/window_math.rs` | 无副作用几何算法：热区命中、多屏工作区夹紧与漫步步进 | `InteractiveRect`、`PhysicalBounds`、`is_point_in_rects`、`clamp_position_to_work_area`、`compute_walk_step` |
 | `src-tauri/src/lib.rs` | 主/设置窗口生命周期、单实例与自启、系统托盘装配、热区穿透轮询与 Commands 注册 | `PetWindowState`、`WalkStepResult`、`normalize_settings_section`、`run` 及全部 `#[tauri::command]` |

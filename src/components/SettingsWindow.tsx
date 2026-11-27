@@ -840,15 +840,15 @@ export function SettingsWindow() {
                 <label className="settings-label" htmlFor="pet-scale-slider">
                   宠物大小
                 </label>
-                <div className="settings-desc">按比例缩放宠物与窗口尺寸，范围 70% 至 130%</div>
+                <div className="settings-desc">按比例缩放宠物与窗口尺寸，范围 20% 至 180%</div>
               </div>
               <div className="settings-row-control settings-slider-control">
                 <input
                   id="pet-scale-slider"
                   type="range"
                   className="settings-range"
-                  min={70}
-                  max={130}
+                  min={20}
+                  max={180}
                   step={5}
                   value={scalePercent}
                   onChange={(event) => {

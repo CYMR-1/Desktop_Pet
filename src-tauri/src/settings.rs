@@ -83,7 +83,7 @@ impl AppSettings {
         if !self.scale.is_finite() {
             self.scale = 1.0;
         } else {
-            self.scale = (self.scale.clamp(0.7, 1.3) * 100.0).round() / 100.0;
+            self.scale = (self.scale.clamp(0.2, 1.8) * 100.0).round() / 100.0;
         }
         if !self.opacity.is_finite() {
             self.opacity = 1.0;
@@ -200,13 +200,20 @@ mod tests {
         let sanitized = raw.sanitized();
         assert_eq!(sanitized.schema_version, 1);
         assert_eq!(sanitized.pet_id, catalog::default_pet_id());
-        assert!((sanitized.scale - 1.3).abs() < f64::EPSILON);
+        assert!((sanitized.scale - 1.8).abs() < f64::EPSILON);
         assert!((sanitized.opacity - 0.4).abs() < f64::EPSILON);
         assert_eq!(sanitized.idle_sleep_seconds, 600);
         assert_eq!(sanitized.walk_speed, "normal");
         assert_eq!(sanitized.bubble_duration_seconds, 10);
         assert_eq!(sanitized.llm.base_url, "https://api.example.com/v1");
         assert_eq!(sanitized.llm.model, "gpt-4o-mini");
+
+        let min_scale_settings = AppSettings {
+            scale: 0.05,
+            ..AppSettings::default()
+        }
+        .sanitized();
+        assert!((min_scale_settings.scale - 0.2).abs() < f64::EPSILON);
 
         let nan_settings = AppSettings {
             scale: f64::NAN,

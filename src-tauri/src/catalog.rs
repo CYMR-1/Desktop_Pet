@@ -1,6 +1,9 @@
+use std::fs;
+use std::path::Path;
 use std::sync::OnceLock;
 
 use serde::Deserialize;
+use tauri::{AppHandle, Manager};
 
 /// 宠物角色主题色板定义（与前端 `petCatalog.json` 保持同步）
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
@@ -48,12 +51,43 @@ pub struct PetCatalog {
 
 static PET_CATALOG: OnceLock<PetCatalog> = OnceLock::new();
 
-/// 获取编译期嵌入并缓存的宠物目录清单
+fn load_builtin_catalog() -> PetCatalog {
+    let raw = include_str!("../../src/core/petCatalog.json");
+    serde_json::from_str(raw).expect("解析内置宠物目录 src/core/petCatalog.json 失败")
+}
+
+/// 优先从外置 `resources/petCatalog.json`（开发模式回退 `src/core/petCatalog.json`）初始化宠物目录，损坏或缺失时安全回退内置目录
+pub fn init_catalog_from_app(app: &AppHandle) {
+    let _ = PET_CATALOG.get_or_init(|| {
+        if let Ok(resource_dir) = app.path().resource_dir() {
+            let bundled = resource_dir.join("resources").join("petCatalog.json");
+            if let Ok(raw) = fs::read_to_string(&bundled) {
+                if let Ok(parsed) = serde_json::from_str::<PetCatalog>(&raw) {
+                    return parsed;
+                }
+            }
+        }
+
+        if cfg!(debug_assertions) {
+            let dev_catalog = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("..")
+                .join("src")
+                .join("core")
+                .join("petCatalog.json");
+            if let Ok(raw) = fs::read_to_string(&dev_catalog) {
+                if let Ok(parsed) = serde_json::from_str::<PetCatalog>(&raw) {
+                    return parsed;
+                }
+            }
+        }
+
+        load_builtin_catalog()
+    });
+}
+
+/// 获取编译期兜底或运行期外置加载并缓存的宠物目录清单
 pub fn pet_catalog() -> &'static PetCatalog {
-    PET_CATALOG.get_or_init(|| {
-        let raw = include_str!("../../src/core/petCatalog.json");
-        serde_json::from_str(raw).expect("解析内置宠物目录 src/core/petCatalog.json 失败")
-    })
+    PET_CATALOG.get_or_init(load_builtin_catalog)
 }
 
 /// 返回目录中配置的默认宠物 ID

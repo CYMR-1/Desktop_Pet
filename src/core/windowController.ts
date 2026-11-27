@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { isTauriRuntimeEnv, resolvePetAssetUrl } from "./assetUrl";
 import { isValidSettingsSection } from "./features";
 import { isValidPetId } from "./petRegistry";
 import {
@@ -13,11 +14,13 @@ import {
   type WalkStepResult,
 } from "./types";
 
+export { resolvePetAssetUrl };
+
 const LOCAL_PREVIEW_STORAGE_KEY = "desktop-pet.preview-settings";
 
 /** 判断当前是否运行在 Tauri 2 桌面容器环境中 */
 export function isTauriRuntime(): boolean {
-  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+  return isTauriRuntimeEnv();
 }
 
 function readLocalPreviewSettings(): AppSettings {
@@ -76,6 +79,14 @@ export async function setDraggingState(dragging: boolean): Promise<void> {
     return;
   }
   await invoke("set_dragging_state", { dragging });
+}
+
+/** 同步右键菜单打开状态给 Rust 后端（打开时聚焦窗口以便点击外部失焦关闭） */
+export async function setContextMenuOpen(open: boolean): Promise<void> {
+  if (!isTauriRuntime()) {
+    return;
+  }
+  await invoke("set_context_menu_open", { open });
 }
 
 /** 将窗口位置约束到当前显示器工作区内，防止越界 */
@@ -292,6 +303,16 @@ export async function subscribeSettingsNavigate(
     if (isValidSettingsSection(event.payload)) {
       onNavigate(event.payload);
     }
+  });
+}
+
+/** 订阅主宠物窗口失焦事件（用于点击窗口外部时自动关闭右键菜单） */
+export async function subscribeWindowBlurred(onBlur: () => void): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  return listen("pet:window-blurred", () => {
+    onBlur();
   });
 }
 

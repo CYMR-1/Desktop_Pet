@@ -8,7 +8,8 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "tauri": "tauri",
-    "build:win": "tauri build --bundles nsis"
+    "build:win": "tauri build --bundles nsis",
+    "build:portable": "node scripts/assemble-portable.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.12.5",

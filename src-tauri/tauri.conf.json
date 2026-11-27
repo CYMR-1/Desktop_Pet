@@ -15,7 +15,7 @@
         "label": "main",
         "title": "Desktop Pet",
         "width": 260,
-        "height": 290,
+        "height": 330,
         "resizable": false,
         "decorations": false,
         "transparent": true,
@@ -34,6 +34,10 @@
     "targets": ["nsis"],
     "publisher": "CYMR-1",
     "shortDescription": "Lightweight Desktop Pet",
+    "resources": {
+      "../src/core/petCatalog.json": "resources/petCatalog.json",
+      "../src/assets/pets/": "resources/pets/"
+    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

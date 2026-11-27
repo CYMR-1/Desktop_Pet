@@ -23,15 +23,18 @@
 Desktop_Pet/
 ├── docs/
 │   └── EXTENDING.md           # 扩展开发指南（3 步新增角色与后续功能接入点说明）
+├── scripts/
+│   └── assemble-portable.mjs  # Release 多文件便携目录与 ZIP 压缩包组装脚本
 ├── src/
-│   ├── assets/pets/           # 正式宠物美术资源（按角色 ID 分目录存放）
+│   ├── assets/pets/           # 正式宠物美术资源（按角色 ID 分目录存放，发布时外置到 resources/pets/）
 │   │   ├── hutao/             # 胡桃状态贴图
 │   │   └── odette/            # 奥黛塔状态贴图
 │   ├── components/            # 宠物精灵（PetSprite）、气泡、右键菜单、角色库（PetGallery）与设置窗口
 │   ├── core/
-│   │   ├── pets/              # 按角色拆分的贴图与台词资源包（hutao.ts / odette.ts / index.ts）
+│   │   ├── pets/              # 按角色拆分的贴图路径与台词资源包（hutao.ts / odette.ts / index.ts）
+│   │   ├── assetUrl.ts        # 外置资源 URL 解析（Tauri petasset 协议与 Vite dev 代理）
 │   │   ├── features.ts        # 设置窗口一级导航与可扩展功能模块清单
-│   │   ├── petCatalog.json    # 前后端共用的角色与分类目录单一数据源
+│   │   ├── petCatalog.json    # 前后端共用的角色与分类目录单一数据源（发布时外置到 resources/）
 │   │   ├── petRegistry.ts     # 目录与资源包合并注册表（检索、分类统计与朝向计算）
 │   │   ├── types.ts           # 前端类型与配置默认契约
 │   │   ├── usePetStateMachine.ts # 解耦宠物行为状态机 Hook
@@ -41,13 +44,14 @@ Desktop_Pet/
 │   ├── capabilities/          # Tauri 2 主窗口与设置窗口最小权限声明
 │   ├── icons/                 # Windows 应用与托盘图标
 │   ├── src/
-│   │   ├── catalog.rs         # 编译期嵌入 petCatalog.json，提供分类分组与托盘提示生成
+│   │   ├── assets.rs          # petasset 自定义协议与外置资源安全读取（开发态回退 src/assets/）
+│   │   ├── catalog.rs         # 运行期优先读取外置 petCatalog.json（内置 JSON 兜底），提供分类与托盘提示
 │   │   ├── settings.rs        # 设置结构、参数归一化校验与 %APPDATA% 本地持久化
 │   │   ├── window_math.rs     # 交互热区命中检测、工作区边界夹紧与漫步步进计算
 │   │   ├── lib.rs             # 窗口、动态托盘菜单、热区穿透轮询与 Tauri Commands 装配层
 │   │   └── main.rs            # Windows 桌面端启动入口
-│   ├── Cargo.toml             # Rust 依赖配置
-│   └── tauri.conf.json        # Tauri 2 应用与窗口配置
+│   ├── Cargo.toml             # Rust 依赖与 Release 瘦身配置
+│   └── tauri.conf.json        # Tauri 2 应用、窗口与外置 resources 打包配置
 ├── index.html
 ├── package.json
 ├── tsconfig.json
@@ -63,12 +67,12 @@ Desktop_Pet/
 - **自主漫步与自动打盹**：待机空闲时若开启「桌面自主漫步」，宠物会在当前工作区内散步，并根据实际移动方向自动镜像翻转朝向、触边自动反弹（优先朝远离边界的方向继续行走）；自主漫步不会打断或重置无操作自动打盹计时器，点击、拖拽、右键打开菜单或进入打盹状态时会立即停止漫步。默认 45 秒无操作后宠物进入犯困待机状态（可在设置窗口自定义为关闭或 30–300 秒），点击或右键即可唤醒。
 - **右键点击宠物**：
   - 菜单顶部提供**「更换角色」**入口按钮（右侧显示当前角色名），点击可进入菜单内紧凑的**分类切换子视图**，包含返回栏、有角色分类的胶囊筛选条、带微型缩略图与「当前」徽标的可滚动角色列表，以及底部固定**「打开角色库...」**直达入口；每次重新打开菜单自动复位回主视图，切换视图后自动重算定位与穿透热区，防止被小尺寸主窗口裁切。
-  - 主视图同时提供窗口置顶、锁定穿透、锁定位置、自主漫步、重置位置到右下角、打开设置、隐藏到托盘与退出程序。
+  - 主视图同时提供窗口置顶、锁定穿透、锁定位置、自主漫步、重置位置到右下角、打开设置、隐藏到托盘与退出程序；点击菜单外区域（含桌面或其他窗口）、按 `Esc` 或窗口失焦时会自动关闭菜单。
 - **系统托盘菜单**：基于 `petCatalog.json` 按作品分类动态生成「切换宠物」分类子菜单（实时勾选当前角色）与「打开角色库...」直达入口，并动态更新托盘悬浮提示 `Desktop Pet · <角色名>`；支持左键点击托盘图标快速显示/隐藏宠物，以及置顶、穿透、锁定位置、自主漫步等双向状态同步。
 - **独立设置窗口**：支持通过托盘或右键菜单直达指定分区（如直接打开「角色库」），并随当前角色的 `theme` 自动切换界面强调色：
   - **常规**：设置开机自动启动、启动时隐藏到系统托盘、记住上次桌面位置、锁定桌面位置，以及快捷显示/隐藏宠物（与系统托盘、右键菜单实时同步状态）和归位右下角。
   - **角色库**：独立一级页面，顶部「当前陪伴」概览条展示当前角色立绘（响应水平镜像）、所属系列徽章、特性标签与已收录数量；提供「全部」与各作品系列（如原神、崩坏：星穹铁道、绝区零、其他）带数量角标的分类筛选标签、实时搜索框（支持按角色名、描述、标签或分类名检索并可一键清空）、按分类分组展示的卡片网格、底部「即将入驻系列」扩展位概览以及空分类扩展引导卡片。
-  - **外观**：调节宠物大小（70%–130%，支持一键「恢复 100%」）、本体透明度（40%–100%，支持一键「恢复 100%」）与默认水平镜像翻转，修改后自动保存并即时生效。
+  - **外观**：调节宠物大小（20%–180%，支持一键「恢复 100%」）、本体透明度（40%–100%，支持一键「恢复 100%」）与默认水平镜像翻转，修改后自动保存并即时生效。
   - **行为与互动**：管理窗口置顶、锁定鼠标穿透、桌面自主漫步与移动速度（接入透明步行动画）、台词气泡显示与停留时长、连续点击触发生气反应及无操作自动打盹时长。
   - **AI 对话**：预留启用开关、API Base URL、模型名称、API Key 与角色系统提示词配置；启用时自动校验 `http://` / `https://` 开头的 Base URL 与非空模型名称，支持一键**「填入当前角色默认人设」**与草稿「放弃修改」还原，所有配置与密钥仅保存在本机 `%APPDATA%` 配置文件中，不写入工程目录。
   - **关于与维护**：展示应用版本号、本机配置文件路径（支持「复制路径」与「打开目录」在资源管理器中定位文件）、二次确认「恢复默认设置」（支持按 `Esc` 键取消确认）以及「退出程序」。
@@ -99,9 +103,13 @@ cargo test --manifest-path src-tauri/Cargo.toml
 
 # 打包 Windows NSIS 安装程序（输出至 src-tauri/target/release/bundle/nsis/，与 tauri build 等效）
 npm.cmd run build:win
+
+# 组装多文件便携目录与 ZIP 压缩包（输出至 src-tauri/target/release/DesktopPet-win-x64/ 与 .zip）
+npm.cmd run build:portable
 ```
 
 ## 发布与安装程序
 
-- Windows 安装程序采用 NSIS 单文件安装向导（`*-setup.exe`），默认面向当前用户免管理员权限安装，并内建 WebView2 引导检查。
-- 仓库已配置 GitHub Actions 自动发版工作流（`.github/workflows/release.yml`）：推送 `v*` 版本标签（或在 GitHub Actions 页面手动触发并指定标签）后，会自动执行前端构建、`cargo clippy`、`cargo test` 与 Windows NSIS 打包，并将 `*-setup.exe` 上传至对应 GitHub Release。
+- **外置多文件资源结构**：Release 构建不再将宠物贴图全数内联进主 `.exe`；主程序 `DesktopPet.exe` 体积更轻量，宠物目录与美术贴图拆分为独立外部文件（`resources/petCatalog.json` 与 `resources/pets/<pet-id>/`），由 Rust 端通过自定义 `petasset` 协议按需加载。
+- Windows 安装程序采用 NSIS 单文件安装向导（`*-setup.exe`），默认面向当前用户免管理员权限安装，安装目录同样保持 `DesktopPet.exe` + `resources/` 多文件结构，并内建 WebView2 引导检查；同时提供免安装多文件便携包 `DesktopPet-<version>-win-x64.zip`。
+- 仓库已配置 GitHub Actions 自动发版工作流（`.github/workflows/release.yml`）：推送 `v*` 版本标签（或在 GitHub Actions 页面手动触发并指定标签）后，会自动执行前端构建、`cargo clippy`、`cargo test`、Windows NSIS 打包与多文件便携包组装，并将产物上传至对应 GitHub Release。
