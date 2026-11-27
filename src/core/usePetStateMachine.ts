@@ -2,12 +2,24 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { PET_REGISTRY, pickPetLine } from "./petRegistry";
 import type { PetId, PetState } from "./types";
 
-const IDLE_SLEEP_DELAY_MS = 45_000;
+const DEFAULT_IDLE_SLEEP_SECONDS = 45;
 const CLICK_BURST_WINDOW_MS = 3_000;
 const CLICK_BURST_THRESHOLD = 4;
 
+export interface PetStateMachineOptions {
+  initialPetId?: PetId;
+  showSpeechBubble?: boolean;
+  idleSleepSeconds?: number;
+}
+
 /** 宠物行为状态机 Hook（完全独立于 UI 与渲染实现） */
-export function usePetStateMachine(initialPetId: PetId = "hutao") {
+export function usePetStateMachine(options: PetStateMachineOptions = {}) {
+  const {
+    initialPetId = "hutao",
+    showSpeechBubble = true,
+    idleSleepSeconds = DEFAULT_IDLE_SLEEP_SECONDS,
+  } = options;
+
   const [petId, setPetId] = useState<PetId>(initialPetId);
   const [state, setState] = useState<PetState>("idle");
   const [bubbleText, setBubbleText] = useState<string | null>(null);
@@ -18,8 +30,12 @@ export function usePetStateMachine(initialPetId: PetId = "hutao") {
   const sleepTimerRef = useRef<number | null>(null);
   const isDraggingRef = useRef(false);
   const petIdRef = useRef<PetId>(initialPetId);
+  const showBubbleEnabledRef = useRef<boolean>(showSpeechBubble);
+  const idleSleepSecondsRef = useRef<number>(idleSleepSeconds);
 
   petIdRef.current = petId;
+  showBubbleEnabledRef.current = showSpeechBubble;
+  idleSleepSecondsRef.current = idleSleepSeconds;
 
   const clearTimer = (ref: React.MutableRefObject<number | null>) => {
     if (ref.current !== null) {
@@ -30,6 +46,10 @@ export function usePetStateMachine(initialPetId: PetId = "hutao") {
 
   const showBubble = useCallback((text: string, durationMs = 2600) => {
     clearTimer(bubbleTimerRef);
+    if (!showBubbleEnabledRef.current) {
+      setBubbleText(null);
+      return;
+    }
     setBubbleText(text);
     bubbleTimerRef.current = window.setTimeout(() => {
       setBubbleText(null);
@@ -39,6 +59,10 @@ export function usePetStateMachine(initialPetId: PetId = "hutao") {
 
   const scheduleSleep = useCallback(() => {
     clearTimer(sleepTimerRef);
+    const delaySeconds = idleSleepSecondsRef.current;
+    if (delaySeconds <= 0) {
+      return;
+    }
     sleepTimerRef.current = window.setTimeout(() => {
       if (isDraggingRef.current) {
         return;
@@ -46,8 +70,25 @@ export function usePetStateMachine(initialPetId: PetId = "hutao") {
       const profile = PET_REGISTRY[petIdRef.current];
       setState("sleep");
       showBubble(pickPetLine(profile, "sleep"), 3000);
-    }, IDLE_SLEEP_DELAY_MS);
+    }, delaySeconds * 1000);
   }, [showBubble]);
+
+  // 配置变更时即时响应：关闭气泡立即清除，调整打盹时间重新调度
+  useEffect(() => {
+    if (!showSpeechBubble) {
+      clearTimer(bubbleTimerRef);
+      setBubbleText(null);
+    }
+  }, [showSpeechBubble]);
+
+  useEffect(() => {
+    if (idleSleepSeconds <= 0) {
+      clearTimer(sleepTimerRef);
+      setState((prev) => (prev === "sleep" ? "idle" : prev));
+      return;
+    }
+    scheduleSleep();
+  }, [idleSleepSeconds, scheduleSleep]);
 
   useEffect(() => {
     scheduleSleep();
@@ -105,15 +146,24 @@ export function usePetStateMachine(initialPetId: PetId = "hutao") {
     scheduleSleep();
   }, [scheduleSleep]);
 
-  /** 切换当前展示的宠物角色 */
+  /** 切换当前展示的宠物角色（silent=true 时不重复播报欢迎台词） */
   const switchPet = useCallback(
-    (nextPetId: PetId) => {
+    (nextPetId: PetId, silent = false) => {
+      if (petIdRef.current === nextPetId && silent) {
+        return;
+      }
       clickTimestampsRef.current = [];
       clearTimer(stateResetTimerRef);
       petIdRef.current = nextPetId;
       setPetId(nextPetId);
-      setState("happy");
 
+      if (silent) {
+        setState("idle");
+        scheduleSleep();
+        return;
+      }
+
+      setState("happy");
       const profile = PET_REGISTRY[nextPetId];
       showBubble(pickPetLine(profile, "happy"), 2600);
 
@@ -129,15 +179,21 @@ export function usePetStateMachine(initialPetId: PetId = "hutao") {
     [scheduleSleep, showBubble]
   );
 
+  /** 从睡眠等状态唤醒并重置闲置计时 */
+  const wakeUp = useCallback(() => {
+    setState((prev) => (prev === "sleep" ? "idle" : prev));
+    scheduleSleep();
+  }, [scheduleSleep]);
+
   return {
     petId,
     profile: PET_REGISTRY[petId],
     state,
-    bubbleText,
+    bubbleText: showSpeechBubble ? bubbleText : null,
     triggerClickInteraction,
     beginDrag,
     endDrag,
     switchPet,
-    wakeUp: scheduleSleep,
+    wakeUp,
   };
 }

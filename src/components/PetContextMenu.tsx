@@ -13,11 +13,12 @@ interface PetContextMenuProps {
   onToggleAlwaysOnTop: () => void;
   onTogglePassthrough: () => void;
   onResetPosition: () => void;
+  onOpenSettings: () => void;
   onClose: () => void;
 }
 
 const MENU_ESTIMATED_WIDTH = 166;
-const MENU_ESTIMATED_HEIGHT = 205;
+const MENU_ESTIMATED_HEIGHT = 248;
 const VIEWPORT_PADDING = 8;
 
 /** 宠物右键控制菜单 */
@@ -34,6 +35,7 @@ export const PetContextMenu = forwardRef<HTMLDivElement, PetContextMenuProps>(
       onToggleAlwaysOnTop,
       onTogglePassthrough,
       onResetPosition,
+      onOpenSettings,
       onClose,
     },
     ref
@@ -125,6 +127,21 @@ export const PetContextMenu = forwardRef<HTMLDivElement, PetContextMenuProps>(
         >
           <span>重置位置</span>
           <span className="context-menu-badge">右下角</span>
+        </button>
+
+        <div className="context-menu-divider" />
+
+        <button
+          type="button"
+          className="context-menu-item"
+          onClick={() => {
+            onOpenSettings();
+            onClose();
+          }}
+          role="menuitem"
+        >
+          <span>设置</span>
+          <span className="context-menu-badge">···</span>
         </button>
       </div>
     );

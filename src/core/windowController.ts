@@ -1,11 +1,53 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import type { InteractiveRect, PetId } from "./types";
+import {
+  DEFAULT_APP_SETTINGS,
+  type AppSettings,
+  type InteractiveRect,
+  type PetId,
+  type SettingsPayload,
+} from "./types";
+
+const LOCAL_PREVIEW_STORAGE_KEY = "desktop-pet.preview-settings";
 
 /** 判断当前是否运行在 Tauri 2 桌面容器环境中 */
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+function readLocalPreviewSettings(): AppSettings {
+  if (typeof window === "undefined") {
+    return DEFAULT_APP_SETTINGS;
+  }
+  try {
+    const raw = window.localStorage.getItem(LOCAL_PREVIEW_STORAGE_KEY);
+    if (!raw) {
+      return DEFAULT_APP_SETTINGS;
+    }
+    const parsed = JSON.parse(raw) as Partial<AppSettings>;
+    return {
+      ...DEFAULT_APP_SETTINGS,
+      ...parsed,
+      llm: {
+        ...DEFAULT_APP_SETTINGS.llm,
+        ...(parsed.llm ?? {}),
+      },
+    };
+  } catch {
+    return DEFAULT_APP_SETTINGS;
+  }
+}
+
+function writeLocalPreviewSettings(settings: AppSettings): void {
+  if (typeof window === "undefined") {
+    return;
+  }
+  try {
+    window.localStorage.setItem(LOCAL_PREVIEW_STORAGE_KEY, JSON.stringify(settings));
+  } catch {
+    // 浏览器预览环境忽略存储受限错误
+  }
 }
 
 /** 启动原生无边框窗口拖拽 */
@@ -72,6 +114,55 @@ export async function setPassthroughLocked(locked: boolean): Promise<void> {
   await invoke("set_passthrough_locked", { locked });
 }
 
+/** 切换并持久化当前宠物角色 */
+export async function setCurrentPet(petId: PetId): Promise<AppSettings> {
+  if (!isTauriRuntime()) {
+    const next = { ...readLocalPreviewSettings(), petId };
+    writeLocalPreviewSettings(next);
+    return next;
+  }
+  return invoke<AppSettings>("set_current_pet", { petId });
+}
+
+/** 打开或聚焦独立设置窗口 */
+export async function openSettingsWindow(): Promise<void> {
+  if (!isTauriRuntime()) {
+    window.open("?window=settings", "_blank", "width=760,height=540");
+    return;
+  }
+  await invoke("open_settings_window");
+}
+
+/** 获取当前配置与版本、配置路径元信息 */
+export async function getSettings(): Promise<SettingsPayload> {
+  if (!isTauriRuntime()) {
+    return {
+      settings: readLocalPreviewSettings(),
+      appVersion: "0.1.2",
+      configPath: "浏览器本地预览（localStorage）",
+    };
+  }
+  return invoke<SettingsPayload>("get_settings");
+}
+
+/** 保存并立即生效应用设置 */
+export async function saveSettings(settings: AppSettings): Promise<AppSettings> {
+  if (!isTauriRuntime()) {
+    writeLocalPreviewSettings(settings);
+    return settings;
+  }
+  return invoke<AppSettings>("save_settings", { settings });
+}
+
+/** 恢复默认设置 */
+export async function resetSettings(): Promise<AppSettings> {
+  if (!isTauriRuntime()) {
+    writeLocalPreviewSettings(DEFAULT_APP_SETTINGS);
+    return DEFAULT_APP_SETTINGS;
+  }
+  return invoke<AppSettings>("reset_settings");
+}
+
 /** 订阅窗口移动事件（用于拖拽结束后边界校正） */
 export async function subscribeWindowMoved(onMoved: () => void): Promise<UnlistenFn> {
   if (!isTauriRuntime()) {
@@ -79,6 +170,18 @@ export async function subscribeWindowMoved(onMoved: () => void): Promise<Unliste
   }
   return getCurrentWindow().onMoved(() => {
     onMoved();
+  });
+}
+
+/** 订阅来自 Rust 后端的配置变更广播 */
+export async function subscribeSettingsChanged(
+  onChange: (settings: AppSettings) => void
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  return listen<AppSettings>("pet:settings-changed", (event) => {
+    onChange(event.payload);
   });
 }
 

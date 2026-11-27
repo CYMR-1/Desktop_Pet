@@ -1,17 +1,27 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import { PetContextMenu } from "./components/PetContextMenu";
 import { PetSprite } from "./components/PetSprite";
 import { SpeechBubble } from "./components/SpeechBubble";
-import type { InteractiveRect } from "./core/types";
+import {
+  DEFAULT_APP_SETTINGS,
+  type AppSettings,
+  type InteractiveRect,
+  type PetId,
+} from "./core/types";
 import { usePetStateMachine } from "./core/usePetStateMachine";
 import {
   clampWindowPosition,
-  getAlwaysOnTop,
+  getSettings,
+  isTauriRuntime,
+  openSettingsWindow,
   resetPetPosition,
   setAlwaysOnTopEnabled,
+  setCurrentPet,
   setDraggingState,
   setPassthroughLocked,
   startWindowDragging,
+  subscribeSettingsChanged,
   subscribeTrayEvents,
   subscribeWindowMoved,
   updateInteractiveRects,
@@ -38,6 +48,24 @@ function toInteractiveRect(element: HTMLElement | null): InteractiveRect | null 
 }
 
 export function App() {
+  const [scale, setScale] = useState<number>(DEFAULT_APP_SETTINGS.scale);
+  const [opacity, setOpacity] = useState<number>(DEFAULT_APP_SETTINGS.opacity);
+  const [alwaysOnTop, setAlwaysOnTop] = useState<boolean>(DEFAULT_APP_SETTINGS.alwaysOnTop);
+  const [passthroughLocked, setPassthroughLockedState] = useState<boolean>(
+    DEFAULT_APP_SETTINGS.passthroughLocked
+  );
+  const [showSpeechBubble, setShowSpeechBubble] = useState<boolean>(
+    DEFAULT_APP_SETTINGS.showSpeechBubble
+  );
+  const [idleSleepSeconds, setIdleSleepSeconds] = useState<number>(
+    DEFAULT_APP_SETTINGS.idleSleepSeconds
+  );
+  const [menuState, setMenuState] = useState<{ open: boolean; x: number; y: number }>({
+    open: false,
+    x: 0,
+    y: 0,
+  });
+
   const {
     petId,
     profile,
@@ -48,26 +76,47 @@ export function App() {
     endDrag,
     switchPet,
     wakeUp,
-  } = usePetStateMachine("hutao");
-
-  const [alwaysOnTop, setAlwaysOnTop] = useState(true);
-  const [passthroughLocked, setPassthroughLockedState] = useState(false);
-  const [menuState, setMenuState] = useState<{ open: boolean; x: number; y: number }>({
-    open: false,
-    x: 0,
-    y: 0,
+  } = usePetStateMachine({
+    initialPetId: DEFAULT_APP_SETTINGS.petId,
+    showSpeechBubble,
+    idleSleepSeconds,
   });
 
   const petRef = useRef<HTMLDivElement | null>(null);
   const bubbleRef = useRef<HTMLDivElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
 
+  const currentPetIdRef = useRef<PetId>(petId);
   const isDraggingRef = useRef(false);
   const settleTimerRef = useRef<number | null>(null);
+
+  currentPetIdRef.current = petId;
 
   const closeMenu = useCallback(() => {
     setMenuState((prev) => (prev.open ? { ...prev, open: false } : prev));
   }, []);
+
+  /** 将后端加载或广播的配置同步到主宠物窗口状态 */
+  const applySettings = useCallback(
+    (nextSettings: AppSettings, silentPetSwitch: boolean) => {
+      setScale(nextSettings.scale);
+      setOpacity(nextSettings.opacity);
+      setAlwaysOnTop(nextSettings.alwaysOnTop);
+      setPassthroughLockedState(nextSettings.passthroughLocked);
+      setShowSpeechBubble(nextSettings.showSpeechBubble);
+      setIdleSleepSeconds(nextSettings.idleSleepSeconds);
+
+      if (nextSettings.passthroughLocked) {
+        closeMenu();
+      }
+
+      if (currentPetIdRef.current !== nextSettings.petId) {
+        currentPetIdRef.current = nextSettings.petId;
+        switchPet(nextSettings.petId, silentPetSwitch);
+      }
+    },
+    [closeMenu, switchPet]
+  );
 
   /** 完成拖拽落位并触发显示器工作区边界保护 */
   const finishDrag = useCallback(() => {
@@ -107,7 +156,16 @@ export function App() {
   useEffect(() => {
     const rafId = window.requestAnimationFrame(syncInteractiveRects);
     return () => window.cancelAnimationFrame(rafId);
-  }, [syncInteractiveRects, bubbleText, menuState.open, menuState.x, menuState.y, petId, state]);
+  }, [
+    syncInteractiveRects,
+    bubbleText,
+    menuState.open,
+    menuState.x,
+    menuState.y,
+    petId,
+    state,
+    scale,
+  ]);
 
   useEffect(() => {
     const observer = new ResizeObserver(() => {
@@ -125,22 +183,41 @@ export function App() {
     }
 
     return () => observer.disconnect();
-  }, [syncInteractiveRects, bubbleText, menuState.open]);
+  }, [syncInteractiveRects, bubbleText, menuState.open, scale]);
 
   useEffect(() => {
     let disposed = false;
+    let unlistenSettings: () => void = () => {};
     let unlistenTray: () => void = () => {};
     let unlistenMove: () => void = () => {};
+    let unlistenResetPosition: () => void = () => {};
 
-    void getAlwaysOnTop().then((value) => {
+    // 启动时读取本地持久化配置
+    void getSettings().then((payload) => {
       if (!disposed) {
-        setAlwaysOnTop(value);
+        applySettings(payload.settings, true);
+      }
+    });
+
+    // 实时同步来自设置窗口、托盘或其他操作触发的配置变更
+    void subscribeSettingsChanged((nextSettings) => {
+      if (!disposed) {
+        applySettings(nextSettings, false);
+      }
+    }).then((unlisten) => {
+      if (disposed) {
+        unlisten();
+      } else {
+        unlistenSettings = unlisten;
       }
     });
 
     void subscribeTrayEvents({
       onSwitchPet: (nextPetId) => {
-        switchPet(nextPetId);
+        if (currentPetIdRef.current !== nextPetId) {
+          currentPetIdRef.current = nextPetId;
+          switchPet(nextPetId);
+        }
       },
       onPassthroughChanged: (locked) => {
         setPassthroughLockedState(locked);
@@ -171,15 +248,30 @@ export function App() {
       }
     });
 
+    // 响应设置窗口发出的重置主宠物窗口位置请求
+    if (isTauriRuntime()) {
+      void listen("pet:request-reset-position", () => {
+        void resetPetPosition();
+      }).then((unlisten) => {
+        if (disposed) {
+          unlisten();
+        } else {
+          unlistenResetPosition = unlisten;
+        }
+      });
+    }
+
     return () => {
       disposed = true;
+      unlistenSettings();
       unlistenTray();
       unlistenMove();
+      unlistenResetPosition();
       if (settleTimerRef.current !== null) {
         window.clearTimeout(settleTimerRef.current);
       }
     };
-  }, [closeMenu, scheduleDragSettle, switchPet]);
+  }, [applySettings, closeMenu, scheduleDragSettle, switchPet]);
 
   useEffect(() => {
     if (!menuState.open) {
@@ -274,6 +366,17 @@ export function App() {
     });
   };
 
+  const handleSwitchPet = useCallback(
+    (nextPetId: PetId) => {
+      if (currentPetIdRef.current !== nextPetId) {
+        currentPetIdRef.current = nextPetId;
+        switchPet(nextPetId);
+      }
+      void setCurrentPet(nextPetId);
+    },
+    [switchPet]
+  );
+
   const handleToggleAlwaysOnTop = () => {
     const next = !alwaysOnTop;
     setAlwaysOnTop(next);
@@ -286,9 +389,20 @@ export function App() {
     void setPassthroughLocked(next);
   };
 
+  const handleOpenSettings = () => {
+    void openSettingsWindow();
+  };
+
+  // 将缩放与透明度通过 CSS 变量挂载到舞台容器，透明度仅作用于宠物本体
+  const stageStyle = {
+    "--pet-scale": String(scale),
+    "--pet-opacity": String(opacity),
+  } as CSSProperties;
+
   return (
     <main
       className="pet-stage"
+      style={stageStyle}
       onContextMenu={(event) => event.preventDefault()}
     >
       <div className="bubble-slot">
@@ -311,12 +425,13 @@ export function App() {
         currentPetId={petId}
         alwaysOnTop={alwaysOnTop}
         passthroughLocked={passthroughLocked}
-        onSwitchPet={switchPet}
+        onSwitchPet={handleSwitchPet}
         onToggleAlwaysOnTop={handleToggleAlwaysOnTop}
         onTogglePassthrough={handleTogglePassthrough}
         onResetPosition={() => {
           void resetPetPosition();
         }}
+        onOpenSettings={handleOpenSettings}
         onClose={closeMenu}
       />
     </main>

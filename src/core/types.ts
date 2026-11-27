@@ -27,3 +27,51 @@ export interface InteractiveRect {
   width: number;
   height: number;
 }
+
+/** 预留的大模型对话配置（仅保存在本机用户配置目录） */
+export interface LlmSettings {
+  enabled: boolean;
+  baseUrl: string;
+  model: string;
+  apiKey: string;
+  systemPrompt: string;
+}
+
+/** 桌面宠物持久化配置 */
+export interface AppSettings {
+  schemaVersion: number;
+  petId: PetId;
+  scale: number;
+  opacity: number;
+  alwaysOnTop: boolean;
+  passthroughLocked: boolean;
+  showSpeechBubble: boolean;
+  idleSleepSeconds: number;
+  llm: LlmSettings;
+}
+
+/** 设置界面加载返回的完整载荷 */
+export interface SettingsPayload {
+  settings: AppSettings;
+  appVersion: string;
+  configPath: string;
+}
+
+/** 默认应用配置 */
+export const DEFAULT_APP_SETTINGS: AppSettings = {
+  schemaVersion: 1,
+  petId: "hutao",
+  scale: 1,
+  opacity: 1,
+  alwaysOnTop: true,
+  passthroughLocked: false,
+  showSpeechBubble: true,
+  idleSleepSeconds: 45,
+  llm: {
+    enabled: false,
+    baseUrl: "",
+    model: "",
+    apiKey: "",
+    systemPrompt: "",
+  },
+};

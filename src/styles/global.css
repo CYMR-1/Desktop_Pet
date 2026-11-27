@@ -1,4 +1,8 @@
-/* 全局透明窗口基底，严禁出现滚动条、背景色或误选文本 */
+/* 基础盒模型与 Windows 字体栈 */
+* {
+  box-sizing: border-box;
+}
+
 html,
 body,
 #root {
@@ -6,15 +10,17 @@ body,
   padding: 0;
   width: 100%;
   height: 100%;
+  font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif;
+}
+
+/* 宠物主窗口专属透明基底，严格隔离防止污染独立设置窗口 */
+html[data-window="pet"],
+html[data-window="pet"] body,
+html[data-window="pet"] #root {
   background: transparent;
   overflow: hidden;
   user-select: none;
   -webkit-user-select: none;
-  font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif;
-}
-
-* {
-  box-sizing: border-box;
 }
 
 .pet-stage {
@@ -58,10 +64,12 @@ body,
   word-break: break-word;
 }
 
+/* 缩放与透明度仅作用于宠物本体热区，绝不影响右键菜单清晰度 */
 .pet-hit-area {
   pointer-events: auto;
-  width: 186px;
-  height: 196px;
+  width: calc(186px * var(--pet-scale, 1));
+  height: calc(196px * var(--pet-scale, 1));
+  opacity: var(--pet-opacity, 1);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -101,6 +109,9 @@ body,
 
 .pet-state-sleep {
   animation: pet-sleep-float 4.2s ease-in-out infinite;
+}
+
+.pet-state-sleep .pet-image {
   opacity: 0.94;
 }
 
@@ -113,6 +124,8 @@ body,
   position: fixed;
   z-index: 20;
   min-width: 158px;
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
   padding: 6px;
   border-radius: 10px;
   background: rgba(24, 25, 32, 0.94);
