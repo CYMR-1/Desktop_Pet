@@ -2,6 +2,15 @@
 
 本项目遵循[语义化版本规范 (SemVer)](https://semver.org/lang/zh-CN/)。
 
+## [v0.1.1] - 2026-11-27
+
+### Added
+- 配置 Windows NSIS 单文件安装程序打包能力（`npm run build:win`），支持当前用户免提权安装、简体中文/英文安装向导、WebView2 引导检查与图形化卸载向导。
+- 新增 GitHub Actions 自动发版工作流（`.github/workflows/release.yml`），推送 `v*` 标签或手动触发后自动构建并上传 Windows 安装程序至 GitHub Release。
+
+### Changed
+- 更新 `README.md`，补充 Windows NSIS 安装包构建命令与自动发版说明。
+
 ## [v0.1.0] - 2026-11-27
 
 ### Added
