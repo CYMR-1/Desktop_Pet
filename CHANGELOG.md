@@ -2,6 +2,22 @@
 
 本项目遵循[语义化版本规范 (SemVer)](https://semver.org/lang/zh-CN/)。
 
+## [v0.3.0] - 2026-11-27
+
+### Added
+- 独立设置窗口新增一级「角色库」页面（`PetGallery`），支持作品系列分类筛选（`全部` / `原神` / `崩坏：星穹铁道` / `绝区零` / `其他`，带角色数角标）、实时搜索、按分类分组卡片网格、空分类引导与「即将入驻系列」概览；同时在「AI 对话」页新增「填入当前角色默认人设」快捷按钮。
+- 宠物右键菜单改版为「更换角色」入口按钮与菜单内紧凑分类切换子视图，并附「打开角色库...」直达入口；系统托盘「切换宠物」按作品分类动态生成子菜单并支持直达设置窗口指定分区（`?section=pets` / `pet:settings-navigate`）。
+- 建立前后端共用的角色目录单一数据源 `src/core/petCatalog.json`、前端模块化角色资源包 `src/core/pets/`、功能注册表 `src/core/features.ts`、Rust 后端模块化结构（`assets.rs` / `catalog.rs` / `settings.rs` / `window_math.rs`）以及中文扩展开发指南 `docs/EXTENDING.md`。
+- 新增自定义 `petasset` 资源协议与 `scripts/assemble-portable.mjs`（`npm run build:portable`），将宠物目录与贴图外置到 `resources/` 多文件目录结构，并在 GitHub Release 自动同时产出 Windows NSIS 安装程序与多文件便携压缩包（`DesktopPet-<version>-win-x64.zip`）。
+
+### Changed
+- 宠物大小缩放范围由 `70%–130%` 扩展至 `20%–180%`，主窗口逻辑最小高度调整为 `330px`（透明区域保持鼠标穿透），并为右键菜单补充深色细滚动条样式。
+- 取消宠物贴图静态内联进 `dist/` 与主 `.exe`，独立设置窗口改为按需拆包加载（`React.lazy`），并启用 Cargo Release 体积优化（`opt-level = "s"`、`lto = "thin"`、`strip = true`），大幅减小主程序 `.exe` 体积。
+- 设置窗口主题强调色改为由当前角色 `theme` 动态注入 CSS 变量，彻底移除硬编码角色样式与 Rust 端角色 ID 硬编码。
+
+### Fixed
+- 修复宠物右键菜单打开后点击窗口外部（桌面、任务栏、其他应用或透明穿透区）无法自动关闭的问题：打开菜单时主动聚焦主窗口，并在前端结合 `pointerdown`、`blur`、`visibilitychange` 与 Rust `WindowEvent::Focused(false)`（`pet:window-blurred`）即时关闭菜单。
+
 ## [v0.2.1] - 2026-11-27
 
 ### Added
