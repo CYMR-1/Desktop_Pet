@@ -181,7 +181,7 @@ export function SettingsWindow() {
   }>({ kind: "idle", message: "" });
   const [savingLlm, setSavingLlm] = useState(false);
 
-  const [appVersion, setAppVersion] = useState("0.1.2");
+  const [appVersion, setAppVersion] = useState("0.2.0");
   const [configPath, setConfigPath] = useState("");
   const [copiedPath, setCopiedPath] = useState(false);
   const [confirmingReset, setConfirmingReset] = useState(false);
