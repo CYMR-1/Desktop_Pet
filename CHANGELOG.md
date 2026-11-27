@@ -2,6 +2,13 @@
 
 本项目遵循[语义化版本规范 (SemVer)](https://semver.org/lang/zh-CN/)。
 
+## [v0.1.2] - 2026-11-27
+
+### Changed
+- 限定项目为 Windows 专属桌面宠物应用：移除 `macOSPrivateApi`、`macos-private-api`、移动端入口宏、`staticlib`/`cdylib` 及非 Windows（macOS / iOS / Android）图标资源，将打包目标固定为 Windows NSIS（`bundle.targets: ["nsis"]`）。
+- 升级 `.github/workflows/release.yml` 中官方 GitHub Actions（`checkout` / `setup-node` / `upload-artifact`）至 `@v6` 并将 Node.js 版本对齐为 `24`，消除 Node.js 20 弃用警告。
+- 同步更新 `README.md` 为 Windows 专属说明与打包命令。
+
 ## [v0.1.1] - 2026-11-27
 
 ### Added
