@@ -1,12 +1,15 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { isValidSettingsSection } from "./features";
+import { isValidPetId } from "./petRegistry";
 import {
   DEFAULT_APP_SETTINGS,
   type AppSettings,
   type InteractiveRect,
   type PetId,
   type SettingsPayload,
+  type SettingsSection,
   type WalkStepResult,
 } from "./types";
 
@@ -184,13 +187,16 @@ export async function setCurrentPet(petId: PetId): Promise<AppSettings> {
   return invoke<AppSettings>("set_current_pet", { petId });
 }
 
-/** 打开或聚焦独立设置窗口 */
-export async function openSettingsWindow(): Promise<void> {
+/** 打开或聚焦独立设置窗口，并支持直达指定分区 */
+export async function openSettingsWindow(section?: SettingsSection): Promise<void> {
   if (!isTauriRuntime()) {
-    window.open("?window=settings", "desktop-pet-settings", "width=780,height=560");
+    const targetUrl = section
+      ? `?window=settings&section=${encodeURIComponent(section)}`
+      : "?window=settings";
+    window.open(targetUrl, "desktop-pet-settings", "width=780,height=560");
     return;
   }
-  await invoke("open_settings_window");
+  await invoke("open_settings_window", { section: section ?? null });
 }
 
 /** 安全关闭（隐藏）独立设置窗口 */
@@ -275,6 +281,20 @@ export async function subscribePetVisibilityChanged(
   });
 }
 
+/** 订阅来自 Rust 后端的设置窗口分区跳转事件 */
+export async function subscribeSettingsNavigate(
+  onNavigate: (section: SettingsSection) => void
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  return listen<string>("pet:settings-navigate", (event) => {
+    if (isValidSettingsSection(event.payload)) {
+      onNavigate(event.payload);
+    }
+  });
+}
+
 export interface TrayEventHandlers {
   onSwitchPet: (petId: PetId) => void;
   onPassthroughChanged: (locked: boolean) => void;
@@ -288,7 +308,7 @@ export async function subscribeTrayEvents(handlers: TrayEventHandlers): Promise<
   }
 
   const unlistenSwitch = await listen<string>("pet:switch", (event) => {
-    if (event.payload === "hutao" || event.payload === "odette") {
+    if (isValidPetId(event.payload)) {
       handlers.onSwitchPet(event.payload);
     }
   });

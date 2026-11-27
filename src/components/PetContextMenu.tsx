@@ -1,6 +1,11 @@
-import { forwardRef, useCallback, useLayoutEffect, useRef, useState } from "react";
-import { PET_LIST } from "../core/petRegistry";
-import type { PetId } from "../core/types";
+import { forwardRef, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  PET_CATEGORIES,
+  getCategoryCounts,
+  getPetProfile,
+  getPetsByCategory,
+} from "../core/petRegistry";
+import type { PetCategoryId, PetId } from "../core/types";
 
 interface PetContextMenuProps {
   open: boolean;
@@ -17,6 +22,7 @@ interface PetContextMenuProps {
   onToggleLockPosition: () => void;
   onToggleAutoWalk: () => void;
   onResetPosition: () => void;
+  onOpenPetLibrary: () => void;
   onOpenSettings: () => void;
   onHidePet: () => void;
   onExitApp: () => void;
@@ -24,8 +30,10 @@ interface PetContextMenuProps {
   onClose: () => void;
 }
 
-const MENU_ESTIMATED_WIDTH = 166;
-const MENU_ESTIMATED_HEIGHT = 336;
+type MenuView = "main" | "pets";
+
+const MENU_ESTIMATED_WIDTH = 176;
+const MENU_ESTIMATED_HEIGHT = 274;
 const VIEWPORT_PADDING = 8;
 
 function clampMenuPosition(
@@ -42,7 +50,7 @@ function clampMenuPosition(
   };
 }
 
-/** 宠物右键控制菜单 */
+/** 宠物右键控制菜单（支持主视图与紧凑分类切换角色子视图） */
 export const PetContextMenu = forwardRef<HTMLDivElement, PetContextMenuProps>(
   function PetContextMenu(
     {
@@ -60,6 +68,7 @@ export const PetContextMenu = forwardRef<HTMLDivElement, PetContextMenuProps>(
       onToggleLockPosition,
       onToggleAutoWalk,
       onResetPosition,
+      onOpenPetLibrary,
       onOpenSettings,
       onHidePet,
       onExitApp,
@@ -69,9 +78,14 @@ export const PetContextMenu = forwardRef<HTMLDivElement, PetContextMenuProps>(
     ref
   ) {
     const localMenuRef = useRef<HTMLDivElement | null>(null);
+    const prevOpenRef = useRef(open);
+    const [view, setView] = useState<MenuView>("main");
+    const [selectedCategory, setSelectedCategory] = useState<"all" | PetCategoryId>("all");
     const [measuredPos, setMeasuredPos] = useState<{
       x: number;
       y: number;
+      view: MenuView;
+      selectedCategory: "all" | PetCategoryId;
       left: number;
       top: number;
     } | null>(null);
@@ -88,13 +102,37 @@ export const PetContextMenu = forwardRef<HTMLDivElement, PetContextMenuProps>(
       [ref]
     );
 
+    const currentProfile = getPetProfile(currentPetId);
+    const categoryCounts = useMemo(() => getCategoryCounts(), []);
+    // 紧凑右键子视图仅展示已有角色的分类，避免空分类占用有限高度
+    const nonEmptyCategories = useMemo(
+      () => PET_CATEGORIES.filter((category) => (categoryCounts[category.id] ?? 0) > 0),
+      [categoryCounts]
+    );
+    const visiblePets = useMemo(
+      () => getPetsByCategory(selectedCategory === "all" ? undefined : selectedCategory),
+      [selectedCategory]
+    );
+
+    // 每次菜单重新打开（false -> true）自动复位回主视图与全部分类
+    useLayoutEffect(() => {
+      if (open && !prevOpenRef.current) {
+        setView("main");
+        setSelectedCategory("all");
+      } else if (!open && prevOpenRef.current) {
+        setView("main");
+        setSelectedCategory("all");
+      }
+      prevOpenRef.current = open;
+    }, [open]);
+
     const estimatedPos = clampMenuPosition(x, y, MENU_ESTIMATED_WIDTH, MENU_ESTIMATED_HEIGHT);
     const displayPos =
       measuredPos && measuredPos.x === x && measuredPos.y === y
         ? { left: measuredPos.left, top: measuredPos.top }
         : estimatedPos;
 
-    // 首帧使用粗略估值防闪烁，挂载后用真实 DOM 尺寸精确夹紧并通知热区同步
+    // 挂载及切换视图/分类后用真实 DOM 尺寸重新夹紧定位，防止被 260x290 主窗口裁切
     useLayoutEffect(() => {
       if (!open) {
         return;
@@ -111,21 +149,24 @@ export const PetContextMenu = forwardRef<HTMLDivElement, PetContextMenuProps>(
           prev &&
           prev.x === x &&
           prev.y === y &&
+          prev.view === view &&
+          prev.selectedCategory === selectedCategory &&
           prev.left === next.left &&
           prev.top === next.top
         ) {
           return prev;
         }
-        return { x, y, left: next.left, top: next.top };
+        return { x, y, view, selectedCategory, left: next.left, top: next.top };
       });
-    }, [open, x, y]);
+    }, [open, x, y, view, selectedCategory]);
 
+    // 布局坐标或子视图变化后立即同步穿透热区
     useLayoutEffect(() => {
       if (!open) {
         return;
       }
       onLayoutAdjusted?.();
-    }, [open, displayPos.left, displayPos.top, onLayoutAdjusted]);
+    }, [open, view, selectedCategory, displayPos.left, displayPos.top, onLayoutAdjusted]);
 
     if (!open) {
       return null;
@@ -134,144 +175,231 @@ export const PetContextMenu = forwardRef<HTMLDivElement, PetContextMenuProps>(
     return (
       <div
         ref={setMenuRefs}
-        className="context-menu"
+        className={`context-menu ${view === "pets" ? "is-pet-picker" : ""}`}
         style={{ left: `${displayPos.left}px`, top: `${displayPos.top}px` }}
         onPointerDown={(event) => event.stopPropagation()}
         onContextMenu={(event) => event.preventDefault()}
         role="menu"
       >
-        <div className="context-menu-section-label">切换角色</div>
-        {PET_LIST.map((pet) => {
-          const active = pet.id === currentPetId;
-          return (
+        {view === "main" ? (
+          <>
             <button
-              key={pet.id}
               type="button"
-              className={`context-menu-item ${active ? "is-active" : ""}`}
+              className="context-menu-item context-menu-pet-entry"
+              onClick={() => setView("pets")}
+              role="menuitem"
+              aria-haspopup="menu"
+            >
+              <span>更换角色</span>
+              <span className="context-menu-entry-right">
+                <span className="context-menu-badge">{currentProfile.name}</span>
+                <span className="context-menu-arrow" aria-hidden="true">
+                  ▸
+                </span>
+              </span>
+            </button>
+
+            <div className="context-menu-divider" />
+
+            <button
+              type="button"
+              className="context-menu-item"
               onClick={() => {
-                onSwitchPet(pet.id);
+                onToggleAlwaysOnTop();
                 onClose();
               }}
-              role="menuitemradio"
-              aria-checked={active}
+              role="menuitemcheckbox"
+              aria-checked={alwaysOnTop}
             >
-              <span>{pet.name}</span>
-              <span className="context-menu-badge">{active ? "当前" : ""}</span>
+              <span>窗口置顶</span>
+              <span className="context-menu-badge">{alwaysOnTop ? "开" : "关"}</span>
             </button>
-          );
-        })}
 
-        <div className="context-menu-divider" />
+            <button
+              type="button"
+              className="context-menu-item"
+              onClick={() => {
+                onTogglePassthrough();
+                onClose();
+              }}
+              role="menuitemcheckbox"
+              aria-checked={passthroughLocked}
+            >
+              <span>锁定穿透</span>
+              <span className="context-menu-badge">{passthroughLocked ? "开" : "关"}</span>
+            </button>
 
-        <button
-          type="button"
-          className="context-menu-item"
-          onClick={() => {
-            onToggleAlwaysOnTop();
-            onClose();
-          }}
-          role="menuitemcheckbox"
-          aria-checked={alwaysOnTop}
-        >
-          <span>窗口置顶</span>
-          <span className="context-menu-badge">{alwaysOnTop ? "开" : "关"}</span>
-        </button>
+            <button
+              type="button"
+              className="context-menu-item"
+              onClick={() => {
+                onToggleLockPosition();
+                onClose();
+              }}
+              role="menuitemcheckbox"
+              aria-checked={lockPosition}
+            >
+              <span>锁定位置</span>
+              <span className="context-menu-badge">{lockPosition ? "开" : "关"}</span>
+            </button>
 
-        <button
-          type="button"
-          className="context-menu-item"
-          onClick={() => {
-            onTogglePassthrough();
-            onClose();
-          }}
-          role="menuitemcheckbox"
-          aria-checked={passthroughLocked}
-        >
-          <span>锁定穿透</span>
-          <span className="context-menu-badge">{passthroughLocked ? "开" : "关"}</span>
-        </button>
+            <button
+              type="button"
+              className="context-menu-item"
+              onClick={() => {
+                onToggleAutoWalk();
+                onClose();
+              }}
+              role="menuitemcheckbox"
+              aria-checked={autoWalkEnabled}
+            >
+              <span>自主漫步</span>
+              <span className="context-menu-badge">{autoWalkEnabled ? "开" : "关"}</span>
+            </button>
 
-        <button
-          type="button"
-          className="context-menu-item"
-          onClick={() => {
-            onToggleLockPosition();
-            onClose();
-          }}
-          role="menuitemcheckbox"
-          aria-checked={lockPosition}
-        >
-          <span>锁定位置</span>
-          <span className="context-menu-badge">{lockPosition ? "开" : "关"}</span>
-        </button>
+            <button
+              type="button"
+              className="context-menu-item"
+              onClick={() => {
+                onResetPosition();
+                onClose();
+              }}
+              role="menuitem"
+            >
+              <span>重置位置</span>
+              <span className="context-menu-badge">右下角</span>
+            </button>
 
-        <button
-          type="button"
-          className="context-menu-item"
-          onClick={() => {
-            onToggleAutoWalk();
-            onClose();
-          }}
-          role="menuitemcheckbox"
-          aria-checked={autoWalkEnabled}
-        >
-          <span>自主漫步</span>
-          <span className="context-menu-badge">{autoWalkEnabled ? "开" : "关"}</span>
-        </button>
+            <div className="context-menu-divider" />
 
-        <button
-          type="button"
-          className="context-menu-item"
-          onClick={() => {
-            onResetPosition();
-            onClose();
-          }}
-          role="menuitem"
-        >
-          <span>重置位置</span>
-          <span className="context-menu-badge">右下角</span>
-        </button>
+            <button
+              type="button"
+              className="context-menu-item"
+              onClick={() => {
+                onOpenSettings();
+                onClose();
+              }}
+              role="menuitem"
+            >
+              <span>设置</span>
+              <span className="context-menu-badge">···</span>
+            </button>
 
-        <div className="context-menu-divider" />
+            <button
+              type="button"
+              className="context-menu-item"
+              onClick={() => {
+                onHidePet();
+                onClose();
+              }}
+              role="menuitem"
+            >
+              <span>隐藏到托盘</span>
+            </button>
 
-        <button
-          type="button"
-          className="context-menu-item"
-          onClick={() => {
-            onOpenSettings();
-            onClose();
-          }}
-          role="menuitem"
-        >
-          <span>设置</span>
-          <span className="context-menu-badge">···</span>
-        </button>
+            <div className="context-menu-divider" />
 
-        <button
-          type="button"
-          className="context-menu-item"
-          onClick={() => {
-            onHidePet();
-            onClose();
-          }}
-          role="menuitem"
-        >
-          <span>隐藏到托盘</span>
-        </button>
+            <button
+              type="button"
+              className="context-menu-item is-danger"
+              onClick={() => {
+                onExitApp();
+                onClose();
+              }}
+              role="menuitem"
+            >
+              <span>退出程序</span>
+            </button>
+          </>
+        ) : (
+          <>
+            <div className="context-menu-subview-header">
+              <button
+                type="button"
+                className="context-menu-back-btn"
+                onClick={() => setView("main")}
+              >
+                ‹ 返回
+              </button>
+              <span className="context-menu-subview-title">更换角色</span>
+            </div>
 
-        <div className="context-menu-divider" />
+            <div className="context-menu-pills" role="tablist" aria-label="角色分类筛选">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={selectedCategory === "all"}
+                className={`context-menu-pill ${selectedCategory === "all" ? "is-active" : ""}`}
+                onClick={() => setSelectedCategory("all")}
+              >
+                全部
+              </button>
+              {nonEmptyCategories.map((category) => {
+                const active = selectedCategory === category.id;
+                return (
+                  <button
+                    key={category.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    className={`context-menu-pill ${active ? "is-active" : ""}`}
+                    onClick={() => setSelectedCategory(category.id)}
+                  >
+                    {category.name}
+                  </button>
+                );
+              })}
+            </div>
 
-        <button
-          type="button"
-          className="context-menu-item is-danger"
-          onClick={() => {
-            onExitApp();
-            onClose();
-          }}
-          role="menuitem"
-        >
-          <span>退出程序</span>
-        </button>
+            <div className="context-menu-pet-list">
+              {visiblePets.map((pet) => {
+                const active = pet.id === currentPetId;
+                return (
+                  <button
+                    key={pet.id}
+                    type="button"
+                    className={`context-menu-item context-menu-pet-item ${active ? "is-active" : ""}`}
+                    onClick={() => {
+                      onSwitchPet(pet.id);
+                      onClose();
+                    }}
+                    role="menuitemradio"
+                    aria-checked={active}
+                  >
+                    <span className="context-menu-pet-main">
+                      <img
+                        src={pet.assets.idle.src}
+                        alt=""
+                        className="context-menu-pet-thumb"
+                        draggable={false}
+                      />
+                      <span className="context-menu-pet-name">{pet.name}</span>
+                    </span>
+                    <span className="context-menu-badge">{active ? "当前" : ""}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="context-menu-footer">
+              <div className="context-menu-divider" />
+              <button
+                type="button"
+                className="context-menu-item context-menu-library-btn"
+                onClick={() => {
+                  onOpenPetLibrary();
+                  onClose();
+                }}
+                role="menuitem"
+              >
+                <span>打开角色库...</span>
+                <span className="context-menu-arrow" aria-hidden="true">
+                  ▸
+                </span>
+              </button>
+            </div>
+          </>
+        )}
       </div>
     );
   }

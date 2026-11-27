@@ -598,6 +598,10 @@ export function App() {
     void setAutoWalkEnabledRemote(next);
   };
 
+  const handleOpenPetLibrary = () => {
+    void openSettingsWindow("pets");
+  };
+
   const handleOpenSettings = () => {
     void openSettingsWindow();
   };
@@ -666,6 +670,7 @@ export function App() {
         onResetPosition={() => {
           void resetPetPosition();
         }}
+        onOpenPetLibrary={handleOpenPetLibrary}
         onOpenSettings={handleOpenSettings}
         onHidePet={handleHidePet}
         onExitApp={handleExitApp}

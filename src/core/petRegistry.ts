@@ -1,69 +1,167 @@
-import hutaoAngry from "../assets/pets/hutao/angry.png";
-import hutaoDrag from "../assets/pets/hutao/drag.png";
-import hutaoHappy from "../assets/pets/hutao/happy.png";
-import hutaoIdle from "../assets/pets/hutao/idle.png";
-import hutaoSleep from "../assets/pets/hutao/sleep.png";
-import hutaoWalk from "../assets/pets/hutao/walk.gif";
-
-import odetteDrag from "../assets/pets/odette/drag.png";
-import odetteHappy from "../assets/pets/odette/happy.png";
-import odetteIdle from "../assets/pets/odette/idle.png";
-import odetteWalk from "../assets/pets/odette/walk.gif";
-
+import { PET_ASSET_BUNDLES } from "./pets";
+import rawCatalog from "./petCatalog.json";
 import type {
   HorizontalFacing,
   PetAssetConfig,
+  PetCategory,
   PetId,
   PetProfile,
+  PetRendererKind,
   PetState,
+  PetThemeTokens,
 } from "./types";
 
-/** 首版内置宠物档案注册表 */
-export const PET_REGISTRY: Record<PetId, PetProfile> = {
-  hutao: {
-    id: "hutao",
-    name: "胡桃",
-    walkNaturalFacing: "right",
-    assets: {
-      idle: { src: hutaoIdle, alt: "胡桃待机" },
-      walk: { src: hutaoWalk, alt: "胡桃漫步" },
-      drag: { src: hutaoDrag, alt: "胡桃被拎起" },
-      happy: { src: hutaoHappy, alt: "胡桃开心" },
-      sleep: { src: hutaoSleep, alt: "胡桃犯困" },
-      angry: { src: hutaoAngry, alt: "胡桃生气" },
-    },
-    lines: {
-      idle: ["太阳出来喽，今天也要精神满满！", "需要本堂主帮忙看看桌面吗？"],
-      walk: ["在路上了在路上了，别催嘛～"],
-      drag: ["哎呀呀，飞起来啦！", "轻点拎，帽子要掉啦！"],
-      happy: ["哼哼，这下可热闹啦！", "好耶！今天也是顺顺利利的一天～", "往生堂特别好评！"],
-      sleep: ["唔……有点迷糊了，先眯一小会儿……", "太阳晒得暖洋洋的，打个盹……"],
-      angry: ["喂！再戳本堂主可要收双倍费用啦！", "不许一直戳来戳去！"],
-    },
-  },
-  odette: {
-    id: "odette",
-    name: "奥黛塔",
-    walkNaturalFacing: "right",
-    assets: {
-      idle: { src: odetteIdle, alt: "奥黛塔待机" },
-      walk: { src: odetteWalk, alt: "奥黛塔漫步" },
-      drag: { src: odetteDrag, alt: "奥黛塔被拎起" },
-      happy: { src: odetteHappy, alt: "奥黛塔谢幕" },
-    },
-    lines: {
-      idle: ["清淡饮食，保持优雅的日常作息。", "今天也要注意休息与饮水哦。"],
-      walk: ["冰雪与星光都在安静地陪伴着你。"],
-      drag: ["……请问这样挪动我有经过同意吗？", "请动作轻柔一些。"],
-      happy: ["感谢你的关注，献上一场完美的谢幕。", "今天的心情也像晴空一样澄澈呢。"],
-      sleep: ["夜深时分，记得让眼睛休息一下……"],
-      angry: ["连续点击可不是优雅的礼仪哦。"],
-    },
-  },
-};
+interface RawPetCatalogEntry {
+  id: string;
+  name: string;
+  categoryId: string;
+  tagline: string;
+  tags: string[];
+  walkNaturalFacing: string;
+  renderer: string;
+  theme: PetThemeTokens;
+  defaultSystemPrompt: string;
+}
 
-/** 可供切换的宠物列表 */
-export const PET_LIST: PetProfile[] = [PET_REGISTRY.hutao, PET_REGISTRY.odette];
+interface RawPetCatalog {
+  catalogVersion: number;
+  defaultPetId: string;
+  categories: PetCategory[];
+  pets: RawPetCatalogEntry[];
+}
+
+const catalog = rawCatalog as RawPetCatalog;
+
+/** 按 order 升序排列的宠物分类列表 */
+export const PET_CATEGORIES: PetCategory[] = [...catalog.categories].sort(
+  (a, b) => a.order - b.order
+);
+
+/** 按分类 ID 索引的分类元数据映射表 */
+export const PET_CATEGORY_MAP: Record<string, PetCategory> = Object.fromEntries(
+  PET_CATEGORIES.map((category) => [category.id, category])
+);
+
+const FALLBACK_CATEGORY: PetCategory = PET_CATEGORY_MAP.other ??
+  PET_CATEGORIES[0] ?? {
+    id: "other",
+    name: "其他",
+    description: "原创、联动与自定义扩展角色",
+    order: 99,
+  };
+
+function normalizeFacing(value: string): HorizontalFacing {
+  return value === "left" ? "left" : "right";
+}
+
+function normalizeRenderer(value: string): PetRendererKind {
+  if (value === "spritesheet" || value === "live2d") {
+    return value;
+  }
+  return "image";
+}
+
+/** 合并目录元信息与角色贴图/台词包，构建完整档案列表 */
+export const PET_LIST: PetProfile[] = catalog.pets.map((entry) => {
+  const bundle = PET_ASSET_BUNDLES[entry.id];
+  if (!bundle) {
+    throw new Error(`未找到角色 "${entry.id}" 对应的贴图与台词资源包`);
+  }
+
+  return {
+    id: entry.id,
+    name: entry.name,
+    categoryId: entry.categoryId,
+    tagline: entry.tagline,
+    tags: [...entry.tags],
+    walkNaturalFacing: normalizeFacing(entry.walkNaturalFacing),
+    renderer: normalizeRenderer(entry.renderer),
+    theme: { ...entry.theme },
+    defaultSystemPrompt: entry.defaultSystemPrompt,
+    assets: bundle.assets,
+    lines: bundle.lines,
+  };
+});
+
+/** 宠物档案注册表（按角色 ID 索引） */
+export const PET_REGISTRY: Record<string, PetProfile> = Object.fromEntries(
+  PET_LIST.map((profile) => [profile.id, profile])
+);
+
+/** 默认宠物 ID（优先使用目录声明，异常时回退首个可用角色） */
+export const DEFAULT_PET_ID: PetId = Object.prototype.hasOwnProperty.call(
+  PET_REGISTRY,
+  catalog.defaultPetId
+)
+  ? catalog.defaultPetId
+  : (PET_LIST[0]?.id ?? "hutao");
+
+/** 判断给定 ID 是否为目录中已注册的有效宠物 */
+export function isValidPetId(petId: string): boolean {
+  return Object.prototype.hasOwnProperty.call(PET_REGISTRY, petId);
+}
+
+/** 将任意输入的角色 ID 安全规范化为有效宠物 ID */
+export function resolvePetId(petId: string | null | undefined): PetId {
+  if (petId && isValidPetId(petId)) {
+    return petId;
+  }
+  return DEFAULT_PET_ID;
+}
+
+/** 安全获取宠物档案，无效 ID 自动回退至默认角色 */
+export function getPetProfile(petId: string): PetProfile {
+  return PET_REGISTRY[resolvePetId(petId)];
+}
+
+/** 获取指定分类元数据，未知分类时回退至默认兜底分类 */
+export function getPetCategory(categoryId: string): PetCategory {
+  return PET_CATEGORY_MAP[categoryId] ?? FALLBACK_CATEGORY;
+}
+
+/** 按分类过滤宠物列表；未传或传入 "all" 时返回全部角色 */
+export function getPetsByCategory(categoryId?: string): PetProfile[] {
+  if (!categoryId || categoryId === "all") {
+    return PET_LIST;
+  }
+  return PET_LIST.filter((pet) => pet.categoryId === categoryId);
+}
+
+/** 统计全部及各分类下的角色数量（用于角色库分类标签角标） */
+export function getCategoryCounts(): Record<string, number> {
+  const counts: Record<string, number> = {
+    all: PET_LIST.length,
+  };
+
+  for (const category of PET_CATEGORIES) {
+    counts[category.id] = 0;
+  }
+
+  for (const pet of PET_LIST) {
+    counts[pet.categoryId] = (counts[pet.categoryId] ?? 0) + 1;
+  }
+
+  return counts;
+}
+
+/** 按关键词与可选分类模糊检索角色（匹配名称、简介、标签与所属分类名） */
+export function searchPets(query: string, categoryId?: string): PetProfile[] {
+  const scopedPets = getPetsByCategory(categoryId);
+  const normalizedQuery = query.trim().toLowerCase();
+  if (!normalizedQuery) {
+    return scopedPets;
+  }
+
+  return scopedPets.filter((pet) => {
+    const categoryName = getPetCategory(pet.categoryId).name.toLowerCase();
+    return (
+      pet.name.toLowerCase().includes(normalizedQuery) ||
+      pet.tagline.toLowerCase().includes(normalizedQuery) ||
+      categoryName.includes(normalizedQuery) ||
+      pet.tags.some((tag) => tag.toLowerCase().includes(normalizedQuery))
+    );
+  });
+}
 
 /** 根据状态获取对应贴图，若某角色缺少特定状态则安全回退到 idle */
 export function getPetAsset(profile: PetProfile, state: PetState): PetAssetConfig {

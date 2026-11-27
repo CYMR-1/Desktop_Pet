@@ -41,21 +41,6 @@ html[data-window="settings"] .settings-shell {
   color: var(--text-primary);
 }
 
-/* 角色强调色切换：胡桃朱暖 / 奥黛塔冰蓝 */
-html[data-window="settings"] .settings-shell[data-pet="hutao"] {
-  --accent: #e06d53;
-  --accent-hover: #ea7b62;
-  --accent-soft: rgba(224, 109, 83, 0.15);
-  --accent-border: rgba(224, 109, 83, 0.48);
-}
-
-html[data-window="settings"] .settings-shell[data-pet="odette"] {
-  --accent: #6fa8dc;
-  --accent-hover: #81b6e6;
-  --accent-soft: rgba(111, 168, 220, 0.16);
-  --accent-border: rgba(111, 168, 220, 0.5);
-}
-
 /* 左侧固定导航栏 */
 html[data-window="settings"] .settings-sidebar {
   display: flex;
@@ -99,7 +84,8 @@ html[data-window="settings"] .sidebar-pet-avatar img {
 }
 
 html[data-window="settings"] .sidebar-pet-avatar img.is-flipped,
-html[data-window="settings"] .pet-choice-figure img.is-flipped {
+html[data-window="settings"] .pet-gallery-current-avatar img.is-flipped,
+html[data-window="settings"] .pet-gallery-card-figure img.is-flipped {
   transform: scaleX(-1);
 }
 
@@ -294,6 +280,19 @@ html[data-window="settings"] .settings-label {
   color: var(--text-primary);
 }
 
+html[data-window="settings"] .settings-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+html[data-window="settings"] .settings-btn-compact {
+  height: 26px;
+  padding: 0 10px;
+  font-size: 11.5px;
+}
+
 html[data-window="settings"] .settings-desc {
   margin-top: 3px;
   font-size: 12px;
@@ -319,14 +318,260 @@ html[data-window="settings"] .settings-metric {
   color: var(--text-primary);
 }
 
-/* 双栏角色立绘卡片 */
-html[data-window="settings"] .pet-card-grid {
+/* 独立「角色库」页面样式 */
+html[data-window="settings"] .pet-gallery {
+  gap: 16px;
+  padding-top: 16px;
+}
+
+html[data-window="settings"] .pet-gallery-current-banner {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: linear-gradient(
+    135deg,
+    var(--gallery-accent-soft, var(--accent-soft)),
+    var(--bg-control) 72%
+  );
+  border: 1px solid var(--gallery-accent-border, var(--accent-border));
+}
+
+html[data-window="settings"] .pet-gallery-current-avatar {
+  width: 56px;
+  height: 56px;
+  flex-shrink: 0;
+  border-radius: 10px;
+  background: rgba(15, 16, 22, 0.48);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px;
+}
+
+html[data-window="settings"] .pet-gallery-current-avatar img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  transition: transform 180ms ease;
+}
+
+html[data-window="settings"] .pet-gallery-current-info {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+html[data-window="settings"] .pet-gallery-current-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+html[data-window="settings"] .pet-gallery-current-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--gallery-accent, var(--accent));
+  letter-spacing: 0.02em;
+}
+
+html[data-window="settings"] .pet-gallery-current-name {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+html[data-window="settings"] .pet-gallery-current-tagline {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+html[data-window="settings"] .pet-gallery-current-stats {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  padding-left: 12px;
+  border-left: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+html[data-window="settings"] .pet-gallery-stats-count {
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+}
+
+html[data-window="settings"] .pet-gallery-stats-label {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+html[data-window="settings"] .pet-gallery-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+html[data-window="settings"] .pet-gallery-tabs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+html[data-window="settings"] .pet-gallery-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 29px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-control);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+html[data-window="settings"] .pet-gallery-tab:hover {
+  background: var(--bg-control-hover);
+  color: var(--text-primary);
+}
+
+html[data-window="settings"] .pet-gallery-tab.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--text-primary);
+}
+
+html[data-window="settings"] .pet-gallery-tab.is-empty-category:not(.is-active) {
+  opacity: 0.78;
+}
+
+html[data-window="settings"] .pet-gallery-tab-count {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+}
+
+html[data-window="settings"] .pet-gallery-tab.is-active .pet-gallery-tab-count {
+  background: var(--accent);
+  color: #14151a;
+  font-weight: 600;
+}
+
+html[data-window="settings"] .pet-gallery-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+html[data-window="settings"] .pet-gallery-search-icon {
+  position: absolute;
+  left: 11px;
+  width: 15px;
+  height: 15px;
+  color: var(--text-secondary);
+  pointer-events: none;
+}
+
+html[data-window="settings"] .pet-gallery-search-input {
+  padding-left: 33px;
+  padding-right: 32px;
+}
+
+html[data-window="settings"] .pet-gallery-search-clear {
+  position: absolute;
+  right: 7px;
+  width: 22px;
+  height: 22px;
+  border: none;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+html[data-window="settings"] .pet-gallery-search-clear:hover {
+  background: rgba(255, 255, 255, 0.16);
+  color: var(--text-primary);
+}
+
+html[data-window="settings"] .pet-gallery-grouped-list {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+html[data-window="settings"] .pet-gallery-group,
+html[data-window="settings"] .pet-gallery-upcoming {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+html[data-window="settings"] .pet-gallery-group-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+html[data-window="settings"] .pet-gallery-group-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+html[data-window="settings"] .pet-gallery-group-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+html[data-window="settings"] .pet-gallery-group-count {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+html[data-window="settings"] .pet-gallery-group-desc {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+html[data-window="settings"] .pet-gallery-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
 }
 
-html[data-window="settings"] .pet-choice-card {
+html[data-window="settings"] .pet-gallery-card {
   display: flex;
   align-items: center;
   gap: 12px;
@@ -343,30 +588,35 @@ html[data-window="settings"] .pet-choice-card {
   transition: background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
 }
 
-html[data-window="settings"] .pet-choice-card:hover {
+html[data-window="settings"] .pet-gallery-card:hover {
   background: var(--bg-control-hover);
-  border-color: var(--border-strong);
+  border-color: var(--card-accent-border, var(--border-strong));
 }
 
-html[data-window="settings"] .pet-choice-card.is-selected {
-  background: linear-gradient(135deg, var(--accent-soft), var(--bg-control) 75%);
-  border-color: var(--accent-border);
-  box-shadow: inset 0 0 0 1px var(--accent-border);
+html[data-window="settings"] .pet-gallery-card.is-selected {
+  background: linear-gradient(
+    135deg,
+    var(--card-accent-soft, var(--accent-soft)),
+    var(--bg-control) 75%
+  );
+  border-color: var(--card-accent-border, var(--accent-border));
+  box-shadow: inset 0 0 0 1px var(--card-accent-border, var(--accent-border));
 }
 
-html[data-window="settings"] .pet-choice-figure {
-  width: 68px;
-  height: 72px;
+html[data-window="settings"] .pet-gallery-card-figure {
+  width: 72px;
+  height: 76px;
   flex-shrink: 0;
   border-radius: 8px;
-  background: rgba(15, 16, 22, 0.42);
+  background: rgba(15, 16, 22, 0.44);
+  border: 1px solid rgba(255, 255, 255, 0.06);
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 4px;
 }
 
-html[data-window="settings"] .pet-choice-figure img {
+html[data-window="settings"] .pet-gallery-card-figure img {
   max-width: 100%;
   max-height: 100%;
   object-fit: contain;
@@ -374,7 +624,7 @@ html[data-window="settings"] .pet-choice-figure img {
   transition: transform 180ms ease;
 }
 
-html[data-window="settings"] .pet-choice-info {
+html[data-window="settings"] .pet-gallery-card-body {
   min-width: 0;
   flex: 1;
   display: flex;
@@ -382,33 +632,185 @@ html[data-window="settings"] .pet-choice-info {
   gap: 5px;
 }
 
-html[data-window="settings"] .pet-choice-title-row {
+html[data-window="settings"] .pet-gallery-card-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
 }
 
-html[data-window="settings"] .pet-choice-name {
+html[data-window="settings"] .pet-gallery-card-name {
   font-size: 14.5px;
   font-weight: 600;
   color: var(--text-primary);
 }
 
-html[data-window="settings"] .pet-choice-tag {
+html[data-window="settings"] .pet-gallery-card-badge {
   padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--card-accent-soft, var(--accent-soft));
+  border: 1px solid var(--card-accent-border, var(--accent-border));
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-primary);
+  flex-shrink: 0;
+}
+
+html[data-window="settings"] .pet-gallery-card-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+html[data-window="settings"] .pet-gallery-category-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid var(--border-subtle);
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+html[data-window="settings"] .pet-gallery-category-badge.is-accent {
+  background: var(--gallery-accent-soft, var(--accent-soft));
+  border-color: var(--gallery-accent-border, var(--accent-border));
+  color: var(--text-primary);
+}
+
+html[data-window="settings"] .pet-gallery-card-tagline {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+html[data-window="settings"] .pet-gallery-card-tags {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+html[data-window="settings"] .pet-gallery-tag {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.05);
+  font-size: 10.5px;
+  color: var(--text-secondary);
+}
+
+html[data-window="settings"] .pet-gallery-upcoming {
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+html[data-window="settings"] .pet-gallery-upcoming-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+html[data-window="settings"] .pet-gallery-upcoming-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px 11px;
+  border-radius: 9px;
+  border: 1px dashed var(--border-strong);
+  background: rgba(38, 41, 52, 0.45);
+  color: var(--text-primary);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+html[data-window="settings"] .pet-gallery-upcoming-card:hover {
+  background: var(--bg-control);
+  border-color: var(--accent-border);
+}
+
+html[data-window="settings"] .pet-gallery-upcoming-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+html[data-window="settings"] .pet-gallery-upcoming-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+html[data-window="settings"] .pet-gallery-upcoming-badge {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--text-secondary);
+}
+
+html[data-window="settings"] .pet-gallery-upcoming-desc {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-secondary);
+}
+
+html[data-window="settings"] .pet-gallery-empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 8px;
+  padding: 28px 20px;
+  border-radius: 12px;
+  border: 1px dashed var(--border-strong);
+  background: rgba(38, 41, 52, 0.42);
+}
+
+html[data-window="settings"] .pet-gallery-empty-badge {
+  padding: 2px 9px;
   border-radius: 999px;
   background: var(--accent-soft);
   border: 1px solid var(--accent-border);
   font-size: 11px;
-  font-weight: 500;
   color: var(--text-primary);
 }
 
-html[data-window="settings"] .pet-choice-desc {
-  font-size: 11.5px;
-  line-height: 1.45;
+html[data-window="settings"] .pet-gallery-empty-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+html[data-window="settings"] .pet-gallery-empty-desc {
+  margin: 0;
+  max-width: 420px;
+  font-size: 12.5px;
+  line-height: 1.5;
   color: var(--text-secondary);
+}
+
+html[data-window="settings"] .pet-gallery-empty-hint {
+  margin: 2px 0 6px;
+  max-width: 460px;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+
+html[data-window="settings"] .pet-gallery-empty-hint code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #17181e;
+  color: #d7dbe7;
+  font-family: "Cascadia Mono", Consolas, "Courier New", monospace;
+  font-size: 11px;
 }
 
 /* 滑块控件 */
@@ -735,7 +1137,10 @@ html[data-window="settings"] .settings-toast {
 /* 清晰键盘焦点外环 */
 html[data-window="settings"] :is(
   .settings-nav-item,
-  .pet-choice-card,
+  .pet-gallery-card,
+  .pet-gallery-tab,
+  .pet-gallery-upcoming-card,
+  .pet-gallery-search-clear,
   .settings-range,
   .settings-switch,
   .settings-select,
@@ -759,9 +1164,13 @@ html[data-window="settings"] :is(
     gap: 12px;
   }
 
-  html[data-window="settings"] .pet-choice-card {
+  html[data-window="settings"] .pet-gallery-card {
     flex-direction: column;
     align-items: flex-start;
+  }
+
+  html[data-window="settings"] .pet-gallery-upcoming-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 

@@ -1,5 +1,23 @@
-/** 宠物唯一标识 */
-export type PetId = "hutao" | "odette";
+/** 内置宠物唯一标识 */
+export type BuiltinPetId = "hutao" | "odette";
+
+/** 宠物唯一标识（支持后续目录与自定义角色扩展） */
+export type PetId = string;
+
+/** 宠物所属系列/分类标识 */
+export type PetCategoryId = "genshin" | "hsr" | "zzz" | "other" | (string & {});
+
+/** 宠物渲染器类型（预留序列帧与 Live2D 扩展） */
+export type PetRendererKind = "image" | "spritesheet" | "live2d";
+
+/** 设置窗口一级导航分区标识 */
+export type SettingsSection =
+  | "general"
+  | "pets"
+  | "appearance"
+  | "behavior"
+  | "llm"
+  | "about";
 
 /** 宠物行为状态（与渲染层解耦，便于后续切换序列帧或 Live2D） */
 export type PetState = "idle" | "walk" | "drag" | "happy" | "sleep" | "angry";
@@ -16,16 +34,44 @@ export interface PetAssetConfig {
   alt: string;
 }
 
-/** 单个宠物角色的完整档案与互动台词 */
-export interface PetProfile {
-  id: PetId;
+/** 角色专属主题强调色令牌 */
+export interface PetThemeTokens {
+  accent: string;
+  accentHover: string;
+  accentSoft: string;
+  accentBorder: string;
+}
+
+/** 宠物分类元数据 */
+export interface PetCategory {
+  id: PetCategoryId;
   name: string;
-  /** 行走动画素材的原生朝向，用于计算实际位移时的镜像翻转 */
-  walkNaturalFacing: HorizontalFacing;
+  description: string;
+  order: number;
+}
+
+/** 单个角色的贴图资源与台词包（与目录元数据分离） */
+export interface PetAssetBundle {
   assets: Partial<Record<PetState, PetAssetConfig>> & {
     idle: PetAssetConfig;
   };
   lines: Record<PetState, string[]>;
+}
+
+/** 单个宠物角色的完整档案与互动台词 */
+export interface PetProfile {
+  id: PetId;
+  name: string;
+  categoryId: PetCategoryId;
+  tagline: string;
+  tags: string[];
+  /** 行走动画素材的原生朝向，用于计算实际位移时的镜像翻转 */
+  walkNaturalFacing: HorizontalFacing;
+  renderer: PetRendererKind;
+  theme: PetThemeTokens;
+  defaultSystemPrompt: string;
+  assets: PetAssetBundle["assets"];
+  lines: PetAssetBundle["lines"];
 }
 
 /** 上报给 Rust 后端的交互热区（窗口内逻辑像素坐标） */

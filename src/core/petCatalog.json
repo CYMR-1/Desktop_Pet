@@ -1,0 +1,44 @@
+{
+  "catalogVersion": 1,
+  "defaultPetId": "hutao",
+  "categories": [
+    { "id": "genshin", "name": "原神", "description": "提瓦特大陆角色系列", "order": 1 },
+    { "id": "hsr", "name": "崩坏：星穹铁道", "description": "星穹列车与银河群星角色系列", "order": 2 },
+    { "id": "zzz", "name": "绝区零", "description": "新艾利都代理人角色系列", "order": 3 },
+    { "id": "other", "name": "其他", "description": "原创、联动与自定义扩展角色", "order": 99 }
+  ],
+  "pets": [
+    {
+      "id": "hutao",
+      "name": "胡桃",
+      "categoryId": "genshin",
+      "tagline": "往生堂第七十七代堂主 · 灵动活泼",
+      "tags": ["漫步动画", "多表情", "语音台词"],
+      "walkNaturalFacing": "right",
+      "renderer": "image",
+      "theme": {
+        "accent": "#e06d53",
+        "accentHover": "#ea7b62",
+        "accentSoft": "rgba(224, 109, 83, 0.15)",
+        "accentBorder": "rgba(224, 109, 83, 0.48)"
+      },
+      "defaultSystemPrompt": "你是往生堂第七十七代堂主胡桃，性格古灵精怪、热情活泼，回答简短俏皮。"
+    },
+    {
+      "id": "odette",
+      "name": "奥黛塔",
+      "categoryId": "genshin",
+      "tagline": "冰雪与星光伴侣 · 优雅沉静",
+      "tags": ["漫步动画", "优雅互动"],
+      "walkNaturalFacing": "right",
+      "renderer": "image",
+      "theme": {
+        "accent": "#6fa8dc",
+        "accentHover": "#81b6e6",
+        "accentSoft": "rgba(111, 168, 220, 0.16)",
+        "accentBorder": "rgba(111, 168, 220, 0.5)"
+      },
+      "defaultSystemPrompt": "你是优雅沉静的奥黛塔，语气柔和克制、关心用户的作息与饮食，回答简短得体。"
+    }
+  ]
+}

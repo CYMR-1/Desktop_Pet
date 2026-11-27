@@ -1,0 +1,179 @@
+use std::sync::OnceLock;
+
+use serde::Deserialize;
+
+/// 宠物角色主题色板定义（与前端 `petCatalog.json` 保持同步）
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PetThemeCatalog {
+    pub accent: String,
+    pub accent_hover: String,
+    pub accent_soft: String,
+    pub accent_border: String,
+}
+
+/// 宠物作品分类条目定义
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PetCategoryEntry {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub order: u32,
+}
+
+/// 宠物目录角色条目定义
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PetCatalogEntry {
+    pub id: String,
+    pub name: String,
+    pub category_id: String,
+    pub tagline: String,
+    pub walk_natural_facing: String,
+    pub renderer: String,
+    #[serde(default)]
+    pub theme: PetThemeCatalog,
+}
+
+/// 前后端共享的宠物目录清单
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PetCatalog {
+    pub catalog_version: u32,
+    pub default_pet_id: String,
+    pub categories: Vec<PetCategoryEntry>,
+    pub pets: Vec<PetCatalogEntry>,
+}
+
+static PET_CATALOG: OnceLock<PetCatalog> = OnceLock::new();
+
+/// 获取编译期嵌入并缓存的宠物目录清单
+pub fn pet_catalog() -> &'static PetCatalog {
+    PET_CATALOG.get_or_init(|| {
+        let raw = include_str!("../../src/core/petCatalog.json");
+        serde_json::from_str(raw).expect("解析内置宠物目录 src/core/petCatalog.json 失败")
+    })
+}
+
+/// 返回目录中配置的默认宠物 ID
+pub fn default_pet_id() -> &'static str {
+    let catalog = pet_catalog();
+    if let Some(pet) = catalog
+        .pets
+        .iter()
+        .find(|entry| entry.id == catalog.default_pet_id)
+    {
+        return pet.id.as_str();
+    }
+    catalog
+        .pets
+        .first()
+        .map(|entry| entry.id.as_str())
+        .unwrap_or(catalog.default_pet_id.as_str())
+}
+
+/// 判断给定宠物 ID 是否存在于目录中
+pub fn is_valid_pet_id(pet_id: &str) -> bool {
+    pet_catalog().pets.iter().any(|pet| pet.id == pet_id)
+}
+
+/// 校验并返回合法的宠物 ID；若无效则安全回退到默认角色 ID
+pub fn resolve_pet_id(pet_id: &str) -> &'static str {
+    find_pet(pet_id)
+        .map(|pet| pet.id.as_str())
+        .unwrap_or_else(default_pet_id)
+}
+
+/// 根据 ID 查找宠物目录条目
+pub fn find_pet(pet_id: &str) -> Option<&'static PetCatalogEntry> {
+    pet_catalog().pets.iter().find(|pet| pet.id == pet_id)
+}
+
+/// 根据当前宠物角色生成系统托盘悬浮提示文本
+pub fn tray_tooltip_for_pet(pet_id: &str) -> String {
+    let resolved_id = resolve_pet_id(pet_id);
+    if let Some(pet) = find_pet(resolved_id) {
+        format!("Desktop Pet · {}", pet.name)
+    } else {
+        "Desktop Pet".to_string()
+    }
+}
+
+/// 按分类 order 升序返回分组后的分类及对应角色列表（仅保留有序结构）
+pub fn pets_grouped_by_category() -> Vec<(&'static PetCategoryEntry, Vec<&'static PetCatalogEntry>)>
+{
+    let catalog = pet_catalog();
+    let mut categories: Vec<&'static PetCategoryEntry> = catalog.categories.iter().collect();
+    categories.sort_by_key(|cat| cat.order);
+
+    categories
+        .into_iter()
+        .map(|category| {
+            let pets: Vec<&'static PetCatalogEntry> = catalog
+                .pets
+                .iter()
+                .filter(|pet| pet.category_id == category.id)
+                .collect();
+            (category, pets)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        default_pet_id, find_pet, is_valid_pet_id, pet_catalog, pets_grouped_by_category,
+        resolve_pet_id, tray_tooltip_for_pet,
+    };
+
+    #[test]
+    fn catalog_loads_successfully_with_default_and_builtin_pets() {
+        let catalog = pet_catalog();
+        assert!(catalog.catalog_version >= 1);
+        assert_eq!(default_pet_id(), "hutao");
+        assert!(is_valid_pet_id("hutao"));
+        assert!(is_valid_pet_id("odette"));
+        assert!(!is_valid_pet_id("unknown"));
+
+        let hutao = find_pet("hutao").expect("目录中应包含胡桃");
+        assert_eq!(hutao.name, "胡桃");
+        assert_eq!(hutao.category_id, "genshin");
+        assert!(!hutao.theme.accent.is_empty());
+    }
+
+    #[test]
+    fn resolve_pet_id_falls_back_to_default_for_invalid_ids() {
+        assert_eq!(resolve_pet_id("hutao"), "hutao");
+        assert_eq!(resolve_pet_id("odette"), "odette");
+        assert_eq!(resolve_pet_id("unknown"), default_pet_id());
+        assert_eq!(resolve_pet_id(""), default_pet_id());
+    }
+
+    #[test]
+    fn tray_tooltip_matches_catalog_pet_names() {
+        assert_eq!(tray_tooltip_for_pet("hutao"), "Desktop Pet · 胡桃");
+        assert_eq!(tray_tooltip_for_pet("odette"), "Desktop Pet · 奥黛塔");
+        assert_eq!(tray_tooltip_for_pet("unknown"), "Desktop Pet · 胡桃");
+    }
+
+    #[test]
+    fn pets_grouped_by_category_is_sorted_by_order_and_contains_pets() {
+        let groups = pets_grouped_by_category();
+        assert!(!groups.is_empty());
+
+        // 验证分类严格按 order 升序排列
+        for pair in groups.windows(2) {
+            assert!(pair[0].0.order <= pair[1].0.order);
+        }
+
+        // 验证「原神」分类下包含内置角色
+        let genshin_group = groups
+            .iter()
+            .find(|(cat, _)| cat.id == "genshin")
+            .expect("目录中应包含 genshin 分类");
+        let pet_ids: Vec<&str> = genshin_group.1.iter().map(|p| p.id.as_str()).collect();
+        assert!(pet_ids.contains(&"hutao"));
+        assert!(pet_ids.contains(&"odette"));
+    }
+}

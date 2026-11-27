@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { PET_REGISTRY, pickPetLine } from "./petRegistry";
+import { DEFAULT_PET_ID, getPetProfile, pickPetLine, resolvePetId } from "./petRegistry";
 import type { PetId, PetState } from "./types";
 
 const DEFAULT_IDLE_SLEEP_SECONDS = 45;
@@ -18,14 +18,15 @@ export interface PetStateMachineOptions {
 /** 宠物行为状态机 Hook（完全独立于 UI 与渲染实现） */
 export function usePetStateMachine(options: PetStateMachineOptions = {}) {
   const {
-    initialPetId = "hutao",
+    initialPetId = DEFAULT_PET_ID,
     showSpeechBubble = true,
     bubbleDurationSeconds = DEFAULT_BUBBLE_DURATION_SECONDS,
     idleSleepSeconds = DEFAULT_IDLE_SLEEP_SECONDS,
     enableAngryReaction = true,
   } = options;
 
-  const [petId, setPetId] = useState<PetId>(initialPetId);
+  const resolvedInitialPetId = resolvePetId(initialPetId);
+  const [petId, setPetId] = useState<PetId>(resolvedInitialPetId);
   const [state, setState] = useState<PetState>("idle");
   const [bubbleText, setBubbleText] = useState<string | null>(null);
 
@@ -34,7 +35,7 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
   const bubbleTimerRef = useRef<number | null>(null);
   const sleepTimerRef = useRef<number | null>(null);
   const isDraggingRef = useRef(false);
-  const petIdRef = useRef<PetId>(initialPetId);
+  const petIdRef = useRef<PetId>(resolvedInitialPetId);
   const showBubbleEnabledRef = useRef<boolean>(showSpeechBubble);
   const bubbleDurationMsRef = useRef<number>(bubbleDurationSeconds * 1000);
   const idleSleepSecondsRef = useRef<number>(idleSleepSeconds);
@@ -84,7 +85,7 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
       if (isDraggingRef.current) {
         return;
       }
-      const profile = PET_REGISTRY[petIdRef.current];
+      const profile = getPetProfile(petIdRef.current);
       setState("sleep");
       showBubble(pickPetLine(profile, "sleep"));
     }, delaySeconds * 1000);
@@ -127,7 +128,7 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
 
     const nextState: PetState =
       enableAngryRef.current && recent.length >= CLICK_BURST_THRESHOLD ? "angry" : "happy";
-    const profile = PET_REGISTRY[petIdRef.current];
+    const profile = getPetProfile(petIdRef.current);
 
     clearTimer(stateResetTimerRef);
     setState(nextState);
@@ -153,7 +154,7 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
         clearTimer(stateResetTimerRef);
         setState("walk");
         if (speak) {
-          const profile = PET_REGISTRY[petIdRef.current];
+          const profile = getPetProfile(petIdRef.current);
           showBubble(pickPetLine(profile, "walk"));
         }
       } else {
@@ -169,7 +170,7 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
     clearTimer(stateResetTimerRef);
     clearTimer(sleepTimerRef);
 
-    const profile = PET_REGISTRY[petIdRef.current];
+    const profile = getPetProfile(petIdRef.current);
     setState("drag");
     showBubble(pickPetLine(profile, "drag"));
   }, [showBubble]);
@@ -187,13 +188,14 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
   /** 切换当前展示的宠物角色（silent=true 时不重复播报欢迎台词） */
   const switchPet = useCallback(
     (nextPetId: PetId, silent = false) => {
-      if (petIdRef.current === nextPetId && silent) {
+      const resolvedNextPetId = resolvePetId(nextPetId);
+      if (petIdRef.current === resolvedNextPetId && silent) {
         return;
       }
       clickTimestampsRef.current = [];
       clearTimer(stateResetTimerRef);
-      petIdRef.current = nextPetId;
-      setPetId(nextPetId);
+      petIdRef.current = resolvedNextPetId;
+      setPetId(resolvedNextPetId);
 
       if (silent) {
         setState("idle");
@@ -202,7 +204,7 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
       }
 
       setState("happy");
-      const profile = PET_REGISTRY[nextPetId];
+      const profile = getPetProfile(resolvedNextPetId);
       showBubble(pickPetLine(profile, "happy"));
 
       stateResetTimerRef.current = window.setTimeout(() => {
@@ -225,7 +227,7 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
 
   return {
     petId,
-    profile: PET_REGISTRY[petId],
+    profile: getPetProfile(petId),
     state,
     bubbleText: showSpeechBubble ? bubbleText : null,
     triggerClickInteraction,

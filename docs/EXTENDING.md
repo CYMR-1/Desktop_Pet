@@ -1,0 +1,188 @@
+# Desktop Pet 扩展开发指南
+
+本文档面向希望为 **Desktop Pet** 新增宠物角色、作品分类、自定义渲染器、行为状态或设置面板功能的开发者，所有路径与符号均与当前源码实现保持一致。
+
+---
+
+## 一、可扩展架构概览
+
+项目采用 **「单一目录数据源 + 前后端模块化分离」** 的架构设计，新增角色或调整分类时无需在 Rust 后端或 UI 菜单中手写分支逻辑：
+
+- **单一数据源**：`src/core/petCatalog.json`
+  - 统一声明 `catalogVersion`、`defaultPetId`、作品分类 `categories` 与角色元信息 `pets`。
+  - **前端**在 `src/core/petRegistry.ts` 中直接导入该 JSON，并与 `src/core/pets/` 下的贴图和台词资源包合并为完整 `PetProfile`。
+  - **Rust 后端**在 `src-tauri/src/catalog.rs` 中通过 `include_str!("../../src/core/petCatalog.json")` 于编译期嵌入并缓存，自动驱动配置合法性校验、系统托盘分类子菜单生成与托盘悬浮提示。
+- **前端核心分层**：
+  - `src/core/types.ts`：定义 `PetProfile`、`PetCategory`、`PetAssetBundle`、`PetRendererKind`、`PetState`、`SettingsSection` 等共享类型契约。
+  - `src/core/pets/`：按角色拆分贴图 `import` 与台词包（如 `hutao.ts`、`odette.ts`），并在 `index.ts` 中汇总导出 `PET_ASSET_BUNDLES`。
+  - `src/core/petRegistry.ts`：对外提供 `PET_CATEGORIES`、`PET_LIST`、`PET_REGISTRY`、`getPetProfile`、`getPetCategory`、`getPetsByCategory`、`getCategoryCounts`、`searchPets` 等查询与校验能力。
+  - `src/core/features.ts`：集中维护设置窗口一级导航 `SETTINGS_NAV_ITEMS`、平台能力清单 `FEATURE_MODULES` 与 `isValidSettingsSection`。
+  - `src/core/usePetStateMachine.ts`：独立于 UI 与渲染层的行为状态机 Hook。
+- **Rust 后端分层**：
+  - `src-tauri/src/catalog.rs`：目录解析、默认角色回退、按分类分组与托盘提示文本生成。
+  - `src-tauri/src/settings.rs`：配置结构、参数归一化与 `%APPDATA%` 本地磁盘持久化。
+  - `src-tauri/src/window_math.rs`：鼠标穿透热区命中检测、工作区边界夹紧与漫步步进计算。
+  - `src-tauri/src/lib.rs`：窗口管理、系统托盘装配、热区穿透轮询与 Tauri Commands 注册。
+
+---
+
+## 二、3 步新增一个宠物角色
+
+以下以新增一个名为 `example_pet` 的角色为例，介绍完整接入流程。
+
+### 第 1 步：准备透明贴图资源
+
+在 `src/assets/pets/<pet-id>/` 下新建角色资源目录（例如 `src/assets/pets/example_pet/`），放入透明背景的 PNG 或 GIF 动图文件：
+
+```text
+src/assets/pets/example_pet/
+├── idle.png     # 必填：待机贴图（其余状态缺省时自动回退到此图）
+├── walk.gif     # 可选：自主漫步动画（PNG 或 GIF）
+├── drag.png     # 可选：左键拖拽拎起贴图
+├── happy.png    # 可选：点击互动开心贴图
+├── sleep.png    # 可选：无操作自动打盹贴图
+└── angry.png    # 可选：连续点击触发的生气贴图
+```
+
+> 提示：请确认行走素材（`walk`）的**原生朝向**（人物默认面向左还是面向右），后续需在目录的 `walkNaturalFacing` 中准确填写 `"left"` 或 `"right"`，以便自主漫步时由 `shouldFlipForWalk` 自动计算水平镜像翻转。
+
+### 第 2 步：在 `src/core/petCatalog.json` 注册角色元信息
+
+打开 `src/core/petCatalog.json`，在 `pets` 数组中追加一条角色配置；如需新增作品系列分类，可先在 `categories` 中补充对应分类项（预置分类为 `genshin` 原神、`hsr` 崩坏：星穹铁道、`zzz` 绝区零、`other` 其他）：
+
+```json
+{
+  "id": "example_pet",
+  "name": "示例角色",
+  "categoryId": "hsr",
+  "tagline": "星穹列车乘员 · 简短一句话介绍",
+  "tags": ["漫步动画", "多表情", "语音台词"],
+  "walkNaturalFacing": "right",
+  "renderer": "image",
+  "theme": {
+    "accent": "#6fa8dc",
+    "accentHover": "#81b6e6",
+    "accentSoft": "rgba(111, 168, 220, 0.16)",
+    "accentBorder": "rgba(111, 168, 220, 0.5)"
+  },
+  "defaultSystemPrompt": "你是示例角色，回答简短友好。"
+}
+```
+
+字段说明：
+
+- `id`：全局唯一标识，须与贴图目录名及 `PET_ASSET_BUNDLES` 的键名保持一致。
+- `name`：显示在角色库、右键菜单、系统托盘子菜单与设置侧边栏的角色名称。
+- `categoryId`：所属分类 ID，对应 `categories[].id`。若分类为新系列，需在 `categories` 中同时定义 `{ "id", "name", "description", "order" }`（按 `order` 升序展示）。
+- `tagline` / `tags`：展示于设置窗口「角色库」卡片与顶部「当前陪伴」概览条，其中 `tags`、`name`、`tagline` 与分类名均参与实时关键词搜索（`searchPets`）。
+- `walkNaturalFacing`：`"left"` 或 `"right"`，决定自主漫步时的镜像翻转方向。
+- `renderer`：当前填 `"image"`（后续可扩展 `"spritesheet"` 或 `"live2d"`）。
+- `theme`：角色专属强调色令牌（`accent`、`accentHover`、`accentSoft`、`accentBorder`），切换角色时会自动注入到设置窗口与角色库卡片样式中。
+- `defaultSystemPrompt`：在设置窗口「AI 对话」页点击「填入当前角色默认人设」时填充的默认提示词。
+
+### 第 3 步：创建角色资源包并在 `src/core/pets/index.ts` 注册
+
+1. 新建 `src/core/pets/example_pet.ts`，导入贴图并导出符合 `PetAssetBundle` 类型的对象（参考 `src/core/pets/hutao.ts` 与 `src/core/pets/odette.ts`）：
+
+```ts
+import exampleIdle from "../../assets/pets/example_pet/idle.png";
+import exampleWalk from "../../assets/pets/example_pet/walk.gif";
+import type { PetAssetBundle } from "../types";
+
+/** 示例角色贴图资源与台词包 */
+export const EXAMPLE_PET_ASSET_BUNDLE: PetAssetBundle = {
+  assets: {
+    idle: { src: exampleIdle, alt: "示例角色待机" },
+    walk: { src: exampleWalk, alt: "示例角色漫步" },
+  },
+  lines: {
+    idle: ["今天也要元气满满哦。"],
+    walk: ["散步时间到～"],
+    drag: ["哎呀，被拎起来了！"],
+    happy: ["很高兴见到你！"],
+    sleep: ["稍微休息一下……"],
+    angry: ["不要一直戳我啦！"],
+  },
+};
+```
+
+2. 在 `src/core/pets/index.ts` 的 `PET_ASSET_BUNDLES` 中完成注册：
+
+```ts
+import type { PetAssetBundle } from "../types";
+import { EXAMPLE_PET_ASSET_BUNDLE } from "./example_pet";
+import { HUTAO_ASSET_BUNDLE } from "./hutao";
+import { ODETTE_ASSET_BUNDLE } from "./odette";
+
+/** 内置宠物资源与台词包总索引（按角色 ID 映射） */
+export const PET_ASSET_BUNDLES: Record<string, PetAssetBundle> = {
+  hutao: HUTAO_ASSET_BUNDLE,
+  odette: ODETTE_ASSET_BUNDLE,
+  example_pet: EXAMPLE_PET_ASSET_BUNDLE,
+};
+```
+
+完成以上 3 步后，**Rust 后端（`catalog.rs` / `settings.rs` / `lib.rs`）、系统托盘分类子菜单、主窗口右键「更换角色」菜单与设置窗口「角色库」页面均无需手改任何代码即可自动生效**（重新运行 `npm.cmd run build` / `npm.cmd run tauri dev` 打包前端资源并编译嵌入 JSON 即可）。
+
+> 注意：`src/core/petRegistry.ts` 启动时会校验 `petCatalog.json` 中的每个角色是否在 `PET_ASSET_BUNDLES` 中存在对应资源包；若缺少注册会抛出显式错误提示，方便在开发构建阶段及时发现遗漏。
+
+---
+
+## 三、后续功能扩展预留接入点
+
+### 1. 渲染器扩展（`PetRendererKind` 与 `PetSprite.tsx`）
+
+- 类型定义位于 `src/core/types.ts`：
+  ```ts
+  export type PetRendererKind = "image" | "spritesheet" | "live2d";
+  ```
+- `src/core/petRegistry.ts` 中的 `normalizeRenderer` 会读取目录中的 `renderer` 字段并交给 `src/components/PetSprite.tsx`。
+- `src/components/PetSprite.tsx` 的 `renderPetVisual(profile, state, flipped)` 已按 `profile.renderer` 拆分为 `switch` 分发结构：
+  - `"image"`：调用 `renderImagePet`，渲染透明 PNG / GIF。
+  - `"spritesheet"`：预留序列帧精灵图播放器接入点（可在此接入 Canvas 或 CSS `steps()` 帧动画组件）。
+  - `"live2d"`：预留 Live2D 模型渲染接入点（可在此挂载 WebGL / Live2D Cubism 视图组件）。
+- **注意事项**：新增渲染器视图仍应挂载在 `PetSprite` 的 `.pet-hit-area` 容器内，以复用 `petRef` 热区上报、键盘焦点激活与指针拖拽交互。
+
+### 2. 状态机行为扩展（`PetState` 与 `usePetStateMachine.ts`）
+
+- 状态枚举位于 `src/core/types.ts`：
+  ```ts
+  export type PetState = "idle" | "walk" | "drag" | "happy" | "sleep" | "angry";
+  ```
+- 状态调度位于 `src/core/usePetStateMachine.ts` 中的 `usePetStateMachine`：
+  - 状态机通过 `resolvePetId`、`getPetProfile` 与 `pickPetLine` 读取当前角色数据，完全不依赖具体 DOM 结构或贴图类型。
+  - 若需新增行为状态（例如 `"chat"` 对话思考态或 `"music"` 互动状态）：
+    1. 在 `src/core/types.ts` 的 `PetState` 中追加新状态；
+    2. 在 `src/core/pets/*.ts` 为各角色补充对应 `lines`（以及可选的 `assets`，未配置时 `getPetAsset` 会自动回退到 `idle`）；
+    3. 在 `usePetStateMachine` 中增加对应的状态转换方法与计时器清理逻辑；
+    4. 若需样式配合，可在 `src/styles/global.css` 为 `.pet-state-<state>` 补充动画效果。
+
+### 3. 设置分区与功能模块扩展（`SettingsSection`、`features.ts` 与 `normalize_settings_section`）
+
+当需要为独立设置窗口增加新的一级页面（例如「AI 聊天历史」「插件扩展」等）时，需前后端同步注册分区标识：
+
+1. **前端类型与清单**：
+   - 在 `src/core/types.ts` 的 `SettingsSection` 联合类型中追加新分区 ID；
+   - 在 `src/core/features.ts` 的 `SETTINGS_NAV_ITEMS` 中添加对应的 `SettingsNavItem`（`id`、`label`、`subtitle`），并在需要时将能力说明补充进 `FEATURE_MODULES`；`isValidSettingsSection` 会自动基于 `SETTINGS_NAV_ITEMS` 生成合法集合校验。
+2. **设置窗口 UI 与直达路由**：
+   - 在 `src/components/SettingsWindow.tsx` 的 `SectionIcon` 中补充新分区的 SVG 图标分支，并在主内容区增加 `activeSection === "<new-section>"` 渲染面板；
+   - 外部可通过 `openSettingsWindow("<new-section>")`（`src/core/windowController.ts`）唤起或聚焦设置窗口并直达该分区（新建窗口通过 `?window=settings&section=...` 参数初始化，已存在窗口通过 `subscribeSettingsNavigate` 监听 `pet:settings-navigate` 事件实时切换）。
+3. **Rust 后端分区白名单同步（关键）**：
+   - 打开 `src-tauri/src/lib.rs`，同步更新 `normalize_settings_section(section: Option<&str>) -> Option<&'static str>`，将新分区 ID 加入匹配分支（当前接受 `"general" | "pets" | "appearance" | "behavior" | "llm" | "about"`），否则后端会将其视为非法参数并回退为默认打开。
+
+### 4. Rust 后端模块职责与 Tauri 2 权限提醒
+
+#### Rust 各模块职责
+
+| 模块文件 | 核心职责 | 关键导出符号 |
+| --- | --- | --- |
+| `src-tauri/src/catalog.rs` | 编译期嵌入 `src/core/petCatalog.json`，懒解析并缓存目录数据 | `PetCatalog`、`PetCatalogEntry`、`PetCategoryEntry`、`PetThemeCatalog`、`pet_catalog`、`default_pet_id`、`is_valid_pet_id`、`resolve_pet_id`、`find_pet`、`tray_tooltip_for_pet`、`pets_grouped_by_category` |
+| `src-tauri/src/settings.rs` | 配置结构定义、参数夹紧归一化、窗口坐标防覆盖与磁盘读写 | `SETTINGS_FILE_NAME`、`LlmSettings`、`AppSettings`、`SettingsPayload`、`resolve_persisted_position`、`resolve_settings_path`、`load_settings_from_disk`、`save_settings_to_disk` |
+| `src-tauri/src/window_math.rs` | 无副作用几何算法：热区命中、多屏工作区夹紧与漫步步进 | `InteractiveRect`、`PhysicalBounds`、`is_point_in_rects`、`clamp_position_to_work_area`、`compute_walk_step` |
+| `src-tauri/src/lib.rs` | 主/设置窗口生命周期、单实例与自启、系统托盘装配、热区穿透轮询与 Commands 注册 | `PetWindowState`、`WalkStepResult`、`normalize_settings_section`、`run` 及全部 `#[tauri::command]` |
+
+#### Tauri 2 规范与权限提醒
+
+- **最小权限声明**：后续若新增窗口操作、全局快捷键、文件读写或 HTTP 请求（如在 Rust 或前端正式发起大模型对话 API 请求），必须按 **Tauri 2** 规范优先使用官方插件（`@tauri-apps/plugin-*`），在 `src-tauri/src/lib.rs` 注册插件，并在 `src-tauri/capabilities/default.json` 的 `permissions` 列表中声明对应最小权限。
+- **严禁 Tauri v1 用法**：禁止在 `tauri.conf.json` 使用 `allowlist` 或在前端导入 `appWindow`，窗口操作统一使用 `@tauri-apps/api/window` 的 `getCurrentWindow()`。
+- **Windows 专属与数据安全**：应用仅面向 Windows 平台（NSIS 打包目标），所有敏感配置（如 `apiKey`、`baseUrl`）必须仅存于本机 `%APPDATA%` 下的 `settings.json`，严禁硬编码到仓库代码中。

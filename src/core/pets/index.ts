@@ -1,0 +1,9 @@
+import type { PetAssetBundle } from "../types";
+import { HUTAO_ASSET_BUNDLE } from "./hutao";
+import { ODETTE_ASSET_BUNDLE } from "./odette";
+
+/** 内置宠物资源与台词包总索引（按角色 ID 映射） */
+export const PET_ASSET_BUNDLES: Record<string, PetAssetBundle> = {
+  hutao: HUTAO_ASSET_BUNDLE,
+  odette: ODETTE_ASSET_BUNDLE,
+};

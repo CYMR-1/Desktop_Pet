@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { PET_LIST, PET_REGISTRY } from "../core/petRegistry";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { SETTINGS_NAV_ITEMS, isValidSettingsSection } from "../core/features";
+import { getPetCategory, getPetProfile } from "../core/petRegistry";
 import {
   DEFAULT_APP_SETTINGS,
   type AppSettings,
   type LlmSettings,
-  type PetId,
+  type SettingsSection,
   type WalkSpeed,
 } from "../core/types";
 import {
@@ -19,10 +20,10 @@ import {
   saveSettings,
   subscribePetVisibilityChanged,
   subscribeSettingsChanged,
+  subscribeSettingsNavigate,
   togglePetVisibility,
 } from "../core/windowController";
-
-type SettingsSection = "general" | "appearance" | "behavior" | "llm" | "about";
+import { PetGallery } from "./PetGallery";
 
 interface IdleSleepOption {
   value: number;
@@ -50,47 +51,17 @@ const WALK_SPEED_OPTIONS: { value: WalkSpeed; label: string }[] = [
   { value: "fast", label: "轻快" },
 ];
 
-const PET_TAGLINES: Record<PetId, string> = {
-  hutao: "往生堂第七十七代堂主 · 灵动活泼",
-  odette: "冰雪与星光伴侣 · 优雅沉静",
-};
-
 const AUTO_SAVE_DEBOUNCE_MS = 120;
 const TOAST_DURATION_MS = 1800;
 
-interface NavItemConfig {
-  id: SettingsSection;
-  label: string;
-  subtitle: string;
+/** 从 URL 查询参数读取初始设置分区 */
+function getInitialSettingsSection(): SettingsSection {
+  if (typeof window === "undefined") {
+    return "general";
+  }
+  const sectionParam = new URLSearchParams(window.location.search).get("section");
+  return isValidSettingsSection(sectionParam) ? sectionParam : "general";
 }
-
-const NAV_ITEMS: NavItemConfig[] = [
-  {
-    id: "general",
-    label: "常规",
-    subtitle: "管理开机启动、托盘行为、桌面位置记忆与快捷控制",
-  },
-  {
-    id: "appearance",
-    label: "外观与角色",
-    subtitle: "切换当前陪伴角色，调节桌面显示尺寸、透明度与朝向",
-  },
-  {
-    id: "behavior",
-    label: "行为与互动",
-    subtitle: "管理置顶、鼠标穿透、自主漫步速度与台词互动反应",
-  },
-  {
-    id: "llm",
-    label: "AI 对话",
-    subtitle: "提前配置模型接口与角色人设，仅保存在本机用户目录",
-  },
-  {
-    id: "about",
-    label: "关于与维护",
-    subtitle: "查看版本、本机配置文件路径、恢复默认或退出程序",
-  },
-];
 
 /** 导航图标（轻量内联 SVG，避免外部图标依赖） */
 function SectionIcon({ section }: { section: SettingsSection }) {
@@ -107,6 +78,47 @@ function SectionIcon({ section }: { section: SettingsSection }) {
           <circle cx="7" cy="5.5" r="1.35" fill="currentColor" />
           <circle cx="13" cy="10" r="1.35" fill="currentColor" />
           <circle cx="8.5" cy="14.5" r="1.35" fill="currentColor" />
+        </svg>
+      );
+    case "pets":
+      return (
+        <svg className="settings-nav-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+          <rect
+            x="3.25"
+            y="3.25"
+            width="5.75"
+            height="5.75"
+            rx="1.4"
+            stroke="currentColor"
+            strokeWidth="1.5"
+          />
+          <rect
+            x="11"
+            y="3.25"
+            width="5.75"
+            height="5.75"
+            rx="1.4"
+            stroke="currentColor"
+            strokeWidth="1.5"
+          />
+          <rect
+            x="3.25"
+            y="11"
+            width="5.75"
+            height="5.75"
+            rx="1.4"
+            stroke="currentColor"
+            strokeWidth="1.5"
+          />
+          <rect
+            x="11"
+            y="11"
+            width="5.75"
+            height="5.75"
+            rx="1.4"
+            stroke="currentColor"
+            strokeWidth="1.5"
+          />
         </svg>
       );
     case "appearance":
@@ -171,7 +183,9 @@ function SectionIcon({ section }: { section: SettingsSection }) {
 
 /** 独立 Tauri 2 设置窗口组件 */
 export function SettingsWindow() {
-  const [activeSection, setActiveSection] = useState<SettingsSection>("general");
+  const [activeSection, setActiveSection] = useState<SettingsSection>(
+    getInitialSettingsSection
+  );
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_APP_SETTINGS);
   const [petVisible, setPetVisible] = useState(true);
   const [llmDraft, setLlmDraft] = useState<LlmSettings>(DEFAULT_APP_SETTINGS.llm);
@@ -252,7 +266,7 @@ export function SettingsWindow() {
     [showToast]
   );
 
-  /** 更新常规/外观/行为配置并触发防抖自动保存 */
+  /** 更新常规/角色/外观/行为配置并触发防抖自动保存 */
   const updateNonLlmSettings = useCallback(
     (updater: (prev: AppSettings) => AppSettings) => {
       const next = updater(settingsRef.current);
@@ -267,6 +281,7 @@ export function SettingsWindow() {
     let disposed = false;
     let unlistenSettings: () => void = () => {};
     let unlistenVisibility: () => void = () => {};
+    let unlistenNavigate: () => void = () => {};
 
     const syncVisibility = () => {
       void getPetVisibility().then((visible) => {
@@ -323,12 +338,27 @@ export function SettingsWindow() {
       }
     });
 
+    // 订阅设置窗口直达分区跳转事件（如从托盘或右键菜单直达「角色库」）
+    void subscribeSettingsNavigate((section) => {
+      if (!disposed) {
+        setActiveSection(section);
+        setConfirmingReset(false);
+      }
+    }).then((unlisten) => {
+      if (disposed) {
+        unlisten();
+      } else {
+        unlistenNavigate = unlisten;
+      }
+    });
+
     window.addEventListener("focus", syncVisibility);
 
     return () => {
       disposed = true;
       unlistenSettings();
       unlistenVisibility();
+      unlistenNavigate();
       window.removeEventListener("focus", syncVisibility);
       if (saveTimerRef.current !== null) {
         window.clearTimeout(saveTimerRef.current);
@@ -364,10 +394,23 @@ export function SettingsWindow() {
     };
   }, [confirmingReset]);
 
-  const currentPetProfile = PET_REGISTRY[settings.petId] ?? PET_REGISTRY.hutao;
+  const currentPetProfile = getPetProfile(settings.petId);
+  const currentPetCategory = getPetCategory(currentPetProfile.categoryId);
   const activeNavMeta = useMemo(
-    () => NAV_ITEMS.find((item) => item.id === activeSection) ?? NAV_ITEMS[0],
+    () => SETTINGS_NAV_ITEMS.find((item) => item.id === activeSection) ?? SETTINGS_NAV_ITEMS[0],
     [activeSection]
+  );
+
+  // 动态注入当前角色主题色变量，消除硬编码角色样式规则
+  const shellThemeStyle = useMemo(
+    () =>
+      ({
+        "--accent": currentPetProfile.theme.accent,
+        "--accent-hover": currentPetProfile.theme.accentHover,
+        "--accent-soft": currentPetProfile.theme.accentSoft,
+        "--accent-border": currentPetProfile.theme.accentBorder,
+      }) as CSSProperties,
+    [currentPetProfile.theme]
   );
 
   const scalePercent = Math.round(settings.scale * 100);
@@ -573,7 +616,7 @@ export function SettingsWindow() {
   };
 
   return (
-    <div className="settings-shell" data-pet={settings.petId}>
+    <div className="settings-shell" style={shellThemeStyle}>
       <aside className="settings-sidebar" aria-label="设置分组导航">
         <div className="sidebar-pet-profile">
           <div className="sidebar-pet-avatar">
@@ -586,12 +629,14 @@ export function SettingsWindow() {
           </div>
           <div className="sidebar-pet-meta">
             <div className="sidebar-pet-name">{currentPetProfile.name}</div>
-            <div className="sidebar-app-version">Desktop Pet · v{appVersion}</div>
+            <div className="sidebar-app-version">
+              {currentPetCategory.name} · v{appVersion}
+            </div>
           </div>
         </div>
 
         <nav className="settings-nav" role="tablist" aria-orientation="vertical">
-          {NAV_ITEMS.map((item) => {
+          {SETTINGS_NAV_ITEMS.map((item) => {
             const active = item.id === activeSection;
             return (
               <button
@@ -775,51 +820,21 @@ export function SettingsWindow() {
           </div>
         )}
 
+        {activeSection === "pets" && (
+          <PetGallery
+            currentPetId={settings.petId}
+            flipHorizontal={settings.flipHorizontal}
+            onSelectPet={(petId) => {
+              if (settings.petId === petId) {
+                return;
+              }
+              updateNonLlmSettings((prev) => ({ ...prev, petId }));
+            }}
+          />
+        )}
+
         {activeSection === "appearance" && (
           <div className="settings-section">
-            <div className="settings-block">
-              <div className="settings-block-head">
-                <div className="settings-label">陪伴角色</div>
-                <div className="settings-desc">选择当前显示在桌面上的宠物角色，主题强调色会同步切换</div>
-              </div>
-              <div className="pet-card-grid" role="radiogroup" aria-label="选择宠物角色">
-                {PET_LIST.map((pet) => {
-                  const selected = settings.petId === pet.id;
-                  return (
-                    <button
-                      key={pet.id}
-                      type="button"
-                      role="radio"
-                      aria-checked={selected}
-                      className={`pet-choice-card ${selected ? "is-selected" : ""}`}
-                      onClick={() => {
-                        if (selected) {
-                          return;
-                        }
-                        updateNonLlmSettings((prev) => ({ ...prev, petId: pet.id }));
-                      }}
-                    >
-                      <div className="pet-choice-figure">
-                        <img
-                          src={pet.assets.idle.src}
-                          alt={pet.assets.idle.alt}
-                          className={settings.flipHorizontal ? "is-flipped" : undefined}
-                          draggable={false}
-                        />
-                      </div>
-                      <div className="pet-choice-info">
-                        <div className="pet-choice-title-row">
-                          <span className="pet-choice-name">{pet.name}</span>
-                          {selected && <span className="pet-choice-tag">当前</span>}
-                        </div>
-                        <span className="pet-choice-desc">{PET_TAGLINES[pet.id]}</span>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
             <div className="settings-row">
               <div className="settings-row-info">
                 <label className="settings-label" htmlFor="pet-scale-slider">
@@ -1222,9 +1237,20 @@ export function SettingsWindow() {
             </div>
 
             <div className="settings-field-row">
-              <label className="settings-label" htmlFor="llm-system-prompt">
-                角色系统提示词
-              </label>
+              <div className="settings-label-row">
+                <label className="settings-label" htmlFor="llm-system-prompt">
+                  角色系统提示词
+                </label>
+                <button
+                  type="button"
+                  className="settings-btn settings-btn-ghost settings-btn-compact"
+                  onClick={() =>
+                    updateLlmField("systemPrompt", currentPetProfile.defaultSystemPrompt)
+                  }
+                >
+                  填入当前角色默认人设
+                </button>
+              </div>
               <textarea
                 id="llm-system-prompt"
                 className="settings-textarea"
