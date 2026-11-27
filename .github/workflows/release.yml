@@ -20,12 +20,12 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: 检出仓库代码
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: 安装 Node.js 环境
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
 
       - name: 安装 Rust 工具链
@@ -54,7 +54,7 @@ jobs:
         run: npm run build:win
 
       - name: 归档构建产物
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: desktop-pet-windows-nsis
           path: src-tauri/target/release/bundle/nsis/*-setup.exe
