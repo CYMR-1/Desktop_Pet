@@ -67,6 +67,12 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
     }, targetMs);
   }, []);
 
+  /** 立即收起当前互动气泡并清理自动隐藏定时器 */
+  const dismissBubble = useCallback(() => {
+    clearTimer(bubbleTimerRef);
+    setBubbleText(null);
+  }, []);
+
   const scheduleSleep = useCallback(() => {
     clearTimer(sleepTimerRef);
     const delaySeconds = idleSleepSecondsRef.current;
@@ -74,6 +80,7 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
       return;
     }
     sleepTimerRef.current = window.setTimeout(() => {
+      sleepTimerRef.current = null;
       if (isDraggingRef.current) {
         return;
       }
@@ -136,21 +143,24 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
     scheduleSleep();
   }, [scheduleSleep, showBubble]);
 
-  /** 进入或退出自主漫步状态 */
+  /** 进入或退出自主漫步状态（自主漫步不重置打盹计时器，避免宠物无法自动入睡） */
   const setWalking = useCallback(
-    (walking: boolean) => {
+    (walking: boolean, speak = false) => {
       if (isDraggingRef.current) {
         return;
       }
       if (walking) {
         clearTimer(stateResetTimerRef);
         setState("walk");
-        scheduleSleep();
+        if (speak) {
+          const profile = PET_REGISTRY[petIdRef.current];
+          showBubble(pickPetLine(profile, "walk"));
+        }
       } else {
         setState((prev) => (prev === "walk" ? "idle" : prev));
       }
     },
-    [scheduleSleep]
+    [showBubble]
   );
 
   /** 进入拖拽状态 */
@@ -219,6 +229,7 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
     state,
     bubbleText: showSpeechBubble ? bubbleText : null,
     triggerClickInteraction,
+    dismissBubble,
     setWalking,
     beginDrag,
     endDrag,

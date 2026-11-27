@@ -181,6 +181,10 @@ pub struct PetWindowState {
 struct TrayMenuState {
     always_on_top_item: CheckMenuItem<tauri::Wry>,
     passthrough_item: CheckMenuItem<tauri::Wry>,
+    lock_position_item: CheckMenuItem<tauri::Wry>,
+    auto_walk_item: CheckMenuItem<tauri::Wry>,
+    switch_hutao_item: CheckMenuItem<tauri::Wry>,
+    switch_odette_item: CheckMenuItem<tauri::Wry>,
 }
 
 /// 判断给定窗口逻辑坐标是否落在任意交互热区内
@@ -251,6 +255,33 @@ pub fn compute_walk_step(
     )
 }
 
+/// 计算保存配置时应持久化的窗口坐标，防止设置窗口旧快照覆盖最新桌面位置
+pub fn resolve_persisted_position(
+    remember_position: bool,
+    prev_pos: (Option<i32>, Option<i32>),
+    incoming_pos: (Option<i32>, Option<i32>),
+    live_pos: Option<(i32, i32)>,
+) -> (Option<i32>, Option<i32>) {
+    if !remember_position {
+        return (None, None);
+    }
+    if let (Some(x), Some(y)) = prev_pos {
+        return (Some(x), Some(y));
+    }
+    if let Some((x, y)) = live_pos {
+        return (Some(x), Some(y));
+    }
+    incoming_pos
+}
+
+/// 根据当前宠物角色返回系统托盘悬浮提示文本
+fn tray_tooltip_for_pet(pet_id: &str) -> &'static str {
+    match pet_id {
+        "odette" => "Desktop Pet · 奥黛塔",
+        _ => "Desktop Pet · 胡桃",
+    }
+}
+
 /// 解析本机配置文件路径（位于系统用户配置目录，不进入工程目录）
 fn resolve_settings_path(app: &AppHandle) -> Result<PathBuf, String> {
     let config_dir = app
@@ -315,15 +346,17 @@ fn apply_main_window_scale(window: &WebviewWindow, scale: f64) {
 
 /// 将最新配置应用到内存状态、系统托盘、主窗口并广播给所有界面
 fn apply_settings_to_runtime(app: &AppHandle, settings: &AppSettings) {
-    {
+    let prev_scale = {
         let state = app.state::<PetWindowState>();
         let mut guard = match state.inner.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
+        let prev_scale = guard.settings.scale;
         guard.settings = settings.clone();
         guard.passthrough_locked = settings.passthrough_locked;
-    }
+        prev_scale
+    };
 
     if let Some(tray_state) = app.try_state::<TrayMenuState>() {
         let _ = tray_state
@@ -332,14 +365,53 @@ fn apply_settings_to_runtime(app: &AppHandle, settings: &AppSettings) {
         let _ = tray_state
             .passthrough_item
             .set_checked(settings.passthrough_locked);
+        let _ = tray_state
+            .lock_position_item
+            .set_checked(settings.lock_position);
+        let _ = tray_state
+            .auto_walk_item
+            .set_checked(settings.auto_walk_enabled);
+        let _ = tray_state
+            .switch_hutao_item
+            .set_checked(settings.pet_id == "hutao");
+        let _ = tray_state
+            .switch_odette_item
+            .set_checked(settings.pet_id == "odette");
+    }
+
+    if let Some(tray) = app.tray_by_id("main-tray") {
+        let _ = tray.set_tooltip(Some(tray_tooltip_for_pet(&settings.pet_id)));
     }
 
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.set_always_on_top(settings.always_on_top);
-        apply_main_window_scale(&window, settings.scale);
+        if (prev_scale - settings.scale).abs() > f64::EPSILON {
+            apply_main_window_scale(&window, settings.scale);
+        }
     }
 
     let _ = app.emit("pet:settings-changed", settings);
+}
+
+/// 基于当前内存配置更新指定字段、持久化到磁盘并应用到运行期
+fn update_settings_and_apply<F>(app: &AppHandle, mutator: F) -> Result<AppSettings, String>
+where
+    F: FnOnce(&mut AppSettings),
+{
+    let mut next_settings = {
+        let state = app.state::<PetWindowState>();
+        let guard = match state.inner.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.settings.clone()
+    };
+    mutator(&mut next_settings);
+    let sanitized = next_settings.sanitized();
+
+    save_settings_to_disk(app, &sanitized)?;
+    apply_settings_to_runtime(app, &sanitized);
+    Ok(sanitized)
 }
 
 /// 记录主窗口当前物理位置到配置（在 remember_position 开启时调用）
@@ -466,20 +538,9 @@ fn set_dragging_state(dragging: bool, state: State<'_, PetWindowState>) {
 fn set_passthrough_locked(
     locked: bool,
     app: AppHandle,
-    state: State<'_, PetWindowState>,
+    _state: State<'_, PetWindowState>,
 ) -> Result<(), String> {
-    let next_settings = {
-        let mut guard = match state.inner.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        guard.passthrough_locked = locked;
-        guard.settings.passthrough_locked = locked;
-        guard.settings.clone()
-    };
-
-    save_settings_to_disk(&app, &next_settings)?;
-    apply_settings_to_runtime(&app, &next_settings);
+    update_settings_and_apply(&app, |s| s.passthrough_locked = locked)?;
     let _ = app.emit("pet:passthrough-changed", locked);
     Ok(())
 }
@@ -489,20 +550,32 @@ fn set_passthrough_locked(
 fn set_always_on_top_enabled(
     enabled: bool,
     app: AppHandle,
-    state: State<'_, PetWindowState>,
+    _state: State<'_, PetWindowState>,
 ) -> Result<(), String> {
-    let next_settings = {
-        let mut guard = match state.inner.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        guard.settings.always_on_top = enabled;
-        guard.settings.clone()
-    };
-
-    save_settings_to_disk(&app, &next_settings)?;
-    apply_settings_to_runtime(&app, &next_settings);
+    update_settings_and_apply(&app, |s| s.always_on_top = enabled)?;
     let _ = app.emit("pet:always-on-top-changed", enabled);
+    Ok(())
+}
+
+/// 设置是否锁定桌面位置并同步系统托盘与持久化配置
+#[tauri::command]
+fn set_lock_position(
+    locked: bool,
+    app: AppHandle,
+    _state: State<'_, PetWindowState>,
+) -> Result<(), String> {
+    update_settings_and_apply(&app, |s| s.lock_position = locked)?;
+    Ok(())
+}
+
+/// 设置是否开启桌面自主漫步并同步系统托盘与持久化配置
+#[tauri::command]
+fn set_auto_walk_enabled(
+    enabled: bool,
+    app: AppHandle,
+    _state: State<'_, PetWindowState>,
+) -> Result<(), String> {
+    update_settings_and_apply(&app, |s| s.auto_walk_enabled = enabled)?;
     Ok(())
 }
 
@@ -511,21 +584,31 @@ fn set_always_on_top_enabled(
 fn set_current_pet(
     pet_id: String,
     app: AppHandle,
-    state: State<'_, PetWindowState>,
+    _state: State<'_, PetWindowState>,
 ) -> Result<AppSettings, String> {
-    let mut next_settings = {
-        let guard = match state.inner.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        guard.settings.clone()
-    };
-    next_settings.pet_id = pet_id;
-    let sanitized = next_settings.sanitized();
+    update_settings_and_apply(&app, |s| s.pet_id = pet_id)
+}
 
-    save_settings_to_disk(&app, &sanitized)?;
-    apply_settings_to_runtime(&app, &sanitized);
-    Ok(sanitized)
+/// 在 Windows 资源管理器中打开配置文件所在目录（若文件已存在则直接选中）
+#[tauri::command]
+fn open_config_dir(app: AppHandle) -> Result<(), String> {
+    let path = resolve_settings_path(&app)?;
+    if path.exists() {
+        std::process::Command::new("explorer")
+            .arg(format!("/select,{}", path.display()))
+            .spawn()
+            .map_err(|err| format!("打开配置目录失败: {err}"))?;
+    } else {
+        let dir = path
+            .parent()
+            .ok_or_else(|| "无法解析配置目录路径".to_string())?;
+        fs::create_dir_all(dir).map_err(|err| format!("创建配置目录失败: {err}"))?;
+        std::process::Command::new("explorer")
+            .arg(dir)
+            .spawn()
+            .map_err(|err| format!("打开配置目录失败: {err}"))?;
+    }
+    Ok(())
 }
 
 /// 异步打开或聚焦唯一的设置窗口（避免阻塞主线程消息泵）
@@ -591,18 +674,18 @@ fn save_settings(
     };
 
     let mut sanitized = settings.sanitized();
-    // 保留后端记录的坐标，防止设置页面旧快照覆盖拖拽或漫步后的最新坐标
-    if sanitized.remember_position {
-        if sanitized.last_x.is_none() {
-            sanitized.last_x = prev_last_x;
-        }
-        if sanitized.last_y.is_none() {
-            sanitized.last_y = prev_last_y;
-        }
-    } else {
-        sanitized.last_x = None;
-        sanitized.last_y = None;
-    }
+    let live_pos = app
+        .get_webview_window("main")
+        .and_then(|window| window.outer_position().ok())
+        .map(|pos| (pos.x, pos.y));
+    let (last_x, last_y) = resolve_persisted_position(
+        sanitized.remember_position,
+        (prev_last_x, prev_last_y),
+        (sanitized.last_x, sanitized.last_y),
+        live_pos,
+    );
+    sanitized.last_x = last_x;
+    sanitized.last_y = last_y;
 
     sync_autostart_if_needed(&app, prev_auto_start, sanitized.auto_start)?;
     save_settings_to_disk(&app, &sanitized)?;
@@ -621,9 +704,10 @@ fn reset_settings(app: AppHandle, state: State<'_, PetWindowState>) -> Result<Ap
         guard.settings.auto_start
     };
     let defaults = AppSettings::default();
-    let _ = sync_autostart_if_needed(&app, prev_auto_start, defaults.auto_start);
+    sync_autostart_if_needed(&app, prev_auto_start, defaults.auto_start)?;
     save_settings_to_disk(&app, &defaults)?;
     apply_settings_to_runtime(&app, &defaults);
+    let _ = reset_pet_position(app.clone());
     Ok(defaults)
 }
 
@@ -909,18 +993,7 @@ fn start_cursor_hit_test_loop(app: AppHandle) {
 
 /// 托盘切换宠物角色并持久化
 fn handle_tray_switch_pet(app_handle: &AppHandle, pet_id: &str) {
-    let mut next_settings = {
-        let state = app_handle.state::<PetWindowState>();
-        let guard = match state.inner.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        guard.settings.clone()
-    };
-    next_settings.pet_id = pet_id.to_string();
-    let sanitized = next_settings.sanitized();
-    let _ = save_settings_to_disk(app_handle, &sanitized);
-    apply_settings_to_runtime(app_handle, &sanitized);
+    let _ = update_settings_and_apply(app_handle, |s| s.pet_id = pet_id.to_string());
     let _ = app_handle.emit("pet:switch", pet_id);
 }
 
@@ -934,12 +1007,22 @@ fn setup_tray(app: &tauri::App, initial_settings: &AppSettings) -> tauri::Result
     let passthrough_item = CheckMenuItemBuilder::with_id("toggle_passthrough", "锁定鼠标穿透")
         .checked(initial_settings.passthrough_locked)
         .build(app)?;
+    let lock_position_item = CheckMenuItemBuilder::with_id("toggle_lock_position", "锁定桌面位置")
+        .checked(initial_settings.lock_position)
+        .build(app)?;
+    let auto_walk_item = CheckMenuItemBuilder::with_id("toggle_auto_walk", "桌面自主漫步")
+        .checked(initial_settings.auto_walk_enabled)
+        .build(app)?;
 
-    let switch_hutao = MenuItem::with_id(app, "switch_hutao", "胡桃", true, None::<&str>)?;
-    let switch_odette = MenuItem::with_id(app, "switch_odette", "奥黛塔", true, None::<&str>)?;
+    let switch_hutao_item = CheckMenuItemBuilder::with_id("switch_hutao", "胡桃")
+        .checked(initial_settings.pet_id == "hutao")
+        .build(app)?;
+    let switch_odette_item = CheckMenuItemBuilder::with_id("switch_odette", "奥黛塔")
+        .checked(initial_settings.pet_id == "odette")
+        .build(app)?;
     let switch_pet_submenu = SubmenuBuilder::new(app, "切换宠物")
-        .item(&switch_hutao)
-        .item(&switch_odette)
+        .item(&switch_hutao_item)
+        .item(&switch_odette_item)
         .build()?;
 
     let reset_position =
@@ -956,6 +1039,8 @@ fn setup_tray(app: &tauri::App, initial_settings: &AppSettings) -> tauri::Result
             &toggle_visibility,
             &always_on_top_item,
             &passthrough_item,
+            &lock_position_item,
+            &auto_walk_item,
             &separator_top,
             &switch_pet_submenu,
             &reset_position,
@@ -968,11 +1053,16 @@ fn setup_tray(app: &tauri::App, initial_settings: &AppSettings) -> tauri::Result
     app.manage(TrayMenuState {
         always_on_top_item: always_on_top_item.clone(),
         passthrough_item: passthrough_item.clone(),
+        lock_position_item: lock_position_item.clone(),
+        auto_walk_item: auto_walk_item.clone(),
+        switch_hutao_item: switch_hutao_item.clone(),
+        switch_odette_item: switch_odette_item.clone(),
     });
 
+    let initial_tooltip = tray_tooltip_for_pet(&initial_settings.pet_id);
     let mut tray_builder = TrayIconBuilder::with_id("main-tray")
         .menu(&menu)
-        .tooltip("Desktop Pet")
+        .tooltip(initial_tooltip)
         .show_menu_on_left_click(false)
         .on_menu_event(move |app_handle, event| match event.id().as_ref() {
             "toggle_visibility" => {
@@ -980,34 +1070,25 @@ fn setup_tray(app: &tauri::App, initial_settings: &AppSettings) -> tauri::Result
             }
             "toggle_always_on_top" => {
                 let next_checked = always_on_top_item.is_checked().unwrap_or(true);
-                let next_settings = {
-                    let state = app_handle.state::<PetWindowState>();
-                    let mut guard = match state.inner.lock() {
-                        Ok(guard) => guard,
-                        Err(poisoned) => poisoned.into_inner(),
-                    };
-                    guard.settings.always_on_top = next_checked;
-                    guard.settings.clone()
-                };
-                let _ = save_settings_to_disk(app_handle, &next_settings);
-                apply_settings_to_runtime(app_handle, &next_settings);
+                let _ = update_settings_and_apply(app_handle, |s| s.always_on_top = next_checked);
                 let _ = app_handle.emit("pet:always-on-top-changed", next_checked);
             }
             "toggle_passthrough" => {
                 let next_checked = passthrough_item.is_checked().unwrap_or(false);
-                let next_settings = {
-                    let state = app_handle.state::<PetWindowState>();
-                    let mut guard = match state.inner.lock() {
-                        Ok(guard) => guard,
-                        Err(poisoned) => poisoned.into_inner(),
-                    };
-                    guard.passthrough_locked = next_checked;
-                    guard.settings.passthrough_locked = next_checked;
-                    guard.settings.clone()
-                };
-                let _ = save_settings_to_disk(app_handle, &next_settings);
-                apply_settings_to_runtime(app_handle, &next_settings);
+                let _ = update_settings_and_apply(app_handle, |s| {
+                    s.passthrough_locked = next_checked;
+                });
                 let _ = app_handle.emit("pet:passthrough-changed", next_checked);
+            }
+            "toggle_lock_position" => {
+                let next_checked = lock_position_item.is_checked().unwrap_or(false);
+                let _ = update_settings_and_apply(app_handle, |s| s.lock_position = next_checked);
+            }
+            "toggle_auto_walk" => {
+                let next_checked = auto_walk_item.is_checked().unwrap_or(true);
+                let _ = update_settings_and_apply(app_handle, |s| {
+                    s.auto_walk_enabled = next_checked;
+                });
             }
             "switch_hutao" => {
                 handle_tray_switch_pet(app_handle, "hutao");
@@ -1046,6 +1127,9 @@ fn setup_tray(app: &tauri::App, initial_settings: &AppSettings) -> tauri::Result
     }
 
     tray_builder.build(app)?;
+    if let Some(tray) = app.tray_by_id("main-tray") {
+        let _ = tray.set_tooltip(Some(initial_tooltip));
+    }
     Ok(())
 }
 
@@ -1125,7 +1209,10 @@ pub fn run() {
             set_dragging_state,
             set_passthrough_locked,
             set_always_on_top_enabled,
+            set_lock_position,
+            set_auto_walk_enabled,
             set_current_pet,
+            open_config_dir,
             open_settings_window,
             close_settings_window,
             exit_app,
@@ -1146,8 +1233,9 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::{
-        clamp_position_to_work_area, compute_walk_step, is_point_in_rects, AppSettings,
-        InteractiveRect, LlmSettings, PhysicalBounds,
+        clamp_position_to_work_area, compute_walk_step, is_point_in_rects,
+        resolve_persisted_position, tray_tooltip_for_pet, AppSettings, InteractiveRect,
+        LlmSettings, PhysicalBounds,
     };
 
     #[test]
@@ -1390,5 +1478,76 @@ mod tests {
         let json = serde_json::to_string(&original).expect("序列化设置失败");
         let parsed: AppSettings = serde_json::from_str(&json).expect("反序列化设置失败");
         assert_eq!(parsed, original);
+    }
+
+    #[test]
+    fn resolve_persisted_position_handles_all_branches() {
+        // 关闭记住位置时，一律清空坐标
+        assert_eq!(
+            resolve_persisted_position(
+                false,
+                (Some(100), Some(200)),
+                (Some(300), Some(400)),
+                Some((500, 600)),
+            ),
+            (None, None)
+        );
+
+        // 开启记住位置且后端内存已有最新完整坐标时，优先保留 prev_pos
+        assert_eq!(
+            resolve_persisted_position(
+                true,
+                (Some(120), Some(240)),
+                (Some(10), Some(20)),
+                Some((500, 600)),
+            ),
+            (Some(120), Some(240))
+        );
+
+        // prev_pos 缺失或仅有一轴存在时，优先使用 live_pos
+        assert_eq!(
+            resolve_persisted_position(
+                true,
+                (None, None),
+                (Some(10), Some(20)),
+                Some((800, 520)),
+            ),
+            (Some(800), Some(520))
+        );
+        assert_eq!(
+            resolve_persisted_position(
+                true,
+                (Some(120), None),
+                (Some(10), Some(20)),
+                Some((800, 520)),
+            ),
+            (Some(800), Some(520))
+        );
+        assert_eq!(
+            resolve_persisted_position(
+                true,
+                (None, Some(240)),
+                (Some(10), Some(20)),
+                Some((800, 520)),
+            ),
+            (Some(800), Some(520))
+        );
+
+        // 无 prev_pos 且无法获取 live_pos 时，回退到 incoming_pos
+        assert_eq!(
+            resolve_persisted_position(true, (None, None), (Some(640), Some(360)), None),
+            (Some(640), Some(360))
+        );
+        assert_eq!(
+            resolve_persisted_position(true, (None, None), (None, None), None),
+            (None, None)
+        );
+    }
+
+    #[test]
+    fn tray_tooltip_matches_pet_id() {
+        assert_eq!(tray_tooltip_for_pet("hutao"), "Desktop Pet · 胡桃");
+        assert_eq!(tray_tooltip_for_pet("odette"), "Desktop Pet · 奥黛塔");
+        assert_eq!(tray_tooltip_for_pet("unknown"), "Desktop Pet · 胡桃");
     }
 }

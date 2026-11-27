@@ -10,13 +10,20 @@ import odetteHappy from "../assets/pets/odette/happy.png";
 import odetteIdle from "../assets/pets/odette/idle.png";
 import odetteWalk from "../assets/pets/odette/walk.gif";
 
-import type { PetAssetConfig, PetId, PetProfile, PetState } from "./types";
+import type {
+  HorizontalFacing,
+  PetAssetConfig,
+  PetId,
+  PetProfile,
+  PetState,
+} from "./types";
 
 /** 首版内置宠物档案注册表 */
 export const PET_REGISTRY: Record<PetId, PetProfile> = {
   hutao: {
     id: "hutao",
     name: "胡桃",
+    walkNaturalFacing: "right",
     assets: {
       idle: { src: hutaoIdle, alt: "胡桃待机" },
       walk: { src: hutaoWalk, alt: "胡桃漫步" },
@@ -37,6 +44,7 @@ export const PET_REGISTRY: Record<PetId, PetProfile> = {
   odette: {
     id: "odette",
     name: "奥黛塔",
+    walkNaturalFacing: "right",
     assets: {
       idle: { src: odetteIdle, alt: "奥黛塔待机" },
       walk: { src: odetteWalk, alt: "奥黛塔漫步" },
@@ -70,4 +78,13 @@ export function pickPetLine(profile: PetProfile, state: PetState): string {
   }
   const index = Math.floor(Math.random() * candidates.length);
   return candidates[index];
+}
+
+/** 根据漫步位移方向与素材原生朝向，计算是否需要水平镜像翻转 */
+export function shouldFlipForWalk(
+  direction: number,
+  naturalFacing: HorizontalFacing
+): boolean {
+  const movingLeft = direction < 0;
+  return naturalFacing === "right" ? movingLeft : !movingLeft;
 }

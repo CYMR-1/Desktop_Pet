@@ -150,6 +150,30 @@ export async function setPassthroughLocked(locked: boolean): Promise<void> {
   await invoke("set_passthrough_locked", { locked });
 }
 
+/** 设置锁定桌面位置并同步系统托盘勾选状态 */
+export async function setLockPosition(locked: boolean): Promise<void> {
+  if (!isTauriRuntime()) {
+    return;
+  }
+  await invoke("set_lock_position", { locked });
+}
+
+/** 设置自主漫步开关并同步系统托盘勾选状态 */
+export async function setAutoWalkEnabled(enabled: boolean): Promise<void> {
+  if (!isTauriRuntime()) {
+    return;
+  }
+  await invoke("set_auto_walk_enabled", { enabled });
+}
+
+/** 在 Windows 资源管理器中打开配置文件所在目录 */
+export async function openConfigDir(): Promise<void> {
+  if (!isTauriRuntime()) {
+    return;
+  }
+  await invoke("open_config_dir");
+}
+
 /** 切换并持久化当前宠物角色 */
 export async function setCurrentPet(petId: PetId): Promise<AppSettings> {
   if (!isTauriRuntime()) {
@@ -236,6 +260,18 @@ export async function subscribeSettingsChanged(
   }
   return listen<AppSettings>("pet:settings-changed", (event) => {
     onChange(event.payload);
+  });
+}
+
+/** 订阅主宠物窗口可见状态变化事件 */
+export async function subscribePetVisibilityChanged(
+  onChange: (visible: boolean) => void
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  return listen<boolean>("pet:visibility-changed", (event) => {
+    onChange(Boolean(event.payload));
   });
 }
 

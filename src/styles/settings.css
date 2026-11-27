@@ -95,6 +95,12 @@ html[data-window="settings"] .sidebar-pet-avatar img {
   max-width: 100%;
   max-height: 100%;
   object-fit: contain;
+  transition: transform 180ms ease;
+}
+
+html[data-window="settings"] .sidebar-pet-avatar img.is-flipped,
+html[data-window="settings"] .pet-choice-figure img.is-flipped {
+  transform: scaleX(-1);
 }
 
 html[data-window="settings"] .sidebar-pet-meta {
@@ -365,6 +371,7 @@ html[data-window="settings"] .pet-choice-figure img {
   max-height: 100%;
   object-fit: contain;
   filter: drop-shadow(0 4px 8px rgba(0, 0, 0, 0.3));
+  transition: transform 180ms ease;
 }
 
 html[data-window="settings"] .pet-choice-info {

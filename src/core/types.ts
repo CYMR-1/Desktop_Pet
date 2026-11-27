@@ -7,6 +7,9 @@ export type PetState = "idle" | "walk" | "drag" | "happy" | "sleep" | "angry";
 /** 自主漫步速度档位 */
 export type WalkSpeed = "slow" | "normal" | "fast";
 
+/** 贴图素材的原生水平朝向 */
+export type HorizontalFacing = "left" | "right";
+
 /** 单个状态的贴图资源配置 */
 export interface PetAssetConfig {
   src: string;
@@ -17,6 +20,8 @@ export interface PetAssetConfig {
 export interface PetProfile {
   id: PetId;
   name: string;
+  /** 行走动画素材的原生朝向，用于计算实际位移时的镜像翻转 */
+  walkNaturalFacing: HorizontalFacing;
   assets: Partial<Record<PetState, PetAssetConfig>> & {
     idle: PetAssetConfig;
   };

@@ -13,9 +13,11 @@ import {
   getPetVisibility,
   getSettings,
   isTauriRuntime,
+  openConfigDir,
   resetPetPosition,
   resetSettings,
   saveSettings,
+  subscribePetVisibilityChanged,
   subscribeSettingsChanged,
   togglePetVisibility,
 } from "../core/windowController";
@@ -264,6 +266,7 @@ export function SettingsWindow() {
   useEffect(() => {
     let disposed = false;
     let unlistenSettings: () => void = () => {};
+    let unlistenVisibility: () => void = () => {};
 
     const syncVisibility = () => {
       void getPetVisibility().then((visible) => {
@@ -307,11 +310,25 @@ export function SettingsWindow() {
       }
     });
 
+    // 订阅主窗口显示/隐藏广播，保持托盘、右键菜单与常规页按钮状态实时同步
+    void subscribePetVisibilityChanged((visible) => {
+      if (!disposed) {
+        setPetVisible(visible);
+      }
+    }).then((unlisten) => {
+      if (disposed) {
+        unlisten();
+      } else {
+        unlistenVisibility = unlisten;
+      }
+    });
+
     window.addEventListener("focus", syncVisibility);
 
     return () => {
       disposed = true;
       unlistenSettings();
+      unlistenVisibility();
       window.removeEventListener("focus", syncVisibility);
       if (saveTimerRef.current !== null) {
         window.clearTimeout(saveTimerRef.current);
@@ -330,6 +347,22 @@ export function SettingsWindow() {
       }
     };
   }, []);
+
+  // 二次确认恢复默认设置期间按下 Esc 自动取消确认
+  useEffect(() => {
+    if (!confirmingReset) {
+      return;
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setConfirmingReset(false);
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [confirmingReset]);
 
   const currentPetProfile = PET_REGISTRY[settings.petId] ?? PET_REGISTRY.hutao;
   const activeNavMeta = useMemo(
@@ -407,6 +440,31 @@ export function SettingsWindow() {
       return;
     }
 
+    const trimmedBaseUrl = llmDraft.baseUrl.trim();
+    const trimmedModel = llmDraft.model.trim();
+
+    // 仅在启用 AI 对话时校验必填接口地址与模型名称；关闭启用时允许保存草稿
+    if (llmDraft.enabled) {
+      const lowerBaseUrl = trimmedBaseUrl.toLowerCase();
+      if (
+        !trimmedBaseUrl ||
+        (!lowerBaseUrl.startsWith("http://") && !lowerBaseUrl.startsWith("https://"))
+      ) {
+        setLlmFeedback({
+          kind: "error",
+          message: "启用 AI 对话时请填写以 http:// 或 https:// 开头的 API Base URL",
+        });
+        return;
+      }
+      if (!trimmedModel) {
+        setLlmFeedback({
+          kind: "error",
+          message: "启用 AI 对话时请填写模型名称",
+        });
+        return;
+      }
+    }
+
     if (saveTimerRef.current !== null) {
       window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
@@ -421,8 +479,8 @@ export function SettingsWindow() {
         ...settingsRef.current,
         llm: {
           ...llmDraft,
-          baseUrl: llmDraft.baseUrl.trim(),
-          model: llmDraft.model.trim(),
+          baseUrl: trimmedBaseUrl,
+          model: trimmedModel,
         },
       });
       savedLlmRef.current = saved.llm;
@@ -446,6 +504,13 @@ export function SettingsWindow() {
     }
   };
 
+  /** 放弃未保存的 AI 表单草稿并还原到最近一次已保存配置 */
+  const handleDiscardLlm = () => {
+    setLlmDraft(savedLlmRef.current);
+    setLlmDirty(false);
+    setLlmFeedback({ kind: "idle", message: "" });
+  };
+
   const handleCopyConfigPath = async () => {
     if (!configPath) {
       return;
@@ -463,6 +528,19 @@ export function SettingsWindow() {
       }, 1800);
     } catch {
       showToast("复制失败，请手动选中复制");
+    }
+  };
+
+  const handleOpenConfigDir = async () => {
+    if (!isTauriRuntime()) {
+      showToast("浏览器预览模式不支持打开本机配置目录");
+      return;
+    }
+    try {
+      await openConfigDir();
+    } catch (error: unknown) {
+      const reason = error instanceof Error ? error.message : String(error);
+      showToast(reason || "打开配置目录失败");
     }
   };
 
@@ -502,6 +580,7 @@ export function SettingsWindow() {
             <img
               src={currentPetProfile.assets.idle.src}
               alt={currentPetProfile.assets.idle.alt}
+              className={settings.flipHorizontal ? "is-flipped" : undefined}
               draggable={false}
             />
           </div>
@@ -724,6 +803,7 @@ export function SettingsWindow() {
                         <img
                           src={pet.assets.idle.src}
                           alt={pet.assets.idle.alt}
+                          className={settings.flipHorizontal ? "is-flipped" : undefined}
                           draggable={false}
                         />
                       </div>
@@ -797,6 +877,16 @@ export function SettingsWindow() {
                   }}
                 />
                 <span className="settings-metric">{opacityPercent}%</span>
+                <button
+                  type="button"
+                  className="settings-btn settings-btn-ghost"
+                  disabled={opacityPercent === 100}
+                  onClick={() =>
+                    updateNonLlmSettings((prev) => ({ ...prev, opacity: 1 }))
+                  }
+                >
+                  恢复 100%
+                </button>
               </div>
             </div>
 
@@ -1154,7 +1244,17 @@ export function SettingsWindow() {
                 {savingLlm ? "正在保存..." : "保存 AI 配置"}
               </button>
               {llmDirty && (
-                <span className="settings-draft-hint">存在未保存的编辑内容</span>
+                <>
+                  <button
+                    type="button"
+                    className="settings-btn settings-btn-ghost"
+                    disabled={savingLlm}
+                    onClick={handleDiscardLlm}
+                  >
+                    放弃修改
+                  </button>
+                  <span className="settings-draft-hint">存在未保存的编辑内容</span>
+                </>
               )}
               {!llmDirty && llmFeedback.kind === "success" && (
                 <span className="settings-status-text is-success">{llmFeedback.message}</span>
@@ -1203,6 +1303,15 @@ export function SettingsWindow() {
                   }}
                 >
                   {copiedPath ? "已复制" : "复制路径"}
+                </button>
+                <button
+                  type="button"
+                  className="settings-btn"
+                  onClick={() => {
+                    void handleOpenConfigDir();
+                  }}
+                >
+                  打开目录
                 </button>
               </div>
               <div className="settings-desc">所有个性化配置与密钥均仅保存在此本机路径下</div>

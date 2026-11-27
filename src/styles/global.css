@@ -46,6 +46,7 @@ html[data-window="pet"] #root {
 
 .speech-bubble {
   pointer-events: auto;
+  cursor: pointer;
   max-width: 224px;
   padding: 7px 11px;
   border-radius: 12px;
@@ -183,6 +184,15 @@ html[data-window="pet"] #root {
 .context-menu-item.is-active {
   background: rgba(255, 138, 101, 0.22);
   color: #ffd8cb;
+}
+
+.context-menu-item.is-danger {
+  color: #fca5a5;
+}
+
+.context-menu-item.is-danger:hover {
+  background: rgba(239, 68, 68, 0.2);
+  color: #fecaca;
 }
 
 .context-menu-badge {
