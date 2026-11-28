@@ -595,13 +595,14 @@ fn extract_api_error_message(body: &str, status_code: u16, api_key: &str) -> Str
 
 fn emit_chat_delta(
     app: &AppHandle,
+    target_window: &str,
     request_id: &str,
     delta: String,
     done: bool,
     error: Option<String>,
 ) {
     let _ = app.emit_to(
-        "chat",
+        target_window,
         "pet:chat-delta",
         ChatDeltaEvent {
             request_id: request_id.to_string(),
@@ -610,6 +611,11 @@ fn emit_chat_delta(
             error,
         },
     );
+}
+
+/// 判断回复完成后是否需要向主宠物窗口广播气泡摘要（仅 `chat` 窗口发起的对话需要联动）
+fn should_emit_reply_bubble(target_window: &str) -> bool {
+    target_window == "chat"
 }
 
 enum ReadBodyOutcome {
@@ -710,7 +716,7 @@ fn build_chat_payload_messages(
     Ok(payload)
 }
 
-/// 发起流式或非流式 AI 对话请求，实时通过 `pet:chat-delta` 定向推送到 `chat` 窗口
+/// 发起流式或非流式 AI 对话请求，实时通过 `pet:chat-delta` 定向推送到发起窗口（`chat` 或 `main`）
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn send_llm_chat(
@@ -723,7 +729,8 @@ pub async fn send_llm_chat(
     pet_state: State<'_, PetWindowState>,
     chat_state: State<'_, LlmChatState>,
 ) -> Result<String, String> {
-    ensure_window_label(&window, &["chat"])?;
+    ensure_window_label(&window, &["chat", "main"])?;
+    let target_window = window.label().to_string();
 
     let req_id_trimmed = request_id.trim().to_string();
     if req_id_trimmed.is_empty() {
@@ -768,7 +775,7 @@ pub async fn send_llm_chat(
     let cancel_token = match chat_state.register(&req_id_trimmed)? {
         RegisterTokenResult::Active(token) => token,
         RegisterTokenResult::AlreadyCancelled => {
-            emit_chat_delta(&app, &req_id_trimmed, String::new(), true, None);
+            emit_chat_delta(&app, &target_window, &req_id_trimmed, String::new(), true, None);
             return Ok(String::new());
         }
     };
@@ -792,6 +799,7 @@ pub async fn send_llm_chat(
         &api_key,
         payload_messages,
         &req_id_trimmed,
+        &target_window,
         &cancel_token,
         &app,
     );
@@ -802,12 +810,22 @@ pub async fn send_llm_chat(
         Ok(res) => res,
         Err(_) => {
             let msg = "本次对话请求总耗时超过 180 秒，已自动中断".to_string();
-            emit_chat_delta(&app, &req_id_trimmed, String::new(), true, Some(msg.clone()));
+            emit_chat_delta(
+                &app,
+                &target_window,
+                &req_id_trimmed,
+                String::new(),
+                true,
+                Some(msg.clone()),
+            );
             Err(msg)
         }
     }?;
 
-    if !cancel_token.is_cancelled() && !result.trim().is_empty() {
+    if should_emit_reply_bubble(&target_window)
+        && !cancel_token.is_cancelled()
+        && !result.trim().is_empty()
+    {
         let (latest_settings, _rev, latest_llm_rev) = pet_state.snapshot_with_revisions();
         if latest_settings.pet_id == pet_id && latest_llm_rev == start_llm_revision {
             let summary = summarize_reply_for_bubble(&result, BUBBLE_SUMMARY_MAX_CHARS);
@@ -836,6 +854,7 @@ async fn execute_chat_request(
     api_key: &str,
     payload_messages: Vec<Value>,
     request_id: &str,
+    target_window: &str,
     cancel_token: &CancelToken,
     app: &AppHandle,
 ) -> Result<String, String> {
@@ -850,13 +869,20 @@ async fn execute_chat_request(
 
     let response = match race_with_cancel(cancel_token, request.send()).await {
         None => {
-            emit_chat_delta(app, request_id, String::new(), true, None);
+            emit_chat_delta(app, target_window, request_id, String::new(), true, None);
             return Ok(String::new());
         }
         Some(Ok(resp)) => resp,
         Some(Err(err)) => {
             let msg = sanitize_error_message(&format!("连接大模型接口失败: {}", err.without_url()), api_key);
-            emit_chat_delta(app, request_id, String::new(), true, Some(msg.clone()));
+            emit_chat_delta(
+                app,
+                target_window,
+                request_id,
+                String::new(),
+                true,
+                Some(msg.clone()),
+            );
             return Err(msg);
         }
     };
@@ -873,18 +899,32 @@ async fn execute_chat_request(
         {
             Ok(ReadBodyOutcome::Completed(bytes)) => bytes,
             Ok(ReadBodyOutcome::Cancelled) => {
-                emit_chat_delta(app, request_id, String::new(), true, None);
+                emit_chat_delta(app, target_window, request_id, String::new(), true, None);
                 return Ok(String::new());
             }
             Err(err) => {
                 let msg = sanitize_error_message(&format!("读取错误响应失败: {err}"), api_key);
-                emit_chat_delta(app, request_id, String::new(), true, Some(msg.clone()));
+                emit_chat_delta(
+                    app,
+                    target_window,
+                    request_id,
+                    String::new(),
+                    true,
+                    Some(msg.clone()),
+                );
                 return Err(msg);
             }
         };
         let body_text = String::from_utf8_lossy(&body_bytes);
         let msg = extract_api_error_message(&body_text, status.as_u16(), api_key);
-        emit_chat_delta(app, request_id, String::new(), true, Some(msg.clone()));
+        emit_chat_delta(
+            app,
+            target_window,
+            request_id,
+            String::new(),
+            true,
+            Some(msg.clone()),
+        );
         return Err(msg);
     }
 
@@ -915,7 +955,14 @@ async fn execute_chat_request(
                         &format!("读取流式响应失败: {}", err.without_url()),
                         api_key,
                     );
-                    emit_chat_delta(app, request_id, String::new(), true, Some(msg.clone()));
+                    emit_chat_delta(
+                        app,
+                        target_window,
+                        request_id,
+                        String::new(),
+                        true,
+                        Some(msg.clone()),
+                    );
                     return Err(msg);
                 }
             };
@@ -928,7 +975,14 @@ async fn execute_chat_request(
                 Ok(outcomes) => outcomes,
                 Err(err) => {
                     let msg = sanitize_error_message(&err, api_key);
-                    emit_chat_delta(app, request_id, String::new(), true, Some(msg.clone()));
+                    emit_chat_delta(
+                        app,
+                        target_window,
+                        request_id,
+                        String::new(),
+                        true,
+                        Some(msg.clone()),
+                    );
                     return Err(msg);
                 }
             };
@@ -945,17 +999,31 @@ async fn execute_chat_request(
                     }
                     SseEventOutcome::Error(err_msg) => {
                         let msg = sanitize_error_message(&format!("模型流式输出异常：{err_msg}"), api_key);
-                        emit_chat_delta(app, request_id, String::new(), true, Some(msg.clone()));
+                        emit_chat_delta(
+                            app,
+                            target_window,
+                            request_id,
+                            String::new(),
+                            true,
+                            Some(msg.clone()),
+                        );
                         return Err(msg);
                     }
                     SseEventOutcome::Delta(delta) => {
                         if full_reply.len().saturating_add(delta.len()) > MAX_STREAM_REPLY_BYTES {
                             let msg = "模型单次回复超出 128 KB 上限，已截断停止".to_string();
-                            emit_chat_delta(app, request_id, String::new(), true, Some(msg.clone()));
+                            emit_chat_delta(
+                                app,
+                                target_window,
+                                request_id,
+                                String::new(),
+                                true,
+                                Some(msg.clone()),
+                            );
                             return Err(msg);
                         }
                         full_reply.push_str(&delta);
-                        emit_chat_delta(app, request_id, delta, false, None);
+                        emit_chat_delta(app, target_window, request_id, delta, false, None);
                     }
                 }
             }
@@ -966,7 +1034,14 @@ async fn execute_chat_request(
                 Ok(outcomes) => outcomes,
                 Err(err) => {
                     let msg = sanitize_error_message(&err, api_key);
-                    emit_chat_delta(app, request_id, String::new(), true, Some(msg.clone()));
+                    emit_chat_delta(
+                        app,
+                        target_window,
+                        request_id,
+                        String::new(),
+                        true,
+                        Some(msg.clone()),
+                    );
                     return Err(msg);
                 }
             };
@@ -977,24 +1052,45 @@ async fn execute_chat_request(
                     }
                     SseEventOutcome::Error(err_msg) => {
                         let msg = sanitize_error_message(&format!("模型流式输出异常：{err_msg}"), api_key);
-                        emit_chat_delta(app, request_id, String::new(), true, Some(msg.clone()));
+                        emit_chat_delta(
+                            app,
+                            target_window,
+                            request_id,
+                            String::new(),
+                            true,
+                            Some(msg.clone()),
+                        );
                         return Err(msg);
                     }
                     SseEventOutcome::Delta(delta) => {
                         if full_reply.len().saturating_add(delta.len()) > MAX_STREAM_REPLY_BYTES {
                             let msg = "模型单次回复超出 128 KB 上限，已截断停止".to_string();
-                            emit_chat_delta(app, request_id, String::new(), true, Some(msg.clone()));
+                            emit_chat_delta(
+                                app,
+                                target_window,
+                                request_id,
+                                String::new(),
+                                true,
+                                Some(msg.clone()),
+                            );
                             return Err(msg);
                         }
                         full_reply.push_str(&delta);
-                        emit_chat_delta(app, request_id, delta, false, None);
+                        emit_chat_delta(app, target_window, request_id, delta, false, None);
                     }
                 }
             }
 
             if !stream_terminated && !decoder.saw_done && !decoder.saw_finish_reason {
                 let msg = "流式响应未正常结束，连接提前中断".to_string();
-                emit_chat_delta(app, request_id, String::new(), true, Some(msg.clone()));
+                emit_chat_delta(
+                    app,
+                    target_window,
+                    request_id,
+                    String::new(),
+                    true,
+                    Some(msg.clone()),
+                );
                 return Err(msg);
             }
         }
@@ -1009,12 +1105,19 @@ async fn execute_chat_request(
         {
             Ok(ReadBodyOutcome::Completed(bytes)) => bytes,
             Ok(ReadBodyOutcome::Cancelled) => {
-                emit_chat_delta(app, request_id, String::new(), true, None);
+                emit_chat_delta(app, target_window, request_id, String::new(), true, None);
                 return Ok(String::new());
             }
             Err(err) => {
                 let msg = sanitize_error_message(&format!("读取大模型响应失败: {err}"), api_key);
-                emit_chat_delta(app, request_id, String::new(), true, Some(msg.clone()));
+                emit_chat_delta(
+                    app,
+                    target_window,
+                    request_id,
+                    String::new(),
+                    true,
+                    Some(msg.clone()),
+                );
                 return Err(msg);
             }
         };
@@ -1025,46 +1128,74 @@ async fn execute_chat_request(
                 Ok(val) => val,
                 Err(err) => {
                     let msg = sanitize_error_message(&format!("解析大模型响应 JSON 失败: {err}"), api_key);
-                    emit_chat_delta(app, request_id, String::new(), true, Some(msg.clone()));
+                    emit_chat_delta(
+                        app,
+                        target_window,
+                        request_id,
+                        String::new(),
+                        true,
+                        Some(msg.clone()),
+                    );
                     return Err(msg);
                 }
             };
             if let Some(err_msg) = extract_json_error_message(&json_val) {
                 let msg = sanitize_error_message(&format!("接口返回错误：{err_msg}"), api_key);
-                emit_chat_delta(app, request_id, String::new(), true, Some(msg.clone()));
+                emit_chat_delta(
+                    app,
+                    target_window,
+                    request_id,
+                    String::new(),
+                    true,
+                    Some(msg.clone()),
+                );
                 return Err(msg);
             }
             let content = match extract_non_stream_content(&json_val) {
                 Ok(c) => c,
                 Err(err) => {
-                    emit_chat_delta(app, request_id, String::new(), true, Some(err.clone()));
+                    emit_chat_delta(
+                        app,
+                        target_window,
+                        request_id,
+                        String::new(),
+                        true,
+                        Some(err.clone()),
+                    );
                     return Err(err);
                 }
             };
             if content.len() > MAX_STREAM_REPLY_BYTES {
                 let msg = "模型单次回复超出 128 KB 上限".to_string();
-                emit_chat_delta(app, request_id, String::new(), true, Some(msg.clone()));
+                emit_chat_delta(
+                    app,
+                    target_window,
+                    request_id,
+                    String::new(),
+                    true,
+                    Some(msg.clone()),
+                );
                 return Err(msg);
             }
             if !content.is_empty() {
                 full_reply.push_str(&content);
-                emit_chat_delta(app, request_id, content, false, None);
+                emit_chat_delta(app, target_window, request_id, content, false, None);
             }
         }
     }
 
-    emit_chat_delta(app, request_id, String::new(), true, None);
+    emit_chat_delta(app, target_window, request_id, String::new(), true, None);
     Ok(full_reply)
 }
 
-/// 取消指定 requestId 的流式对话请求（仅允许 `chat` 窗口调用）
+/// 取消指定 requestId 的流式对话请求（仅允许 `chat` 与 `main` 窗口调用）
 #[tauri::command]
 pub fn cancel_llm_chat(
     request_id: String,
     window: WebviewWindow,
     chat_state: State<'_, LlmChatState>,
 ) -> Result<(), String> {
-    ensure_window_label(&window, &["chat"])?;
+    ensure_window_label(&window, &["chat", "main"])?;
     let trimmed = request_id.trim();
     if !trimmed.is_empty() {
         chat_state.cancel(trimmed);
@@ -1180,8 +1311,9 @@ pub async fn test_llm_connection(
 mod tests {
     use super::{
         build_chat_payload_messages, extract_non_stream_content, normalize_chat_completions_url,
-        sanitize_error_message, summarize_reply_for_bubble, ChatRequestMessage, LlmChatState,
-        RegisterTokenResult, SseEventOutcome, SseFrameDecoder, MAX_EARLY_CANCELS, MAX_INPUT_BYTES,
+        sanitize_error_message, should_emit_reply_bubble, summarize_reply_for_bubble,
+        ChatRequestMessage, LlmChatState, RegisterTokenResult, SseEventOutcome, SseFrameDecoder,
+        MAX_EARLY_CANCELS, MAX_INPUT_BYTES,
     };
     use serde_json::json;
 
@@ -1344,5 +1476,12 @@ mod tests {
         let summary = summarize_reply_for_bubble(&long_text, 60);
         assert_eq!(summary.chars().count(), 60);
         assert!(summary.ends_with('…'));
+    }
+
+    #[test]
+    fn should_emit_reply_bubble_only_for_chat_window() {
+        assert!(should_emit_reply_bubble("chat"));
+        assert!(!should_emit_reply_bubble("main"));
+        assert!(!should_emit_reply_bubble("settings"));
     }
 }

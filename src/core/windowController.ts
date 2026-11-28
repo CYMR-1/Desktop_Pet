@@ -283,6 +283,14 @@ export async function openChatWindow(): Promise<void> {
   await invoke("open_chat_window");
 }
 
+/** 同步主窗口气泡聊天展开状态（由 Rust 后端扩展尺寸并保持底部中心稳定） */
+export async function setBubbleChatOpen(open: boolean): Promise<void> {
+  if (!isTauriRuntime()) {
+    return;
+  }
+  await invoke("set_bubble_chat_open", { open });
+}
+
 /** 安全关闭（隐藏）AI 对话独立窗口 */
 export async function closeChatWindow(): Promise<void> {
   if (!isTauriRuntime()) {

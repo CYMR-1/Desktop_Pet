@@ -24,6 +24,7 @@ interface PetContextMenuProps {
   onToggleAutoWalk: () => void;
   onResetPosition: () => void;
   onOpenChat: () => void;
+  onOpenBubbleChat: () => void;
   onOpenPetLibrary: () => void;
   onOpenSettings: () => void;
   onHidePet: () => void;
@@ -35,7 +36,7 @@ interface PetContextMenuProps {
 type MenuView = "main" | "pets";
 
 const MENU_ESTIMATED_WIDTH = 176;
-const MENU_ESTIMATED_HEIGHT = 304;
+const MENU_ESTIMATED_HEIGHT = 332;
 const VIEWPORT_PADDING = 8;
 
 function clampMenuPosition(
@@ -72,6 +73,7 @@ export const PetContextMenu = forwardRef<HTMLDivElement, PetContextMenuProps>(
       onToggleAutoWalk,
       onResetPosition,
       onOpenChat,
+      onOpenBubbleChat,
       onOpenPetLibrary,
       onOpenSettings,
       onHidePet,
@@ -287,6 +289,19 @@ export const PetContextMenu = forwardRef<HTMLDivElement, PetContextMenuProps>(
             >
               <span>AI 对话</span>
               <span className="context-menu-badge">{llmEnabled ? "对话" : "未启用"}</span>
+            </button>
+
+            <button
+              type="button"
+              className="context-menu-item"
+              onClick={() => {
+                onOpenBubbleChat();
+                onClose();
+              }}
+              role="menuitem"
+            >
+              <span>气泡聊天</span>
+              <span className="context-menu-badge">{llmEnabled ? "气泡" : "未启用"}</span>
             </button>
 
             <button

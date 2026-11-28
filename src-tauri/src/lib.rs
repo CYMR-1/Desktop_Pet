@@ -26,14 +26,16 @@ use settings::{
     AppSettingsPatch, LlmSettingsUpdate, PublicAppSettings, SettingsPayload,
 };
 use window_math::{
-    clamp_position_to_work_area, compute_walk_step, is_point_in_rects, InteractiveRect,
-    PhysicalBounds,
+    clamp_position_to_work_area, compute_anchored_resize_position, compute_walk_step,
+    is_point_in_rects, InteractiveRect, PhysicalBounds,
 };
 
 const BASE_WINDOW_WIDTH: f64 = 260.0;
 const BASE_WINDOW_HEIGHT: f64 = 290.0;
 const MIN_WINDOW_WIDTH: f64 = 220.0;
 const MIN_WINDOW_HEIGHT: f64 = 330.0;
+const BUBBLE_CHAT_MIN_WIDTH: f64 = 280.0;
+const BUBBLE_CHAT_EXTRA_HEIGHT: f64 = 110.0;
 
 /// 全局退出标志：置位后立刻中止后台热区轮询并放行窗口关闭销毁
 static APP_EXITING: AtomicBool = AtomicBool::new(false);
@@ -66,6 +68,7 @@ struct PetWindowInner {
     passthrough_locked: bool,
     dragging: bool,
     menu_open: bool,
+    bubble_chat_open: bool,
     settings: AppSettings,
     revision: u64,
     llm_revision: u64,
@@ -91,6 +94,7 @@ impl PetWindowState {
                 passthrough_locked,
                 dragging: false,
                 menu_open: false,
+                bubble_chat_open: false,
                 settings: initial_settings,
                 revision: 0,
                 llm_revision: 0,
@@ -258,11 +262,41 @@ fn clamp_window_position_inner(window: &WebviewWindow) -> Result<(), String> {
     Ok(())
 }
 
-/// 将主窗口逻辑尺寸同步到当前缩放比例，并夹紧到工作区内
-fn apply_main_window_scale(window: &WebviewWindow, scale: f64) {
-    let width = (BASE_WINDOW_WIDTH * scale).round().max(MIN_WINDOW_WIDTH);
-    let height = (BASE_WINDOW_HEIGHT * scale).round().max(MIN_WINDOW_HEIGHT);
+/// 计算主窗口在不同缩放与气泡聊天展开状态下的逻辑尺寸
+pub fn compute_main_window_logical_size(scale: f64, bubble_chat_open: bool) -> (f64, f64) {
+    let normal_w = (BASE_WINDOW_WIDTH * scale).round().max(MIN_WINDOW_WIDTH);
+    let normal_h = (BASE_WINDOW_HEIGHT * scale).round().max(MIN_WINDOW_HEIGHT);
+    if bubble_chat_open {
+        (
+            normal_w.max(BUBBLE_CHAT_MIN_WIDTH),
+            normal_h + BUBBLE_CHAT_EXTRA_HEIGHT,
+        )
+    } else {
+        (normal_w, normal_h)
+    }
+}
+
+/// 将主窗口逻辑尺寸同步到当前缩放与气泡聊天状态，保持底部中心点稳定并夹紧到工作区内
+fn apply_main_window_scale(window: &WebviewWindow, scale: f64, bubble_chat_open: bool) {
+    let old_pos = window.outer_position().ok();
+    let old_size = window.outer_size().ok();
+    let (width, height) = compute_main_window_logical_size(scale, bubble_chat_open);
     let _ = window.set_size(Size::Logical(LogicalSize::new(width, height)));
+    if let (Some(pos), Some(old_sz)) = (old_pos, old_size) {
+        if let Ok(new_sz) = window.outer_size() {
+            let (next_x, next_y) = compute_anchored_resize_position(
+                pos.x,
+                pos.y,
+                (old_sz.width, old_sz.height),
+                (new_sz.width, new_sz.height),
+            );
+            if next_x != pos.x || next_y != pos.y {
+                let _ = window.set_position(Position::Physical(PhysicalPosition::new(
+                    next_x, next_y,
+                )));
+            }
+        }
+    }
     let _ = clamp_window_position_inner(window);
 }
 
@@ -298,7 +332,7 @@ where
     let shortcuts_changed = sanitized.shortcuts != prev_settings.shortcuts;
     let prev_scale = prev_settings.scale;
 
-    let public_settings = {
+    let (bubble_chat_open, public_settings) = {
         let mut guard = match state.inner.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
@@ -309,7 +343,7 @@ where
         }
         guard.settings = sanitized.clone();
         guard.passthrough_locked = sanitized.passthrough_locked;
-        sanitized.to_public(guard.revision)
+        (guard.bubble_chat_open, sanitized.to_public(guard.revision))
     };
 
     if let Some(tray_state) = app.try_state::<TrayMenuState>() {
@@ -338,7 +372,7 @@ where
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.set_always_on_top(sanitized.always_on_top);
         if (prev_scale - sanitized.scale).abs() > f64::EPSILON {
-            apply_main_window_scale(&window, sanitized.scale);
+            apply_main_window_scale(&window, sanitized.scale, bubble_chat_open);
         }
     }
 
@@ -382,7 +416,8 @@ fn persist_main_window_position(app: &AppHandle, window: &WebviewWindow) {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        if !guard.settings.remember_position {
+        // 气泡聊天展开期间窗口顶部向上延展，跳过坐标落盘以免污染常态位置
+        if !guard.settings.remember_position || guard.bubble_chat_open {
             return;
         }
         if guard.settings.last_x == Some(pos.x) && guard.settings.last_y == Some(pos.y) {
@@ -630,6 +665,34 @@ fn set_context_menu_open(
     }
 
     if open {
+        let _ = window.set_focus();
+    }
+    Ok(())
+}
+
+/// 切换主窗口气泡聊天展开状态，锚定底部中心点扩展或收起主窗口尺寸
+#[tauri::command]
+fn set_bubble_chat_open(
+    open: bool,
+    window: WebviewWindow,
+    state: State<'_, PetWindowState>,
+) -> Result<(), String> {
+    ensure_window_label(&window, &["main"])?;
+    let (changed, scale) = {
+        let mut guard = match state.inner.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let changed = guard.bubble_chat_open != open;
+        guard.bubble_chat_open = open;
+        (changed, guard.settings.scale)
+    };
+
+    if changed {
+        apply_main_window_scale(&window, scale, open);
+    }
+    if open {
+        let _ = window.set_ignore_cursor_events(false);
         let _ = window.set_focus();
     }
     Ok(())
@@ -1401,7 +1464,7 @@ pub fn run() {
                 });
 
                 let _ = window.set_always_on_top(initial_settings.always_on_top);
-                apply_main_window_scale(&window, initial_settings.scale);
+                apply_main_window_scale(&window, initial_settings.scale, false);
 
                 let restored = if initial_settings.remember_position {
                     if let (Some(x), Some(y)) = (initial_settings.last_x, initial_settings.last_y) {
@@ -1432,6 +1495,7 @@ pub fn run() {
             update_interactive_rects,
             set_dragging_state,
             set_context_menu_open,
+            set_bubble_chat_open,
             set_passthrough_locked,
             set_always_on_top_enabled,
             set_lock_position,
@@ -1467,7 +1531,8 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::{
-        normalize_settings_section, resolve_system_prompt_on_pet_change, PetWindowState,
+        compute_main_window_logical_size, normalize_settings_section,
+        resolve_system_prompt_on_pet_change, PetWindowState,
     };
     use crate::catalog;
     use crate::settings::AppSettings;
@@ -1530,5 +1595,15 @@ mod tests {
         let (_, rev, llm_rev) = state.snapshot_with_revisions();
         assert_eq!(rev, 0);
         assert_eq!(llm_rev, 0);
+    }
+
+    #[test]
+    fn compute_main_window_logical_size_expands_only_when_bubble_chat_open() {
+        assert_eq!(compute_main_window_logical_size(1.0, false), (260.0, 330.0));
+        assert_eq!(compute_main_window_logical_size(1.0, true), (280.0, 440.0));
+        assert_eq!(compute_main_window_logical_size(0.5, false), (220.0, 330.0));
+        assert_eq!(compute_main_window_logical_size(0.5, true), (280.0, 440.0));
+        assert_eq!(compute_main_window_logical_size(1.5, false), (390.0, 435.0));
+        assert_eq!(compute_main_window_logical_size(1.5, true), (390.0, 545.0));
     }
 }

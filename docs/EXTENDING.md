@@ -20,7 +20,9 @@
   - `src/core/petRegistry.ts`：对外提供 `PET_CATEGORIES`、`PET_LIST`、`PET_REGISTRY`、`getPetProfile`、`getPetCategory`、`getPetsByCategory`、`getCategoryCounts`、`searchPets` 等查询与校验能力。
   - `src/core/features.ts`：集中维护设置窗口一级导航 `SETTINGS_NAV_ITEMS`、平台能力清单 `FEATURE_MODULES` 与 `isValidSettingsSection`。
   - `src/core/usePetStateMachine.ts`：独立于 UI 与渲染层的行为状态机 Hook（提供 `sayLine` 支持外部台词气泡联动）。
-  - `src/core/windowController.ts`：封装 Tauri 2 窗口控制、AI 对话与测试命令、全局快捷键状态控制、事件订阅及浏览器预览降级逻辑。
+  - `src/core/chatHistory.ts`：抽取并共享 `localStorage` 会话历史读写、条数裁剪、消息 ID 生成与错误规范化工具（供气泡聊天与独立对话窗口共用并支持 `storage` 事件同步）。
+  - `src/core/windowController.ts`：封装 Tauri 2 窗口控制、气泡聊天窗口尺寸联动（`setBubbleChatOpen`）、AI 对话与测试命令、全局快捷键状态控制、事件订阅及浏览器预览降级逻辑。
+  - `src/components/SpeechBubble.tsx` & `src/styles/global.css`：主宠物互动台词气泡与桌面气泡直接聊天双模式组件。
   - `src/components/ChatWindow.tsx` & `src/styles/chat.css`：独立 AI 对话窗口，支持流式 SSE 实时输出、中断生成、失败重试、按角色隔离的本地会话历史（`desktop-pet.chat-history.<petId>`）及动态角色主题色。
   - `src/components/ShortcutRecorder.tsx`：基于 `event.code` 的组合键录制控件，支持录制期暂停全局热键、清除与冲突/错误提示。
 - **Rust 后端分层**：
@@ -188,8 +190,8 @@ export const PET_ASSET_BUNDLES: Record<string, PetAssetBundle> = {
 | `src-tauri/src/llm.rs` | OpenAI 兼容接口流式 SSE / 非流式 JSON 对话、请求取消、连通性测试与气泡摘要广播 | `ChatRequestMessage`、`ChatDeltaEvent`、`LlmTestResult`、`LlmChatState`、`normalize_chat_completions_url`、`summarize_reply_for_bubble`、`send_llm_chat`、`cancel_llm_chat`、`test_llm_connection` |
 | `src-tauri/src/settings.rs` | 配置结构定义、对外脱敏转换、增量补丁、参数归一化与原子落盘读写 | `SETTINGS_FILE_NAME`、`ShortcutBindings`、`ShortcutSettings`、`LlmSettings`、`PublicLlmSettings`、`AppSettings`、`PublicAppSettings`、`AppSettingsPatch`、`LlmSettingsUpdate`、`SettingsPayload`、`resolve_persisted_position`、`resolve_settings_path`、`load_settings_from_disk`、`save_settings_to_disk` |
 | `src-tauri/src/shortcuts.rs` | 基于 `tauri-plugin-global-shortcut` 的 6 项全局快捷键注册、冲突检测、暂停与动作分发 | `ShortcutStatusItem`、`ShortcutRuntimeState`、`sync_shortcuts`、`handle_shortcut_triggered`、`get_shortcut_statuses`、`set_shortcuts_paused` |
-| `src-tauri/src/window_math.rs` | 无副作用几何算法：热区命中、多屏工作区夹紧与漫步步进 | `InteractiveRect`、`PhysicalBounds`、`is_point_in_rects`、`clamp_position_to_work_area`、`compute_walk_step` |
-| `src-tauri/src/lib.rs` | 主/设置/对话窗口生命周期、单实例与自启、系统托盘装配、热区穿透轮询与 Commands 注册 | `PetWindowState`、`WalkStepResult`、`normalize_settings_section`、`create_or_focus_chat_window`、`create_or_focus_settings_window`、`toggle_main_window_visibility`、`update_settings_and_apply`、`run` 及全部 `#[tauri::command]` |
+| `src-tauri/src/window_math.rs` | 无副作用几何算法：热区命中、多屏工作区夹紧、漫步步进与锚定尺寸变化定位 | `InteractiveRect`、`PhysicalBounds`、`is_point_in_rects`、`clamp_position_to_work_area`、`compute_walk_step`、`compute_anchored_resize_position` |
+| `src-tauri/src/lib.rs` | 主/设置/对话窗口生命周期、气泡聊天窗口扩展、单实例与自启、系统托盘装配、热区穿透轮询与 Commands 注册 | `PetWindowState`、`WalkStepResult`、`normalize_settings_section`、`create_or_focus_chat_window`、`create_or_focus_settings_window`、`toggle_main_window_visibility`、`update_settings_and_apply`、`set_bubble_chat_open`、`run` 及全部 `#[tauri::command]` |
 
 #### Tauri 2 规范与安全策略提醒
 

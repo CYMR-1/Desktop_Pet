@@ -86,11 +86,28 @@ pub fn compute_walk_step(
     )
 }
 
+/// 窗口尺寸变化时保持底部中心点物理坐标不变，计算新的左上角物理位置
+pub fn compute_anchored_resize_position(
+    current_x: i32,
+    current_y: i32,
+    old_size: (u32, u32),
+    new_size: (u32, u32),
+) -> (i32, i32) {
+    let delta_w = i64::from(new_size.0) - i64::from(old_size.0);
+    let delta_h = i64::from(new_size.1) - i64::from(old_size.1);
+    let next_x = i64::from(current_x) - delta_w / 2;
+    let next_y = i64::from(current_y) - delta_h;
+    (
+        i32::try_from(next_x).unwrap_or(current_x),
+        i32::try_from(next_y).unwrap_or(current_y),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        clamp_position_to_work_area, compute_walk_step, is_point_in_rects, InteractiveRect,
-        PhysicalBounds,
+        clamp_position_to_work_area, compute_anchored_resize_position, compute_walk_step,
+        is_point_in_rects, InteractiveRect, PhysicalBounds,
     };
 
     #[test]
@@ -242,6 +259,27 @@ mod tests {
                 5,
             ),
             (0, 400, true)
+        );
+    }
+
+    #[test]
+    fn compute_anchored_resize_position_keeps_bottom_center_across_scales_and_monitors() {
+        // 放大窗口：左移宽度差一半、上移高度差
+        assert_eq!(
+            compute_anchored_resize_position(1000, 700, (260, 330), (320, 440)),
+            (970, 590)
+        );
+
+        // 缩小窗口：右移宽度差一半、下移高度差
+        assert_eq!(
+            compute_anchored_resize_position(970, 590, (320, 440), (260, 330)),
+            (1000, 700)
+        );
+
+        // 副屏负坐标场景
+        assert_eq!(
+            compute_anchored_resize_position(-800, -120, (260, 330), (280, 440)),
+            (-810, -230)
         );
     }
 }

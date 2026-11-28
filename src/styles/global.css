@@ -44,9 +44,12 @@ html[data-window="pet"] #root {
   margin-bottom: 6px;
 }
 
-.speech-bubble {
+html[data-window="pet"] .speech-bubble {
   pointer-events: auto;
   cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   max-width: 224px;
   padding: 7px 11px;
   border-radius: 12px;
@@ -60,9 +63,314 @@ html[data-window="pet"] #root {
   animation: bubble-pop 160ms ease-out;
 }
 
-.speech-bubble-text {
+html[data-window="pet"] .speech-bubble-text {
   display: block;
+  min-width: 0;
   word-break: break-word;
+}
+
+html[data-window="pet"] .speech-bubble-reply-trigger {
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.08);
+  color: #f7f7fa;
+  font-size: 11px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, transform 120ms ease;
+}
+
+html[data-window="pet"] .speech-bubble-reply-trigger:hover {
+  background: var(--accent-soft, rgba(124, 138, 165, 0.2));
+  border-color: var(--accent-border, rgba(124, 138, 165, 0.5));
+  transform: scale(1.06);
+}
+
+/* 桌面气泡直接聊天模式（全部限定在 html[data-window="pet"] 下） */
+html[data-window="pet"] .speech-bubble.is-chat-open {
+  cursor: default;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  width: min(264px, calc(100vw - 20px));
+  max-width: calc(100vw - 20px);
+  padding: 8px 9px;
+  border-radius: 13px;
+  background: rgba(23, 24, 30, 0.94);
+  border: 1px solid var(--accent-border, rgba(124, 138, 165, 0.48));
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.42);
+  text-align: left;
+}
+
+html[data-window="pet"] .speech-bubble-chat-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+html[data-window="pet"] .speech-bubble-chat-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #f2f3f7;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+html[data-window="pet"] .speech-bubble-chat-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--accent, #7c8aa5);
+}
+
+html[data-window="pet"] .speech-bubble-chat-dot.is-streaming {
+  animation: bubble-chat-pulse 900ms ease-in-out infinite;
+}
+
+html[data-window="pet"] .speech-bubble-chat-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+html[data-window="pet"] .speech-bubble-icon-btn {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.06);
+  color: #d2d6e3;
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+html[data-window="pet"] .speech-bubble-icon-btn:hover {
+  background: rgba(255, 255, 255, 0.15);
+  color: #ffffff;
+}
+
+html[data-window="pet"] .speech-bubble-reply {
+  max-height: 108px;
+  overflow-y: auto;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(38, 41, 52, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  line-height: 1.46;
+  color: #f2f3f7;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+html[data-window="pet"] .speech-bubble-reply::-webkit-scrollbar {
+  width: 4px;
+}
+
+html[data-window="pet"] .speech-bubble-reply::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.22);
+  border-radius: 999px;
+}
+
+html[data-window="pet"] .speech-bubble-user-preview {
+  font-size: 11px;
+  line-height: 1.35;
+  color: #a1a7b8;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding-bottom: 3px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+html[data-window="pet"] .speech-bubble-reply-body {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+html[data-window="pet"] .speech-bubble-reply-body.is-muted {
+  color: #a1a7b8;
+}
+
+html[data-window="pet"] .speech-bubble-cursor {
+  display: inline-block;
+  width: 2px;
+  height: 12px;
+  margin-left: 3px;
+  vertical-align: -2px;
+  border-radius: 1px;
+  background: var(--accent, #7c8aa5);
+  animation: bubble-chat-pulse 900ms steps(2, start) infinite;
+}
+
+html[data-window="pet"] .speech-bubble-setup {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+html[data-window="pet"] .speech-bubble-setup-text {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.42;
+  color: #c5cad8;
+}
+
+html[data-window="pet"] .speech-bubble-action-btn {
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid var(--accent, #7c8aa5);
+  background: var(--accent, #7c8aa5);
+  color: #14151a;
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+html[data-window="pet"] .speech-bubble-action-btn:hover {
+  background: var(--accent-hover, #8e9cb8);
+  border-color: var(--accent-hover, #8e9cb8);
+}
+
+html[data-window="pet"] .speech-bubble-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 7px;
+  border-radius: 6px;
+  background: rgba(224, 93, 103, 0.16);
+  border: 1px solid rgba(224, 93, 103, 0.44);
+}
+
+html[data-window="pet"] .speech-bubble-error-text {
+  font-size: 11px;
+  line-height: 1.38;
+  color: #f8c6ca;
+  word-break: break-word;
+}
+
+html[data-window="pet"] .speech-bubble-retry-btn {
+  flex-shrink: 0;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 5px;
+  border: 1px solid rgba(224, 93, 103, 0.54);
+  background: rgba(224, 93, 103, 0.2);
+  color: #ffd7db;
+  font-family: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+html[data-window="pet"] .speech-bubble-composer {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+html[data-window="pet"] .speech-bubble-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: #262934;
+  color: #f2f3f7;
+  font-family: inherit;
+  font-size: 12px;
+  outline: none;
+  user-select: text;
+  -webkit-user-select: text;
+  transition: border-color 140ms ease;
+}
+
+html[data-window="pet"] .speech-bubble-input:focus {
+  border-color: var(--accent-border, rgba(124, 138, 165, 0.58));
+}
+
+html[data-window="pet"] .speech-bubble-input::placeholder {
+  color: rgba(161, 167, 184, 0.62);
+}
+
+html[data-window="pet"] .speech-bubble-input:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+html[data-window="pet"] .speech-bubble-send-btn {
+  flex-shrink: 0;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid var(--accent, #7c8aa5);
+  background: var(--accent, #7c8aa5);
+  color: #14151a;
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, opacity 140ms ease;
+}
+
+html[data-window="pet"] .speech-bubble-send-btn:hover:not(:disabled) {
+  background: var(--accent-hover, #8e9cb8);
+  border-color: var(--accent-hover, #8e9cb8);
+}
+
+html[data-window="pet"] .speech-bubble-send-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+html[data-window="pet"] .speech-bubble-send-btn.is-stop {
+  background: rgba(224, 93, 103, 0.18);
+  border-color: rgba(224, 93, 103, 0.52);
+  color: #f8bfc4;
+}
+
+html[data-window="pet"] .speech-bubble-send-btn.is-stop:hover {
+  background: rgba(224, 93, 103, 0.28);
+}
+
+@keyframes bubble-chat-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.25;
+  }
 }
 
 /* 缩放与透明度仅作用于宠物本体热区，绝不影响右键菜单清晰度 */

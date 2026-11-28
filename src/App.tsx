@@ -3,16 +3,27 @@ import { useCallback, useEffect, useRef, useState, type CSSProperties } from "re
 import { PetContextMenu } from "./components/PetContextMenu";
 import { PetSprite } from "./components/PetSprite";
 import { SpeechBubble } from "./components/SpeechBubble";
+import {
+  MAX_CONTEXT_MESSAGES,
+  createMessageId,
+  getHistoryStorageKey,
+  loadChatHistory,
+  normalizeChatErrorText,
+  saveChatHistory,
+} from "./core/chatHistory";
 import { shouldFlipForWalk } from "./core/petRegistry";
 import {
   DEFAULT_APP_SETTINGS,
   type AppSettings,
+  type ChatMessage,
+  type ChatRequestMessage,
   type InteractiveRect,
   type PetId,
   type WalkSpeed,
 } from "./core/types";
 import { usePetStateMachine } from "./core/usePetStateMachine";
 import {
+  cancelLlmChat,
   clampWindowPosition,
   exitApp,
   getSettings,
@@ -21,8 +32,10 @@ import {
   openSettingsWindow,
   resetPetPosition,
   saveCurrentPetPosition,
+  sendLlmChat,
   setAlwaysOnTopEnabled,
   setAutoWalkEnabled as setAutoWalkEnabledRemote,
+  setBubbleChatOpen as setBubbleChatOpenRemote,
   setContextMenuOpen,
   setCurrentPet,
   setDraggingState,
@@ -30,6 +43,7 @@ import {
   setPassthroughLocked,
   startWindowDragging,
   stepPetWalk,
+  subscribeChatDelta,
   subscribeChatReplyBubble,
   subscribeSettingsChanged,
   subscribeTrayEvents,
@@ -65,6 +79,32 @@ function toInteractiveRect(element: HTMLElement | null): InteractiveRect | null 
   };
 }
 
+function extractLatestTurnPreview(history: ChatMessage[]): {
+  lastUserText: string;
+  replyText: string;
+} {
+  for (let i = history.length - 1; i >= 0; i -= 1) {
+    if (history[i].role === "user") {
+      const nextAssistant = history
+        .slice(i + 1)
+        .reverse()
+        .find((item) => item.role === "assistant");
+      return {
+        lastUserText: history[i].content,
+        replyText: nextAssistant?.content ?? "",
+      };
+    }
+  }
+  return { lastUserText: "", replyText: "" };
+}
+
+interface ActiveBubbleChatRequest {
+  requestId: string;
+  petId: PetId;
+  cancelled: boolean;
+  streamError: string | null;
+}
+
 export function App() {
   const [scale, setScale] = useState<number>(DEFAULT_APP_SETTINGS.scale);
   const [opacity, setOpacity] = useState<number>(DEFAULT_APP_SETTINGS.opacity);
@@ -96,6 +136,13 @@ export function App() {
   );
   const [walkSpeed, setWalkSpeed] = useState<WalkSpeed>(DEFAULT_APP_SETTINGS.walkSpeed);
   const [llmEnabled, setLlmEnabled] = useState<boolean>(DEFAULT_APP_SETTINGS.llm.enabled);
+  const [llmConfigured, setLlmConfigured] = useState<boolean>(false);
+  const [bubbleChatOpen, setBubbleChatOpen] = useState<boolean>(false);
+  const [bubbleInput, setBubbleInput] = useState<string>("");
+  const [bubbleLastUserText, setBubbleLastUserText] = useState<string>("");
+  const [bubbleReplyText, setBubbleReplyText] = useState<string>("");
+  const [bubbleStreaming, setBubbleStreaming] = useState<boolean>(false);
+  const [bubbleErrorText, setBubbleErrorText] = useState<string | null>(null);
   const [walkDirection, setWalkDirection] = useState<-1 | 1 | null>(null);
   const [menuState, setMenuState] = useState<{ open: boolean; x: number; y: number }>({
     open: false,
@@ -131,6 +178,11 @@ export function App() {
   const currentPetIdRef = useRef<PetId>(petId);
   const latestRevisionRef = useRef<number>(0);
   const rememberPositionRef = useRef<boolean>(rememberPosition);
+  const bubbleChatOpenRef = useRef<boolean>(bubbleChatOpen);
+  const bubbleDraftByPetRef = useRef<Record<PetId, string>>({});
+  const bubbleStreamingTextRef = useRef<string>("");
+  const bubbleDeltaRafRef = useRef<number | null>(null);
+  const activeBubbleReqRef = useRef<ActiveBubbleChatRequest | null>(null);
   const isDraggingRef = useRef(false);
   const settleTimerRef = useRef<number | null>(null);
   const walkDirectionRef = useRef<-1 | 1>(-1);
@@ -142,7 +194,43 @@ export function App() {
 
   currentPetIdRef.current = petId;
   rememberPositionRef.current = rememberPosition;
+  bubbleChatOpenRef.current = bubbleChatOpen;
   stateRef.current = state;
+
+  const cancelBubbleDeltaFlush = useCallback(() => {
+    if (bubbleDeltaRafRef.current !== null) {
+      window.cancelAnimationFrame(bubbleDeltaRafRef.current);
+      bubbleDeltaRafRef.current = null;
+    }
+  }, []);
+
+  const scheduleBubbleDeltaFlush = useCallback(() => {
+    if (bubbleDeltaRafRef.current !== null) {
+      return;
+    }
+    bubbleDeltaRafRef.current = window.requestAnimationFrame(() => {
+      bubbleDeltaRafRef.current = null;
+      setBubbleReplyText(bubbleStreamingTextRef.current);
+    });
+  }, []);
+
+  const cancelActiveBubbleRequest = useCallback(() => {
+    const active = activeBubbleReqRef.current;
+    if (active) {
+      active.cancelled = true;
+      activeBubbleReqRef.current = null;
+      void cancelLlmChat(active.requestId);
+    }
+    cancelBubbleDeltaFlush();
+    bubbleStreamingTextRef.current = "";
+    setBubbleStreaming(false);
+  }, [cancelBubbleDeltaFlush]);
+
+  const syncBubblePreviewFromHistory = useCallback((targetPetId: PetId) => {
+    const preview = extractLatestTurnPreview(loadChatHistory(targetPetId));
+    setBubbleLastUserText(preview.lastUserText);
+    setBubbleReplyText(preview.replyText);
+  }, []);
 
   const closeMenu = useCallback(() => {
     setMenuState((prev) => (prev.open ? { ...prev, open: false } : prev));
@@ -169,9 +257,20 @@ export function App() {
       setAutoWalkEnabled(nextSettings.autoWalkEnabled);
       setWalkSpeed(nextSettings.walkSpeed);
       setLlmEnabled(nextSettings.llm.enabled);
+      setLlmConfigured(
+        Boolean(
+          nextSettings.llm.enabled &&
+            nextSettings.llm.baseUrl.trim() &&
+            nextSettings.llm.model.trim()
+        )
+      );
 
       if (nextSettings.passthroughLocked) {
         closeMenu();
+        if (bubbleChatOpenRef.current) {
+          cancelActiveBubbleRequest();
+          setBubbleChatOpen(false);
+        }
       }
 
       if (currentPetIdRef.current !== nextSettings.petId) {
@@ -179,7 +278,7 @@ export function App() {
         switchPet(nextSettings.petId, silentPetSwitch);
       }
     },
-    [closeMenu, switchPet]
+    [cancelActiveBubbleRequest, closeMenu, switchPet]
   );
 
   /** 完成拖拽落位并触发显示器工作区边界保护及位置记忆 */
@@ -227,6 +326,11 @@ export function App() {
   }, [
     syncInteractiveRects,
     bubbleText,
+    bubbleChatOpen,
+    bubbleLastUserText,
+    bubbleReplyText,
+    bubbleStreaming,
+    bubbleErrorText,
     menuState.open,
     menuState.x,
     menuState.y,
@@ -251,7 +355,16 @@ export function App() {
     }
 
     return () => observer.disconnect();
-  }, [syncInteractiveRects, bubbleText, menuState.open, scale]);
+  }, [
+    syncInteractiveRects,
+    bubbleText,
+    bubbleChatOpen,
+    bubbleReplyText,
+    bubbleStreaming,
+    bubbleErrorText,
+    menuState.open,
+    scale,
+  ]);
 
   useEffect(() => {
     let disposed = false;
@@ -260,6 +373,7 @@ export function App() {
     let unlistenMove: () => void = () => {};
     let unlistenResetPosition: () => void = () => {};
     let unlistenChatReply: () => void = () => {};
+    let unlistenChatDelta: () => void = () => {};
 
     // 启动时读取本地持久化配置
     void getSettings().then((payload) => {
@@ -292,6 +406,10 @@ export function App() {
         setPassthroughLockedState(locked);
         if (locked) {
           closeMenu();
+          if (bubbleChatOpenRef.current) {
+            cancelActiveBubbleRequest();
+            setBubbleChatOpen(false);
+          }
         }
       },
       onAlwaysOnTopChanged: (enabled) => {
@@ -317,10 +435,35 @@ export function App() {
       }
     });
 
-    // 订阅 AI 回复摘要事件，仅在仍为对应角色时在主宠物气泡同步播报
+    // 订阅流式增量事件，驱动气泡聊天实时输出
+    void subscribeChatDelta((event) => {
+      if (disposed) {
+        return;
+      }
+      const active = activeBubbleReqRef.current;
+      if (!active || active.requestId !== event.requestId) {
+        return;
+      }
+      if (event.delta) {
+        bubbleStreamingTextRef.current += event.delta;
+        scheduleBubbleDeltaFlush();
+      }
+      if (event.error) {
+        active.streamError = event.error;
+      }
+    }).then((unlisten) => {
+      if (disposed) {
+        unlisten();
+      } else {
+        unlistenChatDelta = unlisten;
+      }
+    });
+
+    // 订阅独立对话窗口的回复摘要事件，仅在仍为对应角色时在主宠物气泡同步播报
     void subscribeChatReplyBubble((event) => {
       if (
         !disposed &&
+        !bubbleChatOpenRef.current &&
         event.petId === currentPetIdRef.current &&
         event.preview.trim()
       ) {
@@ -334,6 +477,19 @@ export function App() {
         unlistenChatReply = unlisten;
       }
     });
+
+    // 监听来自独立对话窗口的会话历史变更
+    const handleStorage = (event: StorageEvent) => {
+      if (
+        disposed ||
+        activeBubbleReqRef.current !== null ||
+        event.key !== getHistoryStorageKey(currentPetIdRef.current)
+      ) {
+        return;
+      }
+      syncBubblePreviewFromHistory(currentPetIdRef.current);
+    };
+    window.addEventListener("storage", handleStorage);
 
     // 兼容旧事件通知：主窗口响应重置位置
     if (isTauriRuntime()) {
@@ -350,20 +506,53 @@ export function App() {
 
     return () => {
       disposed = true;
+      window.removeEventListener("storage", handleStorage);
       unlistenSettings();
       unlistenTray();
       unlistenMove();
       unlistenResetPosition();
       unlistenChatReply();
+      unlistenChatDelta();
+      cancelActiveBubbleRequest();
+      void setBubbleChatOpenRemote(false);
       if (settleTimerRef.current !== null) {
         window.clearTimeout(settleTimerRef.current);
       }
     };
-  }, [applySettings, closeMenu, sayLine, scheduleDragSettle, switchPet]);
+  }, [
+    applySettings,
+    cancelActiveBubbleRequest,
+    closeMenu,
+    sayLine,
+    scheduleBubbleDeltaFlush,
+    scheduleDragSettle,
+    switchPet,
+    syncBubblePreviewFromHistory,
+  ]);
 
-  // 桌面自主漫步调度：仅在允许漫步、未锁定位置、未打开菜单且处于待机/漫步态时生效
+  // 切换角色时取消旧气泡流式请求，并切换到新角色的输入草稿与最近会话摘要
   useEffect(() => {
-    if (!isTauriRuntime() || !autoWalkEnabled || lockPosition || passthroughLocked || menuState.open) {
+    cancelActiveBubbleRequest();
+    setBubbleErrorText(null);
+    setBubbleInput(bubbleDraftByPetRef.current[petId] ?? "");
+    syncBubblePreviewFromHistory(petId);
+  }, [cancelActiveBubbleRequest, petId, syncBubblePreviewFromHistory]);
+
+  // 同步主窗口气泡聊天展开状态给 Rust 后端以调整窗口尺寸
+  useEffect(() => {
+    void setBubbleChatOpenRemote(bubbleChatOpen);
+  }, [bubbleChatOpen]);
+
+  // 桌面自主漫步调度：仅在允许漫步、未锁定位置、未打开菜单/气泡聊天且处于待机/漫步态时生效
+  useEffect(() => {
+    if (
+      !isTauriRuntime() ||
+      !autoWalkEnabled ||
+      lockPosition ||
+      passthroughLocked ||
+      menuState.open ||
+      bubbleChatOpen
+    ) {
       stopActiveWalkRef.current = () => {};
       cancelAllWalkRef.current = () => {};
       ensureWalkScheduledRef.current = () => {};
@@ -498,7 +687,15 @@ export function App() {
       setWalkDirection(null);
       setWalking(false);
     };
-  }, [autoWalkEnabled, lockPosition, menuState.open, passthroughLocked, setWalking, walkSpeed]);
+  }, [
+    autoWalkEnabled,
+    bubbleChatOpen,
+    lockPosition,
+    menuState.open,
+    passthroughLocked,
+    setWalking,
+    walkSpeed,
+  ]);
 
   // 进入睡眠时立即清理全部漫步计时器；从睡眠唤醒回到待机时恢复自主漫步排期
   useEffect(() => {
@@ -678,6 +875,178 @@ export function App() {
     void openChatWindow();
   };
 
+  const executeBubbleChatRequest = useCallback(
+    async (targetPetId: PetId, history: ChatMessage[]) => {
+      const requestId = createMessageId();
+      const requestContext: ActiveBubbleChatRequest = {
+        requestId,
+        petId: targetPetId,
+        cancelled: false,
+        streamError: null,
+      };
+
+      activeBubbleReqRef.current = requestContext;
+      bubbleStreamingTextRef.current = "";
+      setBubbleReplyText("");
+      setBubbleErrorText(null);
+      setBubbleStreaming(true);
+
+      const requestMessages: ChatRequestMessage[] = history
+        .slice(-MAX_CONTEXT_MESSAGES)
+        .map((item) => ({
+          role: item.role,
+          content: item.content,
+        }));
+
+      try {
+        const fullReply = await sendLlmChat({
+          requestId,
+          petId: targetPetId,
+          expectedRevision: latestRevisionRef.current,
+          messages: requestMessages,
+        });
+        if (activeBubbleReqRef.current?.requestId !== requestId) {
+          return;
+        }
+        cancelBubbleDeltaFlush();
+        const wasCancelled = requestContext.cancelled;
+        activeBubbleReqRef.current = null;
+        setBubbleStreaming(false);
+
+        const resolvedContent = (fullReply || bubbleStreamingTextRef.current).trim();
+        bubbleStreamingTextRef.current = "";
+
+        if (resolvedContent) {
+          const assistantMessage: ChatMessage = {
+            id: createMessageId(),
+            role: "assistant",
+            content: resolvedContent,
+            createdAt: Date.now(),
+          };
+          const latestHistory = loadChatHistory(targetPetId);
+          saveChatHistory(targetPetId, [...latestHistory, assistantMessage]);
+          setBubbleReplyText(resolvedContent);
+          const shortPreview =
+            resolvedContent.length > 60
+              ? `${resolvedContent.slice(0, 60).trimEnd()}…`
+              : resolvedContent;
+          sayLine(shortPreview, "happy");
+        } else if (!wasCancelled && requestContext.streamError) {
+          setBubbleErrorText(requestContext.streamError);
+        }
+      } catch (error: unknown) {
+        if (activeBubbleReqRef.current?.requestId !== requestId) {
+          return;
+        }
+        cancelBubbleDeltaFlush();
+        const wasCancelled = requestContext.cancelled;
+        const streamError = requestContext.streamError;
+        const partialContent = bubbleStreamingTextRef.current.trim();
+        activeBubbleReqRef.current = null;
+        bubbleStreamingTextRef.current = "";
+        setBubbleStreaming(false);
+
+        if (wasCancelled) {
+          if (partialContent) {
+            const partialMessage: ChatMessage = {
+              id: createMessageId(),
+              role: "assistant",
+              content: partialContent,
+              createdAt: Date.now(),
+            };
+            const latestHistory = loadChatHistory(targetPetId);
+            saveChatHistory(targetPetId, [...latestHistory, partialMessage]);
+            setBubbleReplyText(partialContent);
+          }
+          return;
+        }
+
+        setBubbleErrorText(streamError || normalizeChatErrorText(error));
+      }
+    },
+    [cancelBubbleDeltaFlush, sayLine]
+  );
+
+  const handleOpenBubbleChat = useCallback(() => {
+    closeMenu();
+    stopActiveWalkRef.current();
+    wakeUp();
+    const targetPetId = currentPetIdRef.current;
+    setBubbleErrorText(null);
+    setBubbleInput(bubbleDraftByPetRef.current[targetPetId] ?? "");
+    syncBubblePreviewFromHistory(targetPetId);
+    setBubbleChatOpen(true);
+  }, [closeMenu, syncBubblePreviewFromHistory, wakeUp]);
+
+  const handleCloseBubbleChat = useCallback(() => {
+    cancelActiveBubbleRequest();
+    setBubbleChatOpen(false);
+  }, [cancelActiveBubbleRequest]);
+
+  const handleExpandBubbleToWindow = useCallback(() => {
+    cancelActiveBubbleRequest();
+    setBubbleChatOpen(false);
+    void openChatWindow();
+  }, [cancelActiveBubbleRequest]);
+
+  const handleOpenAiSettings = useCallback(() => {
+    void openSettingsWindow("llm");
+  }, []);
+
+  const handleBubbleInputChange = useCallback((value: string) => {
+    bubbleDraftByPetRef.current[currentPetIdRef.current] = value;
+    setBubbleInput(value);
+  }, []);
+
+  const handleBubbleSend = useCallback(() => {
+    const content = bubbleInput.trim();
+    if (!content || bubbleStreaming || !llmConfigured) {
+      return;
+    }
+    stopActiveWalkRef.current();
+    wakeUp();
+    const targetPetId = currentPetIdRef.current;
+    const userMessage: ChatMessage = {
+      id: createMessageId(),
+      role: "user",
+      content,
+      createdAt: Date.now(),
+    };
+    const nextHistory = [...loadChatHistory(targetPetId), userMessage];
+    saveChatHistory(targetPetId, nextHistory);
+    bubbleDraftByPetRef.current[targetPetId] = "";
+    setBubbleInput("");
+    setBubbleLastUserText(content);
+    void executeBubbleChatRequest(targetPetId, nextHistory);
+  }, [bubbleInput, bubbleStreaming, executeBubbleChatRequest, llmConfigured, wakeUp]);
+
+  const handleBubbleRetry = useCallback(() => {
+    if (bubbleStreaming || !llmConfigured) {
+      return;
+    }
+    const targetPetId = currentPetIdRef.current;
+    const currentHistory = loadChatHistory(targetPetId);
+    const lastMsg = currentHistory[currentHistory.length - 1];
+    if (lastMsg && lastMsg.role === "user") {
+      setBubbleLastUserText(lastMsg.content);
+      void executeBubbleChatRequest(targetPetId, currentHistory);
+      return;
+    }
+    const fallbackText = bubbleLastUserText.trim();
+    if (!fallbackText) {
+      return;
+    }
+    const retryUserMsg: ChatMessage = {
+      id: createMessageId(),
+      role: "user",
+      content: fallbackText,
+      createdAt: Date.now(),
+    };
+    const nextHistory = [...currentHistory, retryUserMsg];
+    saveChatHistory(targetPetId, nextHistory);
+    void executeBubbleChatRequest(targetPetId, nextHistory);
+  }, [bubbleLastUserText, bubbleStreaming, executeBubbleChatRequest, llmConfigured]);
+
   const handleOpenSettings = () => {
     void openSettingsWindow();
   };
@@ -696,10 +1065,14 @@ export function App() {
     triggerClickInteraction();
   };
 
-  // 将缩放与透明度通过 CSS 变量挂载到舞台容器，透明度仅作用于宠物本体
+  // 将缩放、透明度与当前角色动态主题色通过 CSS 变量挂载到舞台容器（无硬编码角色色）
   const stageStyle = {
     "--pet-scale": String(scale),
     "--pet-opacity": String(opacity),
+    "--accent": profile.theme.accent,
+    "--accent-hover": profile.theme.accentHover,
+    "--accent-soft": profile.theme.accentSoft,
+    "--accent-border": profile.theme.accentBorder,
   } as CSSProperties;
 
   const effectiveFlipped =
@@ -714,7 +1087,28 @@ export function App() {
       onContextMenu={(event) => event.preventDefault()}
     >
       <div className="bubble-slot">
-        <SpeechBubble ref={bubbleRef} text={bubbleText} onDismiss={dismissBubble} />
+        <SpeechBubble
+          ref={bubbleRef}
+          text={bubbleText}
+          onDismiss={dismissBubble}
+          chatOpen={bubbleChatOpen}
+          petName={profile.name}
+          llmConfigured={llmConfigured}
+          llmEnabled={llmEnabled}
+          lastUserText={bubbleLastUserText}
+          replyText={bubbleReplyText}
+          streaming={bubbleStreaming}
+          errorText={bubbleErrorText}
+          inputValue={bubbleInput}
+          onInputChange={handleBubbleInputChange}
+          onOpenChatBubble={handleOpenBubbleChat}
+          onCloseChatBubble={handleCloseBubbleChat}
+          onExpandChatWindow={handleExpandBubbleToWindow}
+          onOpenAiSettings={handleOpenAiSettings}
+          onSend={handleBubbleSend}
+          onCancel={cancelActiveBubbleRequest}
+          onRetry={handleBubbleRetry}
+        />
       </div>
 
       <PetSprite
@@ -748,6 +1142,7 @@ export function App() {
           void resetPetPosition();
         }}
         onOpenChat={handleOpenChat}
+        onOpenBubbleChat={handleOpenBubbleChat}
         onOpenPetLibrary={handleOpenPetLibrary}
         onOpenSettings={handleOpenSettings}
         onHidePet={handleHidePet}

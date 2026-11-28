@@ -1819,7 +1819,7 @@ export function SettingsWindow() {
               <div className="settings-row-info">
                 <div className="settings-label">启用 AI 对话</div>
                 <div className="settings-desc">
-                  开启后可通过托盘菜单、右键菜单或快捷键呼出 AI 对话窗口，所有配置仅保存在本机
+                  开启后支持通过独立对话窗口或宠物桌面气泡直接聊天，也可从托盘、右键菜单与快捷键呼出，所有配置仅保存在本机
                 </div>
               </div>
               <div className="settings-row-control">

@@ -7,6 +7,15 @@ import {
   type CSSProperties,
   type KeyboardEvent,
 } from "react";
+import {
+  MAX_CHAT_HISTORY,
+  MAX_CONTEXT_MESSAGES,
+  createMessageId,
+  getHistoryStorageKey,
+  loadChatHistory,
+  normalizeChatErrorText,
+  saveChatHistory,
+} from "../core/chatHistory";
 import { getPetProfile } from "../core/petRegistry";
 import {
   DEFAULT_APP_SETTINGS,
@@ -24,91 +33,17 @@ import {
   subscribeSettingsChanged,
 } from "../core/windowController";
 
-const CHAT_HISTORY_KEY_PREFIX = "desktop-pet.chat-history.";
-const MAX_CHAT_HISTORY = 60;
-const MAX_CONTEXT_MESSAGES = 20;
-
 const QUICK_STARTER_PROMPTS = [
   "跟我打个招呼吧，顺便说说你今天的心情~",
   "我现在有点累了，陪我聊两句放松一下好吗？",
   "给我一个今天的小目标或暖心提醒吧。",
 ];
 
-function getHistoryStorageKey(petId: PetId): string {
-  return `${CHAT_HISTORY_KEY_PREFIX}${petId}`;
-}
-
-function createMessageId(): string {
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-    return crypto.randomUUID();
-  }
-  return `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-}
-
-function loadChatHistory(petId: PetId): ChatMessage[] {
-  if (typeof window === "undefined") {
-    return [];
-  }
-  try {
-    const raw = window.localStorage.getItem(getHistoryStorageKey(petId));
-    if (!raw) {
-      return [];
-    }
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) {
-      return [];
-    }
-    const validMessages: ChatMessage[] = [];
-    for (const item of parsed) {
-      if (
-        item &&
-        typeof item === "object" &&
-        typeof item.id === "string" &&
-        (item.role === "user" || item.role === "assistant") &&
-        typeof item.content === "string" &&
-        typeof item.createdAt === "number"
-      ) {
-        validMessages.push({
-          id: item.id,
-          role: item.role,
-          content: item.content,
-          createdAt: item.createdAt,
-        });
-      }
-    }
-    return validMessages.slice(-MAX_CHAT_HISTORY);
-  } catch {
-    return [];
-  }
-}
-
-function saveChatHistory(petId: PetId, messages: ChatMessage[]): void {
-  if (typeof window === "undefined") {
-    return;
-  }
-  try {
-    const trimmed = messages.slice(-MAX_CHAT_HISTORY);
-    window.localStorage.setItem(getHistoryStorageKey(petId), JSON.stringify(trimmed));
-  } catch {
-    // 忽略本地存储空间受限异常
-  }
-}
-
 function formatMessageTime(timestamp: number): string {
   const date = new Date(timestamp);
   const hours = String(date.getHours()).padStart(2, "0");
   const minutes = String(date.getMinutes()).padStart(2, "0");
   return `${hours}:${minutes}`;
-}
-
-function normalizeErrorText(error: unknown): string {
-  if (error instanceof Error && error.message.trim()) {
-    return error.message.trim();
-  }
-  if (typeof error === "string" && error.trim()) {
-    return error.trim();
-  }
-  return "请求大模型失败，请检查接口地址、模型名称或网络连通性。";
 }
 
 interface ActiveChatRequest {
@@ -269,8 +204,23 @@ export function ChatWindow() {
       }
     });
 
+    const handleStorage = (event: StorageEvent) => {
+      if (
+        disposed ||
+        activeRequestRef.current !== null ||
+        event.key !== getHistoryStorageKey(currentPetIdRef.current)
+      ) {
+        return;
+      }
+      const synced = loadChatHistory(currentPetIdRef.current);
+      messagesRef.current = synced;
+      setMessages(synced);
+    };
+    window.addEventListener("storage", handleStorage);
+
     return () => {
       disposed = true;
+      window.removeEventListener("storage", handleStorage);
       unlistenSettings();
       unlistenDelta();
       cancelPendingDeltaFlush();
@@ -372,7 +322,7 @@ export function ChatWindow() {
         return;
       }
 
-      setErrorText(streamError || normalizeErrorText(error));
+      setErrorText(streamError || normalizeChatErrorText(error));
     }
   }, [cancelPendingDeltaFlush]);
 
