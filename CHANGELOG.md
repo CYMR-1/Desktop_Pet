@@ -2,6 +2,11 @@
 
 本项目遵循[语义化版本规范 (SemVer)](https://semver.org/lang/zh-CN/)。
 
+## [v0.4.1] - 2026-11-28
+
+### Fixed
+- 修复关闭桌面气泡聊天窗口后无法点击桌宠的问题：将鼠标穿透缓存迁入共享窗口状态，在主窗口尺寸还原时清空过期热区、广播 `pet:main-window-resized` 并联合 `ResizeObserver` / `resize` / 延时兜底即时重算交互区域。
+
 ## [v0.4.0] - 2026-11-28
 
 ### Added
