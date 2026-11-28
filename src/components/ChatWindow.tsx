@@ -223,13 +223,20 @@ export function ChatWindow() {
     });
 
     void subscribeChatHistory((event) => {
-      if (
-        disposed ||
-        activeRequestRef.current !== null ||
-        event.petId !== currentPetIdRef.current
-      ) {
+      if (disposed || event.petId !== currentPetIdRef.current) {
         return;
       }
+      // 仅当本窗口自己还有未完成的流式请求时才跳过；否则以历史为准。
+      // 气泡聊天或另一端写入的记录属于「外部更新」，需一并解除可能残留的流式态，
+      // 避免对话窗口一直停留在「正在生成回复…」而看不到对方发来的消息。
+      if (activeRequestRef.current !== null) {
+        return;
+      }
+      cancelPendingDeltaFlush();
+      streamingTextRef.current = "";
+      setStreamingText("");
+      setIsStreaming(false);
+      setErrorText(null);
       messagesRef.current = event.messages;
       setMessages(event.messages);
     }).then((unlisten) => {

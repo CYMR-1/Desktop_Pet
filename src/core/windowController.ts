@@ -8,6 +8,7 @@ import {
   DEFAULT_APP_SETTINGS,
   type AppSettings,
   type AppSettingsPatch,
+  type ChatBubbleStreamEvent,
   type ChatDeltaEvent,
   type ChatHistoryChangedEvent,
   type ChatMessage,
@@ -580,6 +581,21 @@ export async function subscribeChatReplyBubble(
   }
   return listen<ChatReplyBubbleEvent>("pet:chat-reply-bubble", (event) => {
     onReply(event.payload);
+  });
+}
+
+/**
+ * 订阅独立对话窗口的实时流式镜像事件（仅在 `chat` 窗口发起对话时广播）
+ * 用于让桌面气泡与对话窗口显示同一轮内容，避免两端不同步
+ */
+export async function subscribeChatBubbleStream(
+  onStream: (event: ChatBubbleStreamEvent) => void
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  return listen<ChatBubbleStreamEvent>("pet:chat-bubble-stream", (event) => {
+    onStream(event.payload);
   });
 }
 

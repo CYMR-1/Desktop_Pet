@@ -102,6 +102,18 @@ export interface ChatReplyBubbleEvent {
   preview: string;
 }
 
+/**
+ * 主宠物气泡实时镜像事件载荷（`pet:chat-bubble-stream`）
+ * 当独立对话窗口发起对话时，把流式增量同步给桌面气泡，保证两端显示一致
+ */
+export interface ChatBubbleStreamEvent {
+  petId: string;
+  requestId: string;
+  delta: string;
+  done: boolean;
+  error: string | null;
+}
+
 /** 大模型连通性测试结果 */
 export interface LlmTestResult {
   ok: boolean;

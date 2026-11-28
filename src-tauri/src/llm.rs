@@ -629,6 +629,54 @@ fn emit_chat_delta(
     );
 }
 
+/// 主宠物气泡实时镜像事件载荷（事件名：`pet:chat-bubble-stream`，仅在 `chat` 窗口发起对话时广播）
+///
+/// 用于让桌面气泡在独立对话窗口流式输出期间同步显示同一轮内容，
+/// 避免气泡停留在「正在思考」而对话窗口已输出大量文字的两端不一致。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatBubbleStreamEvent {
+    pub pet_id: String,
+    pub request_id: String,
+    pub delta: String,
+    pub done: bool,
+    pub error: Option<String>,
+}
+
+/// 判断是否需要把流式增量实时镜像给主宠物气泡
+///
+/// 仅 `chat` 窗口发起的对话需要镜像；`main` 窗口自己发起的气泡对话已经在本窗口内渲染，
+/// `settings` 等其它窗口不会有对话，重复镜像会造成两路增量互相污染。
+fn should_mirror_to_bubble(target_window: &str) -> bool {
+    target_window == "chat"
+}
+
+/// 将 `chat` 窗口的流式增量同步镜像给主宠物窗口（`main` 发起的对话无需镜像，自身已处理）
+fn mirror_delta_to_bubble(
+    app: &AppHandle,
+    target_window: &str,
+    pet_id: &str,
+    request_id: &str,
+    delta: String,
+    done: bool,
+    error: Option<String>,
+) {
+    if !should_mirror_to_bubble(target_window) {
+        return;
+    }
+    let _ = app.emit_to(
+        "main",
+        "pet:chat-bubble-stream",
+        ChatBubbleStreamEvent {
+            pet_id: pet_id.to_string(),
+            request_id: request_id.to_string(),
+            delta,
+            done,
+            error,
+        },
+    );
+}
+
 /// 判断回复完成后是否需要向主宠物窗口广播气泡摘要（仅 `chat` 窗口发起的对话需要联动）
 fn should_emit_reply_bubble(target_window: &str) -> bool {
     target_window == "chat"
@@ -917,6 +965,7 @@ pub async fn send_llm_chat(
         payload_messages,
         &req_id_trimmed,
         &target_window,
+        &pet_id,
         &cancel_token,
         &app,
     );
@@ -972,6 +1021,7 @@ async fn execute_chat_request(
     payload_messages: Vec<Value>,
     request_id: &str,
     target_window: &str,
+    pet_id: &str,
     cancel_token: &CancelToken,
     app: &AppHandle,
 ) -> Result<String, String> {
@@ -1140,7 +1190,8 @@ async fn execute_chat_request(
                             return Err(msg);
                         }
                         full_reply.push_str(&delta);
-                        emit_chat_delta(app, target_window, request_id, delta, false, None);
+                        emit_chat_delta(app, target_window, request_id, delta.clone(), false, None);
+                        mirror_delta_to_bubble(app, target_window, pet_id, request_id, delta, false, None);
                     }
                 }
             }
@@ -1193,7 +1244,8 @@ async fn execute_chat_request(
                             return Err(msg);
                         }
                         full_reply.push_str(&delta);
-                        emit_chat_delta(app, target_window, request_id, delta, false, None);
+                        emit_chat_delta(app, target_window, request_id, delta.clone(), false, None);
+                        mirror_delta_to_bubble(app, target_window, pet_id, request_id, delta, false, None);
                     }
                 }
             }
@@ -1296,12 +1348,14 @@ async fn execute_chat_request(
             }
             if !content.is_empty() {
                 full_reply.push_str(&content);
-                emit_chat_delta(app, target_window, request_id, content, false, None);
+                emit_chat_delta(app, target_window, request_id, content.clone(), false, None);
+            mirror_delta_to_bubble(app, target_window, pet_id, request_id, content, false, None);
             }
         }
     }
 
     emit_chat_delta(app, target_window, request_id, String::new(), true, None);
+    mirror_delta_to_bubble(app, target_window, pet_id, request_id, String::new(), true, None);
     Ok(full_reply)
 }
 
@@ -1429,7 +1483,8 @@ mod tests {
     use super::{
         build_chat_payload_messages, build_single_message_value, compose_screen_view_system_prompt,
         extract_non_stream_content, is_plain_base64, normalize_chat_completions_url,
-        sanitize_error_message, should_emit_reply_bubble, summarize_reply_for_bubble,
+        sanitize_error_message, should_emit_reply_bubble, should_mirror_to_bubble,
+        summarize_reply_for_bubble,
         ChatImagePayload, ChatRequestMessage, LlmChatState, RegisterTokenResult, SseEventOutcome,
         SseFrameDecoder, MAX_EARLY_CANCELS, MAX_INPUT_BYTES, SCREEN_VIEW_INSTRUCTION,
     };
@@ -1687,5 +1742,15 @@ mod tests {
         assert!(should_emit_reply_bubble("chat"));
         assert!(!should_emit_reply_bubble("main"));
         assert!(!should_emit_reply_bubble("settings"));
+    }
+
+    #[test]
+    fn should_mirror_to_bubble_only_for_chat_window() {
+        // 仅独立对话窗口发起的对话需要把流式增量镜像给桌面气泡
+        assert!(should_mirror_to_bubble("chat"));
+        // main 窗口自己发起的气泡对话已在本窗口渲染，重复镜像会导致内容翻倍
+        assert!(!should_mirror_to_bubble("main"));
+        assert!(!should_mirror_to_bubble("settings"));
+        assert!(!should_mirror_to_bubble(""));
     }
 }

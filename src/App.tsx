@@ -45,6 +45,7 @@ import {
   setPassthroughLocked,
   startWindowDragging,
   stepPetWalk,
+  subscribeChatBubbleStream,
   subscribeChatDelta,
   subscribeChatReplyBubble,
   subscribeGameCompatChanged,
@@ -197,6 +198,8 @@ export function App() {
   const bubbleReplyReceivedRef = useRef<boolean>(false);
   const screenViewEnabledRef = useRef<boolean>(DEFAULT_APP_SETTINGS.llm.screenViewEnabled);
   const screenFrameCacheRef = useRef<ScreenFrameCache | null>(null);
+  /** 独立对话窗口的流式镜像是否正在进行（期间不允许历史同步覆盖实时文本） */
+  const mirrorStreamActiveRef = useRef(false);
   const isDraggingRef = useRef(false);
   /** 拖拽落位夹紧进行中：期间忽略系统 moved 事件，避免与边界夹紧互相改写坐标造成贴边闪烁 */
   const settlingRef = useRef(false);
@@ -444,6 +447,7 @@ export function App() {
     let unlistenMove: () => void = () => {};
     let unlistenResetPosition: () => void = () => {};
     let unlistenChatReply: () => void = () => {};
+    let unlistenChatBubbleStream: () => void = () => {};
     let unlistenChatDelta: () => void = () => {};
     let unlistenChatHistory: () => void = () => {};
     let unlistenGameCompat: () => void = () => {};
@@ -550,10 +554,15 @@ export function App() {
     void subscribeChatReplyBubble((event) => {
       if (
         !disposed &&
-        !bubbleChatOpenRef.current &&
         event.petId === currentPetIdRef.current &&
         event.preview.trim()
       ) {
+        // 气泡聊天展开时，回复内容由会话历史同步负责展示，这里只解除可能残留的流式态，
+        // 避免气泡一直停在「正在思考」；未展开时才用台词气泡播报摘要。
+        if (bubbleChatOpenRef.current) {
+          setBubbleStreaming(false);
+          return;
+        }
         stopActiveWalkRef.current();
         sayLine(event.preview, "happy");
       }
@@ -567,21 +576,78 @@ export function App() {
 
     // 订阅跨窗口 AI 会话历史同步事件（与独立对话窗口保持实时一致）
     void subscribeChatHistory((event) => {
-      if (
-        disposed ||
-        activeBubbleReqRef.current !== null ||
-        event.petId !== currentPetIdRef.current
-      ) {
+      if (disposed || event.petId !== currentPetIdRef.current) {
+        return;
+      }
+      // 仅当本窗口自己还有未完成的流式请求时才跳过；否则一律以历史为准。
+      // 独立对话窗口的会话属于「外部更新」，若此时仍残留气泡流式态（如请求被中断后未复位），
+      // 必须解除流式态，否则气泡会一直停留在「正在思考」而看不到任何回复。
+      if (activeBubbleReqRef.current !== null) {
+        return;
+      }
+      // 对话窗口的实时镜像正在进行时，历史落盘事件可能先于最后一段增量到达，
+      // 此时保留实时文本，交由镜像的 done 事件收尾，避免内容回退。
+      if (mirrorStreamActiveRef.current) {
         return;
       }
       const preview = extractLatestTurnPreview(event.messages);
       setBubbleLastUserText(preview.lastUserText);
       setBubbleReplyText(preview.replyText);
+      cancelBubbleDeltaFlush();
+      bubbleStreamingTextRef.current = preview.replyText;
+      setBubbleStreaming(false);
+      setBubbleErrorText(null);
     }).then((unlisten) => {
       if (disposed) {
         unlisten();
       } else {
         unlistenChatHistory = unlisten;
+      }
+    });
+
+    // 订阅独立对话窗口的实时流式镜像：让桌面气泡与对话窗口同步显示同一轮内容
+    let mirroredRequestId: string | null = null;
+    void subscribeChatBubbleStream((event) => {
+      if (
+        disposed ||
+        event.petId !== currentPetIdRef.current ||
+        // 本窗口自己有进行中的气泡请求时以本地为准，避免两路增量互相污染
+        activeBubbleReqRef.current !== null
+      ) {
+        return;
+      }
+      // 新一轮请求（requestId 变化）时清空上一轮累加内容
+      if (mirroredRequestId !== event.requestId) {
+        mirroredRequestId = event.requestId;
+        bubbleStreamingTextRef.current = "";
+        setBubbleReplyText("");
+        setBubbleErrorText(null);
+      }
+      if (event.error) {
+        setBubbleErrorText(event.error);
+        setBubbleStreaming(false);
+        return;
+      }
+      if (event.delta) {
+        // 后端每次只推送增量片段，这里持续累加以还原完整回复
+        const accumulated = bubbleStreamingTextRef.current + event.delta;
+        bubbleStreamingTextRef.current = accumulated;
+        setBubbleReplyText(accumulated);
+        setBubbleStreaming(!event.done);
+        return;
+      }
+      if (event.done) {
+        // 结束时不丢弃已累积的文本，仅解除流式态
+        setBubbleStreaming(false);
+        mirrorStreamActiveRef.current = false;
+      } else {
+        mirrorStreamActiveRef.current = true;
+      }
+    }).then((unlisten) => {
+      if (disposed) {
+        unlisten();
+      } else {
+        unlistenChatBubbleStream = unlisten;
       }
     });
 
@@ -618,6 +684,7 @@ export function App() {
       unlistenMove();
       unlistenResetPosition();
       unlistenChatReply();
+      unlistenChatBubbleStream();
       unlistenChatDelta();
       unlistenChatHistory();
       unlistenGameCompat();
@@ -1044,6 +1111,8 @@ export function App() {
 
       activeBubbleReqRef.current = requestContext;
       bubbleStreamingTextRef.current = "";
+      // 本窗口接管流式输出，解除对话窗口镜像态，避免残留标记拦截后续历史同步
+      mirrorStreamActiveRef.current = false;
       setBubbleReplyText("");
       setBubbleErrorText(null);
       setBubbleStreaming(true);
