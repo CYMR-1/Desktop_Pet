@@ -130,11 +130,31 @@ export function ChatWindow() {
   const [errorText, setErrorText] = useState<string | null>(null);
 
   const currentPetIdRef = useRef<PetId>(DEFAULT_APP_SETTINGS.petId);
+  const latestRevisionRef = useRef<number>(0);
+  const draftByPetRef = useRef<Record<PetId, string>>({});
   const messagesRef = useRef<ChatMessage[]>(messages);
   const streamingTextRef = useRef<string>("");
+  const deltaFlushRafRef = useRef<number | null>(null);
   const activeRequestRef = useRef<ActiveChatRequest | null>(null);
   const scrollAnchorRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const cancelPendingDeltaFlush = useCallback(() => {
+    if (deltaFlushRafRef.current !== null) {
+      window.cancelAnimationFrame(deltaFlushRafRef.current);
+      deltaFlushRafRef.current = null;
+    }
+  }, []);
+
+  const scheduleDeltaFlush = useCallback(() => {
+    if (deltaFlushRafRef.current !== null) {
+      return;
+    }
+    deltaFlushRafRef.current = window.requestAnimationFrame(() => {
+      deltaFlushRafRef.current = null;
+      setStreamingText(streamingTextRef.current);
+    });
+  }, []);
 
   messagesRef.current = messages;
 
@@ -161,27 +181,36 @@ export function ChatWindow() {
     [currentProfile.theme]
   );
 
-  // 切换角色时取消旧流式会话并切换到目标角色的独立历史记录
-  const syncPetContext = useCallback((nextSettings: AppSettings) => {
-    const prevPetId = currentPetIdRef.current;
-    setSettings(nextSettings);
-
-    if (prevPetId !== nextSettings.petId) {
-      if (activeRequestRef.current) {
-        const staleRequestId = activeRequestRef.current.requestId;
-        activeRequestRef.current = null;
-        void cancelLlmChat(staleRequestId);
+  // 切换角色时取消旧流式会话并切换到目标角色的独立历史记录与输入草稿
+  const syncPetContext = useCallback(
+    (nextSettings: AppSettings) => {
+      if (nextSettings.revision < latestRevisionRef.current) {
+        return;
       }
-      currentPetIdRef.current = nextSettings.petId;
-      streamingTextRef.current = "";
-      setStreamingText("");
-      setIsStreaming(false);
-      setErrorText(null);
-      const nextHistory = loadChatHistory(nextSettings.petId);
-      messagesRef.current = nextHistory;
-      setMessages(nextHistory);
-    }
-  }, []);
+      latestRevisionRef.current = nextSettings.revision;
+      const prevPetId = currentPetIdRef.current;
+      setSettings(nextSettings);
+
+      if (prevPetId !== nextSettings.petId) {
+        if (activeRequestRef.current) {
+          const staleRequestId = activeRequestRef.current.requestId;
+          activeRequestRef.current = null;
+          void cancelLlmChat(staleRequestId);
+        }
+        cancelPendingDeltaFlush();
+        currentPetIdRef.current = nextSettings.petId;
+        streamingTextRef.current = "";
+        setStreamingText("");
+        setIsStreaming(false);
+        setErrorText(null);
+        setInputText(draftByPetRef.current[nextSettings.petId] ?? "");
+        const nextHistory = loadChatHistory(nextSettings.petId);
+        messagesRef.current = nextHistory;
+        setMessages(nextHistory);
+      }
+    },
+    [cancelPendingDeltaFlush]
+  );
 
   useEffect(() => {
     document.title = `${currentProfile.name} · AI 对话`;
@@ -193,11 +222,13 @@ export function ChatWindow() {
     let unlistenDelta: () => void = () => {};
 
     void getSettings().then((payload) => {
-      if (disposed) {
+      if (disposed || payload.settings.revision < latestRevisionRef.current) {
         return;
       }
+      latestRevisionRef.current = payload.settings.revision;
       currentPetIdRef.current = payload.settings.petId;
       setSettings(payload.settings);
+      setInputText(draftByPetRef.current[payload.settings.petId] ?? "");
       const loaded = loadChatHistory(payload.settings.petId);
       messagesRef.current = loaded;
       setMessages(loaded);
@@ -225,7 +256,7 @@ export function ChatWindow() {
       }
       if (event.delta) {
         streamingTextRef.current += event.delta;
-        setStreamingText(streamingTextRef.current);
+        scheduleDeltaFlush();
       }
       if (event.error) {
         active.streamError = event.error;
@@ -242,13 +273,14 @@ export function ChatWindow() {
       disposed = true;
       unlistenSettings();
       unlistenDelta();
+      cancelPendingDeltaFlush();
       if (activeRequestRef.current) {
         const activeId = activeRequestRef.current.requestId;
         activeRequestRef.current = null;
         void cancelLlmChat(activeId);
       }
     };
-  }, [syncPetContext]);
+  }, [cancelPendingDeltaFlush, scheduleDeltaFlush, syncPetContext]);
 
   useEffect(() => {
     scrollAnchorRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
@@ -277,10 +309,16 @@ export function ChatWindow() {
       }));
 
     try {
-      const fullReply = await sendLlmChat(requestId, requestMessages);
+      const fullReply = await sendLlmChat({
+        requestId,
+        petId: targetPetId,
+        expectedRevision: latestRevisionRef.current,
+        messages: requestMessages,
+      });
       if (activeRequestRef.current?.requestId !== requestId) {
         return;
       }
+      cancelPendingDeltaFlush();
       const wasCancelled = requestContext.cancelled;
       activeRequestRef.current = null;
       setIsStreaming(false);
@@ -308,6 +346,7 @@ export function ChatWindow() {
       if (activeRequestRef.current?.requestId !== requestId) {
         return;
       }
+      cancelPendingDeltaFlush();
       const wasCancelled = requestContext.cancelled;
       const streamError = requestContext.streamError;
       const partialContent = streamingTextRef.current.trim();
@@ -335,7 +374,7 @@ export function ChatWindow() {
 
       setErrorText(streamError || normalizeErrorText(error));
     }
-  }, []);
+  }, [cancelPendingDeltaFlush]);
 
   const handleSendText = useCallback(
     (rawContent: string) => {
@@ -354,6 +393,7 @@ export function ChatWindow() {
       messagesRef.current = nextHistory;
       setMessages(nextHistory);
       saveChatHistory(targetPetId, nextHistory);
+      draftByPetRef.current[targetPetId] = "";
       setInputText("");
       void executeChatRequest(targetPetId, nextHistory);
     },
@@ -568,7 +608,11 @@ export function ChatWindow() {
             ref={textareaRef}
             className="chat-input"
             value={inputText}
-            onChange={(event) => setInputText(event.target.value)}
+            onChange={(event) => {
+              const nextValue = event.target.value;
+              draftByPetRef.current[currentPetIdRef.current] = nextValue;
+              setInputText(nextValue);
+            }}
             onKeyDown={handleComposerKeyDown}
             placeholder={
               isLlmReady

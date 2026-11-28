@@ -86,23 +86,34 @@ pub fn mime_type_for_path(path: &Path) -> &'static str {
     }
 }
 
+/// 在指定根目录内解析相对文件路径，借助规范化路径严格阻断 Windows junction / symlink 越界
+pub fn resolve_confined_file(root: &Path, relative_path: &Path) -> Option<PathBuf> {
+    let canonical_root = fs::canonicalize(root).ok()?;
+    let candidate = root.join(relative_path);
+    let canonical_file = fs::canonicalize(candidate).ok()?;
+    if canonical_file.starts_with(&canonical_root) && canonical_file.is_file() {
+        Some(canonical_file)
+    } else {
+        None
+    }
+}
+
 /// 解析外置资源文件实际磁盘路径（发布态读取 `<exe_dir>/resources/`，开发态回退 `src/assets/`）
 pub fn resolve_external_file(app: &AppHandle, relative_path: &Path) -> Option<PathBuf> {
     if let Ok(resource_dir) = app.path().resource_dir() {
-        let bundled = resource_dir.join("resources").join(relative_path);
-        if bundled.is_file() {
-            return Some(bundled);
+        let bundled_root = resource_dir.join("resources");
+        if let Some(resolved) = resolve_confined_file(&bundled_root, relative_path) {
+            return Some(resolved);
         }
     }
 
     if cfg!(debug_assertions) {
-        let dev_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        let dev_root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("..")
             .join("src")
-            .join("assets")
-            .join(relative_path);
-        if dev_path.is_file() {
-            return Some(dev_path);
+            .join("assets");
+        if let Some(resolved) = resolve_confined_file(&dev_root, relative_path) {
+            return Some(resolved);
         }
     }
 
@@ -147,9 +158,13 @@ pub fn handle_petasset_protocol(app: &AppHandle, request: Request<Vec<u8>>) -> R
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
     use std::path::Path;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
-    use super::{decode_uri_path, mime_type_for_path, sanitize_relative_asset_path};
+    use super::{
+        decode_uri_path, mime_type_for_path, resolve_confined_file, sanitize_relative_asset_path,
+    };
 
     #[test]
     fn decode_uri_path_handles_encoded_and_invalid_sequences() {
@@ -196,5 +211,44 @@ mod tests {
             mime_type_for_path(Path::new("unknown.bin")),
             "application/octet-stream"
         );
+    }
+
+    #[test]
+    fn resolve_confined_file_allows_in_root_and_blocks_escape() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let temp_base = std::env::temp_dir().join(format!(
+            "desktop-pet-assets-test-{}-{}",
+            std::process::id(),
+            stamp
+        ));
+        let root = temp_base.join("assets");
+        let sub = root.join("pets").join("demo");
+        fs::create_dir_all(&sub).expect("创建测试目录失败");
+
+        let valid_file = sub.join("idle.png");
+        fs::write(&valid_file, b"png").expect("写入测试文件失败");
+
+        let outside_file = temp_base.join("secret.txt");
+        fs::write(&outside_file, b"secret").expect("写入外部文件失败");
+
+        let resolved = resolve_confined_file(&root, &Path::new("pets").join("demo").join("idle.png"));
+        assert!(resolved.is_some());
+        assert_eq!(
+            resolve_confined_file(&root, &Path::new("..").join("secret.txt")),
+            None
+        );
+        assert_eq!(
+            resolve_confined_file(&root, &Path::new("pets").join("demo")),
+            None
+        );
+        assert_eq!(
+            resolve_confined_file(&root, &Path::new("pets").join("demo").join("missing.png")),
+            None
+        );
+
+        let _ = fs::remove_dir_all(&temp_base);
     }
 }

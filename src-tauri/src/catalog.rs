@@ -53,9 +53,19 @@ pub struct PetCatalog {
 
 static PET_CATALOG: OnceLock<PetCatalog> = OnceLock::new();
 
+/// 解析宠物目录 JSON 字符串，校验基本结构并返回目录对象
+pub fn parse_catalog_str(raw: &str) -> Result<PetCatalog, String> {
+    let parsed =
+        serde_json::from_str::<PetCatalog>(raw).map_err(|err| format!("解析宠物目录失败: {err}"))?;
+    if parsed.pets.is_empty() {
+        return Err("宠物目录不能为空".to_string());
+    }
+    Ok(parsed)
+}
+
 fn load_builtin_catalog() -> PetCatalog {
     let raw = include_str!("../../src/core/petCatalog.json");
-    serde_json::from_str(raw).expect("解析内置宠物目录 src/core/petCatalog.json 失败")
+    parse_catalog_str(raw).expect("解析内置宠物目录 src/core/petCatalog.json 失败")
 }
 
 /// 优先从外置 `resources/petCatalog.json`（开发模式回退 `src/core/petCatalog.json`）初始化宠物目录，损坏或缺失时安全回退内置目录
@@ -64,7 +74,7 @@ pub fn init_catalog_from_app(app: &AppHandle) {
         if let Ok(resource_dir) = app.path().resource_dir() {
             let bundled = resource_dir.join("resources").join("petCatalog.json");
             if let Ok(raw) = fs::read_to_string(&bundled) {
-                if let Ok(parsed) = serde_json::from_str::<PetCatalog>(&raw) {
+                if let Ok(parsed) = parse_catalog_str(&raw) {
                     return parsed;
                 }
             }
@@ -77,7 +87,7 @@ pub fn init_catalog_from_app(app: &AppHandle) {
                 .join("core")
                 .join("petCatalog.json");
             if let Ok(raw) = fs::read_to_string(&dev_catalog) {
-                if let Ok(parsed) = serde_json::from_str::<PetCatalog>(&raw) {
+                if let Ok(parsed) = parse_catalog_str(&raw) {
                     return parsed;
                 }
             }
@@ -172,8 +182,9 @@ pub fn pets_grouped_by_category() -> Vec<(&'static PetCategoryEntry, Vec<&'stati
 #[cfg(test)]
 mod tests {
     use super::{
-        default_pet_id, default_system_prompt_for_pet, find_pet, is_valid_pet_id, pet_catalog,
-        pets_grouped_by_category, resolve_pet_id, tray_tooltip_for_pet,
+        default_pet_id, default_system_prompt_for_pet, find_pet, is_valid_pet_id,
+        parse_catalog_str, pet_catalog, pets_grouped_by_category, resolve_pet_id,
+        tray_tooltip_for_pet,
     };
 
     #[test]
@@ -260,5 +271,35 @@ mod tests {
 
         assert_eq!(default_system_prompt_for_pet("unknown"), default_prompt);
         assert_eq!(default_system_prompt_for_pet(""), default_prompt);
+    }
+
+    #[test]
+    fn parse_catalog_str_allows_external_override_for_name_and_prompt() {
+        let external_json = r#"{
+            "catalogVersion": 1,
+            "defaultPetId": "hutao",
+            "categories": [
+                { "id": "genshin", "name": "原神", "description": "自定义", "order": 1 }
+            ],
+            "pets": [
+                {
+                    "id": "hutao",
+                    "name": "胡桃·外置版",
+                    "categoryId": "genshin",
+                    "tagline": "外置覆盖测试",
+                    "walkNaturalFacing": "right",
+                    "renderer": "image",
+                    "defaultSystemPrompt": "这是外置覆盖后的官方人设"
+                }
+            ]
+        }"#;
+
+        let parsed = parse_catalog_str(external_json).expect("应成功解析外置目录");
+        assert_eq!(parsed.pets[0].name, "胡桃·外置版");
+        assert_eq!(
+            parsed.pets[0].default_system_prompt,
+            "这是外置覆盖后的官方人设"
+        );
+        assert!(parse_catalog_str(r#"{"catalogVersion":1,"defaultPetId":"hutao","categories":[],"pets":[]}"#).is_err());
     }
 }

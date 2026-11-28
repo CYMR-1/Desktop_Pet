@@ -24,10 +24,10 @@ html[data-window="settings"] .settings-shell {
   --border-strong: rgba(255, 255, 255, 0.14);
   --text-primary: #f2f3f7;
   --text-secondary: #a1a7b8;
-  --accent: #e06d53;
-  --accent-hover: #ea7b62;
-  --accent-soft: rgba(224, 109, 83, 0.15);
-  --accent-border: rgba(224, 109, 83, 0.48);
+  --accent: #7c8aa5;
+  --accent-hover: #8f9db8;
+  --accent-soft: rgba(124, 138, 165, 0.16);
+  --accent-border: rgba(124, 138, 165, 0.45);
   --danger: #e05d67;
   --danger-soft: rgba(224, 93, 103, 0.14);
   --success: #5ac489;
@@ -968,6 +968,46 @@ html[data-window="settings"] .settings-secret-group {
 
 html[data-window="settings"] .settings-secret-group .settings-input {
   flex: 1;
+}
+
+html[data-window="settings"] .settings-key-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: rgba(255, 255, 255, 0.06);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+html[data-window="settings"] .settings-key-badge.is-configured {
+  background: rgba(90, 196, 137, 0.14);
+  border-color: rgba(90, 196, 137, 0.4);
+  color: #8ce0b0;
+}
+
+html[data-window="settings"] .settings-key-badge.is-clearing {
+  background: var(--danger-soft);
+  border-color: rgba(224, 93, 103, 0.42);
+  color: #f6b3b8;
+}
+
+html[data-window="settings"] .settings-warning-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 14px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(224, 159, 83, 0.45);
+  background: rgba(224, 159, 83, 0.12);
+  color: #f5d09b;
+  font-size: 12px;
+  line-height: 1.45;
 }
 
 html[data-window="settings"] .settings-btn {

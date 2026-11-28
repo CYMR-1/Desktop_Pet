@@ -24,10 +24,10 @@ html[data-window="chat"] .chat-shell {
   --border-strong: rgba(255, 255, 255, 0.14);
   --text-primary: #f2f3f7;
   --text-secondary: #a1a7b8;
-  --accent: #e06d53;
-  --accent-hover: #ea7b62;
-  --accent-soft: rgba(224, 109, 83, 0.15);
-  --accent-border: rgba(224, 109, 83, 0.48);
+  --accent: #7c8aa5;
+  --accent-hover: #8e9cb8;
+  --accent-soft: rgba(124, 138, 165, 0.16);
+  --accent-border: rgba(124, 138, 165, 0.48);
   --danger: #e05d67;
   --danger-soft: rgba(224, 93, 103, 0.14);
 

@@ -1,8 +1,5 @@
 import rawCatalog from "./petCatalog.json";
 
-/** 内置宠物唯一标识 */
-export type BuiltinPetId = "hutao" | "odette" | "aemeath";
-
 /** 宠物唯一标识（支持后续目录与自定义角色扩展） */
 export type PetId = string;
 
@@ -78,6 +75,13 @@ export interface ChatDeltaEvent {
   delta: string;
   done: boolean;
   error: string | null;
+}
+
+/** 主宠物气泡回复联动事件载荷 */
+export interface ChatReplyBubbleEvent {
+  petId: string;
+  requestId: string;
+  preview: string;
 }
 
 /** 大模型连通性测试结果 */
@@ -157,18 +161,22 @@ export interface WalkStepResult {
   direction: number;
 }
 
-/** 预留的大模型对话配置（仅保存在本机用户配置目录） */
-export interface LlmSettings {
+/** 对外脱敏后的大模型对话配置（绝不包含明文 apiKey） */
+export interface PublicLlmSettings {
   enabled: boolean;
   baseUrl: string;
   model: string;
-  apiKey: string;
+  hasApiKey: boolean;
   systemPrompt: string;
 }
 
-/** 桌面宠物持久化配置 */
+/** 兼容引用的脱敏大模型配置类型别名 */
+export type LlmSettings = PublicLlmSettings;
+
+/** 桌面宠物持久化配置（对外返回与广播结构） */
 export interface AppSettings {
   schemaVersion: number;
+  revision: number;
   petId: PetId;
   scale: number;
   opacity: number;
@@ -188,7 +196,39 @@ export interface AppSettings {
   bubbleDurationSeconds: number;
   enableAngryReaction: boolean;
   shortcuts: ShortcutSettings;
-  llm: LlmSettings;
+  llm: PublicLlmSettings;
+}
+
+/** 非 LLM 字段的增量补丁结构 */
+export interface AppSettingsPatch {
+  petId?: PetId;
+  scale?: number;
+  opacity?: number;
+  alwaysOnTop?: boolean;
+  passthroughLocked?: boolean;
+  showSpeechBubble?: boolean;
+  idleSleepSeconds?: number;
+  autoStart?: boolean;
+  startMinimized?: boolean;
+  rememberPosition?: boolean;
+  lockPosition?: boolean;
+  flipHorizontal?: boolean;
+  autoWalkEnabled?: boolean;
+  walkSpeed?: WalkSpeed;
+  bubbleDurationSeconds?: number;
+  enableAngryReaction?: boolean;
+  shortcuts?: ShortcutSettings;
+}
+
+/** 大模型配置独立保存载荷 */
+export interface LlmSettingsUpdate {
+  enabled: boolean;
+  baseUrl: string;
+  model: string;
+  apiKeyUpdate?: string | null;
+  systemPrompt: string;
+  systemPromptTouched: boolean;
+  expectedPetId?: PetId | null;
 }
 
 /** 设置界面加载返回的完整载荷 */
@@ -196,6 +236,7 @@ export interface SettingsPayload {
   settings: AppSettings;
   appVersion: string;
   configPath: string;
+  loadWarning?: string | null;
 }
 
 const defaultCatalogPet =
@@ -210,6 +251,7 @@ const DEFAULT_CATALOG_SYSTEM_PROMPT: string = defaultCatalogPet?.defaultSystemPr
 /** 默认应用配置 */
 export const DEFAULT_APP_SETTINGS: AppSettings = {
   schemaVersion: 1,
+  revision: 0,
   petId: DEFAULT_CATALOG_PET_ID,
   scale: 1,
   opacity: 1,
@@ -243,7 +285,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
     enabled: false,
     baseUrl: "",
     model: "",
-    apiKey: "",
+    hasApiKey: false,
     systemPrompt: DEFAULT_CATALOG_SYSTEM_PROMPT,
   },
 };

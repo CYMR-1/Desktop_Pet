@@ -22,8 +22,8 @@ use tauri::{
 use tauri_plugin_autostart::ManagerExt;
 
 use settings::{
-    load_settings_from_disk, resolve_persisted_position, resolve_settings_path,
-    save_settings_to_disk, AppSettings, SettingsPayload,
+    load_settings_from_disk, resolve_settings_path, save_settings_to_disk, AppSettings,
+    AppSettingsPatch, LlmSettingsUpdate, PublicAppSettings, SettingsPayload,
 };
 use window_math::{
     clamp_position_to_work_area, compute_walk_step, is_point_in_rects, InteractiveRect,
@@ -67,15 +67,39 @@ struct PetWindowInner {
     dragging: bool,
     menu_open: bool,
     settings: AppSettings,
+    revision: u64,
+    llm_revision: u64,
+    load_warning: Option<String>,
+    pending_settings_section: Option<&'static str>,
 }
 
-/// 桌面宠物窗口共享状态
+/// 桌面宠物窗口共享状态（含单一写锁与修订号追踪）
 #[derive(Default)]
 pub struct PetWindowState {
+    write_lock: Mutex<()>,
     inner: Mutex<PetWindowInner>,
 }
 
 impl PetWindowState {
+    /// 使用已初始化的磁盘配置与可选告警创建共享状态
+    pub fn new(initial_settings: AppSettings, load_warning: Option<String>) -> Self {
+        let passthrough_locked = initial_settings.passthrough_locked;
+        Self {
+            write_lock: Mutex::new(()),
+            inner: Mutex::new(PetWindowInner {
+                rects: Vec::new(),
+                passthrough_locked,
+                dragging: false,
+                menu_open: false,
+                settings: initial_settings,
+                revision: 0,
+                llm_revision: 0,
+                load_warning,
+                pending_settings_section: None,
+            }),
+        }
+    }
+
     /// 获取当前内存配置的只读快照
     pub fn snapshot_settings(&self) -> AppSettings {
         let guard = match self.inner.lock() {
@@ -83,6 +107,27 @@ impl PetWindowState {
             Err(poisoned) => poisoned.into_inner(),
         };
         guard.settings.clone()
+    }
+
+    /// 获取当前配置与 `revision` / `llm_revision`
+    pub fn snapshot_with_revisions(&self) -> (AppSettings, u64, u64) {
+        let guard = match self.inner.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        (guard.settings.clone(), guard.revision, guard.llm_revision)
+    }
+
+    /// 获取对外脱敏配置与加载告警
+    pub fn snapshot_payload_meta(&self) -> (PublicAppSettings, Option<String>) {
+        let guard = match self.inner.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        (
+            guard.settings.to_public(guard.revision),
+            guard.load_warning.clone(),
+        )
     }
 }
 
@@ -93,6 +138,19 @@ struct TrayMenuState {
     lock_position_item: CheckMenuItem<tauri::Wry>,
     auto_walk_item: CheckMenuItem<tauri::Wry>,
     pet_items: Vec<(String, CheckMenuItem<tauri::Wry>)>,
+}
+
+/// 校验当前调用窗口标签是否在允许列表中，防止跨窗口越权调用敏感命令
+pub(crate) fn ensure_window_label(
+    window: &WebviewWindow,
+    allowed: &[&str],
+) -> Result<(), String> {
+    let label = window.label();
+    if allowed.contains(&label) {
+        Ok(())
+    } else {
+        Err(format!("窗口 \"{label}\" 无权调用此命令"))
+    }
 }
 
 /// 校验并归一化设置窗口目标分区名，非法值一律返回 None
@@ -159,93 +217,168 @@ fn sync_autostart_if_needed(
     Ok(())
 }
 
+/// 内部夹紧主窗口位置到当前显示器工作区内部
+fn clamp_window_position_inner(window: &WebviewWindow) -> Result<(), String> {
+    let monitor = match window.current_monitor().map_err(|err| err.to_string())? {
+        Some(m) => Some(m),
+        None => window.primary_monitor().map_err(|err| err.to_string())?,
+    };
+
+    let Some(monitor) = monitor else {
+        return Ok(());
+    };
+
+    let pos = window.outer_position().map_err(|err| err.to_string())?;
+    let size = window.outer_size().map_err(|err| err.to_string())?;
+    let area = monitor.work_area();
+
+    let (clamped_x, clamped_y) = clamp_position_to_work_area(
+        PhysicalBounds {
+            x: pos.x,
+            y: pos.y,
+            width: size.width,
+            height: size.height,
+        },
+        PhysicalBounds {
+            x: area.position.x,
+            y: area.position.y,
+            width: area.size.width,
+            height: area.size.height,
+        },
+    );
+
+    if clamped_x != pos.x || clamped_y != pos.y {
+        window
+            .set_position(Position::Physical(PhysicalPosition::new(
+                clamped_x, clamped_y,
+            )))
+            .map_err(|err| err.to_string())?;
+    }
+
+    Ok(())
+}
+
 /// 将主窗口逻辑尺寸同步到当前缩放比例，并夹紧到工作区内
 fn apply_main_window_scale(window: &WebviewWindow, scale: f64) {
     let width = (BASE_WINDOW_WIDTH * scale).round().max(MIN_WINDOW_WIDTH);
     let height = (BASE_WINDOW_HEIGHT * scale).round().max(MIN_WINDOW_HEIGHT);
     let _ = window.set_size(Size::Logical(LogicalSize::new(width, height)));
-    let _ = clamp_window_position(window.clone());
+    let _ = clamp_window_position_inner(window);
 }
 
-/// 将最新配置应用到内存状态、系统托盘、主窗口并广播给所有界面
-fn apply_settings_to_runtime(app: &AppHandle, settings: &AppSettings) {
-    let prev_scale = {
-        let state = app.state::<PetWindowState>();
-        let mut guard = match state.inner.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        let prev_scale = guard.settings.scale;
-        guard.settings = settings.clone();
-        guard.passthrough_locked = settings.passthrough_locked;
-        prev_scale
-    };
-
-    if let Some(tray_state) = app.try_state::<TrayMenuState>() {
-        let _ = tray_state
-            .always_on_top_item
-            .set_checked(settings.always_on_top);
-        let _ = tray_state
-            .passthrough_item
-            .set_checked(settings.passthrough_locked);
-        let _ = tray_state
-            .lock_position_item
-            .set_checked(settings.lock_position);
-        let _ = tray_state
-            .auto_walk_item
-            .set_checked(settings.auto_walk_enabled);
-        for (id, item) in &tray_state.pet_items {
-            let _ = item.set_checked(id == &settings.pet_id);
-        }
-    }
-
-    if let Some(tray) = app.tray_by_id("main-tray") {
-        let tooltip = catalog::tray_tooltip_for_pet(&settings.pet_id);
-        let _ = tray.set_tooltip(Some(tooltip));
-    }
-
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.set_always_on_top(settings.always_on_top);
-        if (prev_scale - settings.scale).abs() > f64::EPSILON {
-            apply_main_window_scale(&window, settings.scale);
-        }
-    }
-
-    let _ = app.emit("pet:settings-changed", settings);
-}
-
-/// 基于当前内存配置更新指定字段、持久化到磁盘并应用到运行期
-pub(crate) fn update_settings_and_apply<F>(
+/// 在单一写入互斥锁保护下更新配置、原子落盘、同步托盘/快捷键并广播脱敏配置
+fn mutate_and_commit_settings<F>(
     app: &AppHandle,
     mutator: F,
-) -> Result<AppSettings, String>
+) -> Result<PublicAppSettings, String>
 where
-    F: FnOnce(&mut AppSettings),
+    F: FnOnce(&AppSettings) -> Result<AppSettings, String>,
 {
-    let mut next_settings = {
-        let state = app.state::<PetWindowState>();
+    let state = app.state::<PetWindowState>();
+    let _write_guard = match state.write_lock.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+
+    let prev_settings = {
         let guard = match state.inner.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
         guard.settings.clone()
     };
-    mutator(&mut next_settings);
-    let sanitized = next_settings.sanitized();
 
+    let candidate = mutator(&prev_settings)?;
+    let sanitized = candidate.sanitized();
+
+    sync_autostart_if_needed(app, prev_settings.auto_start, sanitized.auto_start)?;
     save_settings_to_disk(app, &sanitized)?;
-    apply_settings_to_runtime(app, &sanitized);
-    Ok(sanitized)
+
+    let llm_changed = sanitized.llm != prev_settings.llm;
+    let shortcuts_changed = sanitized.shortcuts != prev_settings.shortcuts;
+    let prev_scale = prev_settings.scale;
+
+    let public_settings = {
+        let mut guard = match state.inner.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.revision = guard.revision.saturating_add(1);
+        if llm_changed {
+            guard.llm_revision = guard.revision;
+        }
+        guard.settings = sanitized.clone();
+        guard.passthrough_locked = sanitized.passthrough_locked;
+        sanitized.to_public(guard.revision)
+    };
+
+    if let Some(tray_state) = app.try_state::<TrayMenuState>() {
+        let _ = tray_state
+            .always_on_top_item
+            .set_checked(sanitized.always_on_top);
+        let _ = tray_state
+            .passthrough_item
+            .set_checked(sanitized.passthrough_locked);
+        let _ = tray_state
+            .lock_position_item
+            .set_checked(sanitized.lock_position);
+        let _ = tray_state
+            .auto_walk_item
+            .set_checked(sanitized.auto_walk_enabled);
+        for (id, item) in &tray_state.pet_items {
+            let _ = item.set_checked(id == &sanitized.pet_id);
+        }
+    }
+
+    if let Some(tray) = app.tray_by_id("main-tray") {
+        let tooltip = catalog::tray_tooltip_for_pet(&sanitized.pet_id);
+        let _ = tray.set_tooltip(Some(tooltip));
+    }
+
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.set_always_on_top(sanitized.always_on_top);
+        if (prev_scale - sanitized.scale).abs() > f64::EPSILON {
+            apply_main_window_scale(&window, sanitized.scale);
+        }
+    }
+
+    if shortcuts_changed {
+        shortcuts::sync_shortcuts(app, &sanitized.shortcuts);
+    }
+
+    let _ = app.emit("pet:settings-changed", &public_settings);
+    Ok(public_settings)
 }
 
-/// 记录主窗口当前物理位置到配置（在 remember_position 开启时调用）
+/// 基于当前内存配置更新指定字段、持久化到磁盘并应用到运行期
+pub(crate) fn update_settings_and_apply<F>(
+    app: &AppHandle,
+    mutator: F,
+) -> Result<PublicAppSettings, String>
+where
+    F: FnOnce(&mut AppSettings),
+{
+    mutate_and_commit_settings(app, |prev| {
+        let mut next = prev.clone();
+        mutator(&mut next);
+        Ok(next)
+    })
+}
+
+/// 记录主窗口当前物理位置到配置（在 remember_position 开启时调用，串行加锁防止覆盖并发保存）
 fn persist_main_window_position(app: &AppHandle, window: &WebviewWindow) {
     let Ok(pos) = window.outer_position() else {
         return;
     };
-    let next_settings = {
-        let state = app.state::<PetWindowState>();
-        let mut guard = match state.inner.lock() {
+
+    let state = app.state::<PetWindowState>();
+    let _write_guard = match state.write_lock.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+
+    let candidate = {
+        let guard = match state.inner.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
@@ -255,11 +388,24 @@ fn persist_main_window_position(app: &AppHandle, window: &WebviewWindow) {
         if guard.settings.last_x == Some(pos.x) && guard.settings.last_y == Some(pos.y) {
             return;
         }
-        guard.settings.last_x = Some(pos.x);
-        guard.settings.last_y = Some(pos.y);
-        guard.settings.clone()
+        let mut next = guard.settings.clone();
+        next.last_x = Some(pos.x);
+        next.last_y = Some(pos.y);
+        next
     };
-    let _ = save_settings_to_disk(app, &next_settings);
+
+    if save_settings_to_disk(app, &candidate).is_ok() {
+        let public = {
+            let mut guard = match state.inner.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            guard.revision = guard.revision.saturating_add(1);
+            guard.settings = candidate.clone();
+            candidate.to_public(guard.revision)
+        };
+        let _ = app.emit("pet:settings-changed", &public);
+    }
 }
 
 /// 统一安全退出整个应用：停止后台轮询线程、销毁所有窗口并退出进程
@@ -276,17 +422,25 @@ fn exit_application(app: &AppHandle) {
     app.exit(0);
 }
 
-/// 恢复并聚焦已存在的设置窗口，并按需广播分区跳转事件
+/// 恢复并聚焦已存在的设置窗口，并按需定向发送分区跳转事件
 fn focus_existing_settings_window(
     app: &AppHandle,
     window: &WebviewWindow,
     section: Option<&'static str>,
 ) -> Result<(), String> {
+    if let Some(sec) = section {
+        let state = app.state::<PetWindowState>();
+        let mut guard = match state.inner.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.pending_settings_section = Some(sec);
+    }
     let _ = window.unminimize();
     window.show().map_err(|err| err.to_string())?;
     window.set_focus().map_err(|err| err.to_string())?;
     if let Some(sec) = section {
-        let _ = app.emit("pet:settings-navigate", sec);
+        let _ = app.emit_to("settings", "pet:settings-navigate", sec);
     }
     Ok(())
 }
@@ -308,6 +462,14 @@ pub(crate) fn create_or_focus_settings_window(
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
         .is_err()
     {
+        if let Some(sec) = section {
+            let state = app.state::<PetWindowState>();
+            let mut guard = match state.inner.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            guard.pending_settings_section = Some(sec);
+        }
         return Ok(());
     }
     let _guard = FlagResetGuard(&SETTINGS_WINDOW_OPENING);
@@ -315,6 +477,15 @@ pub(crate) fn create_or_focus_settings_window(
     // 二次检查，防止并发抢占瞬间已被创建
     if let Some(window) = app.get_webview_window("settings") {
         return focus_existing_settings_window(&app, &window, section);
+    }
+
+    {
+        let state = app.state::<PetWindowState>();
+        let mut guard = match state.inner.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.pending_settings_section = section;
     }
 
     let settings_url = match section {
@@ -412,27 +583,44 @@ pub(crate) fn create_or_focus_chat_window(app: AppHandle) -> Result<(), String> 
 
 /// 更新前端交互热区（宠物本体、气泡、右键菜单）
 #[tauri::command]
-fn update_interactive_rects(rects: Vec<InteractiveRect>, state: State<'_, PetWindowState>) {
+fn update_interactive_rects(
+    rects: Vec<InteractiveRect>,
+    window: WebviewWindow,
+    state: State<'_, PetWindowState>,
+) -> Result<(), String> {
+    ensure_window_label(&window, &["main"])?;
     let mut guard = match state.inner.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     };
     guard.rects = rects;
+    Ok(())
 }
 
 /// 设置拖拽状态，拖拽期间保持光标事件拦截以避免丢手势
 #[tauri::command]
-fn set_dragging_state(dragging: bool, state: State<'_, PetWindowState>) {
+fn set_dragging_state(
+    dragging: bool,
+    window: WebviewWindow,
+    state: State<'_, PetWindowState>,
+) -> Result<(), String> {
+    ensure_window_label(&window, &["main"])?;
     let mut guard = match state.inner.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     };
     guard.dragging = dragging;
+    Ok(())
 }
 
 /// 同步右键菜单打开状态：打开时聚焦主窗口，以便点击窗口外时触发系统失焦自动关闭
 #[tauri::command]
-fn set_context_menu_open(open: bool, app: AppHandle, state: State<'_, PetWindowState>) {
+fn set_context_menu_open(
+    open: bool,
+    window: WebviewWindow,
+    state: State<'_, PetWindowState>,
+) -> Result<(), String> {
+    ensure_window_label(&window, &["main"])?;
     {
         let mut guard = match state.inner.lock() {
             Ok(guard) => guard,
@@ -442,19 +630,19 @@ fn set_context_menu_open(open: bool, app: AppHandle, state: State<'_, PetWindowS
     }
 
     if open {
-        if let Some(window) = app.get_webview_window("main") {
-            let _ = window.set_focus();
-        }
+        let _ = window.set_focus();
     }
+    Ok(())
 }
 
 /// 设置锁定鼠标穿透并同步系统托盘与持久化配置
 #[tauri::command]
 fn set_passthrough_locked(
     locked: bool,
+    window: WebviewWindow,
     app: AppHandle,
-    _state: State<'_, PetWindowState>,
 ) -> Result<(), String> {
+    ensure_window_label(&window, &["main"])?;
     update_settings_and_apply(&app, |s| s.passthrough_locked = locked)?;
     let _ = app.emit("pet:passthrough-changed", locked);
     Ok(())
@@ -464,9 +652,10 @@ fn set_passthrough_locked(
 #[tauri::command]
 fn set_always_on_top_enabled(
     enabled: bool,
+    window: WebviewWindow,
     app: AppHandle,
-    _state: State<'_, PetWindowState>,
 ) -> Result<(), String> {
+    ensure_window_label(&window, &["main"])?;
     update_settings_and_apply(&app, |s| s.always_on_top = enabled)?;
     let _ = app.emit("pet:always-on-top-changed", enabled);
     Ok(())
@@ -474,11 +663,8 @@ fn set_always_on_top_enabled(
 
 /// 设置是否锁定桌面位置并同步系统托盘与持久化配置
 #[tauri::command]
-fn set_lock_position(
-    locked: bool,
-    app: AppHandle,
-    _state: State<'_, PetWindowState>,
-) -> Result<(), String> {
+fn set_lock_position(locked: bool, window: WebviewWindow, app: AppHandle) -> Result<(), String> {
+    ensure_window_label(&window, &["main"])?;
     update_settings_and_apply(&app, |s| s.lock_position = locked)?;
     Ok(())
 }
@@ -487,9 +673,10 @@ fn set_lock_position(
 #[tauri::command]
 fn set_auto_walk_enabled(
     enabled: bool,
+    window: WebviewWindow,
     app: AppHandle,
-    _state: State<'_, PetWindowState>,
 ) -> Result<(), String> {
+    ensure_window_label(&window, &["main"])?;
     update_settings_and_apply(&app, |s| s.auto_walk_enabled = enabled)?;
     Ok(())
 }
@@ -498,9 +685,10 @@ fn set_auto_walk_enabled(
 #[tauri::command]
 fn set_current_pet(
     pet_id: String,
+    window: WebviewWindow,
     app: AppHandle,
-    _state: State<'_, PetWindowState>,
-) -> Result<AppSettings, String> {
+) -> Result<PublicAppSettings, String> {
+    ensure_window_label(&window, &["main", "settings"])?;
     update_settings_and_apply(&app, |s| {
         let next_pet_id = catalog::resolve_pet_id(&pet_id).to_string();
         if s.pet_id != next_pet_id {
@@ -515,9 +703,10 @@ fn set_current_pet(
     })
 }
 
-/// 在 Windows 资源管理器中打开配置文件所在目录（若文件已存在则直接选中）
+/// 在 Windows 资源管理器中打开配置文件所在目录（若文件已存在则直接选中，仅允许 `settings` 窗口）
 #[tauri::command]
-fn open_config_dir(app: AppHandle) -> Result<(), String> {
+fn open_config_dir(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
+    ensure_window_label(&window, &["settings"])?;
     let path = resolve_settings_path(&app)?;
     if path.exists() {
         std::process::Command::new("explorer")
@@ -539,7 +728,12 @@ fn open_config_dir(app: AppHandle) -> Result<(), String> {
 
 /// 异步打开或聚焦唯一的设置窗口，支持直达指定分区（避免阻塞主线程消息泵）
 #[tauri::command]
-async fn open_settings_window(section: Option<String>, app: AppHandle) -> Result<(), String> {
+async fn open_settings_window(
+    section: Option<String>,
+    window: WebviewWindow,
+    app: AppHandle,
+) -> Result<(), String> {
+    ensure_window_label(&window, &["main", "settings", "chat"])?;
     let normalized_section = normalize_settings_section(section.as_deref());
     tauri::async_runtime::spawn_blocking(move || {
         create_or_focus_settings_window(app, normalized_section)
@@ -548,17 +742,34 @@ async fn open_settings_window(section: Option<String>, app: AppHandle) -> Result
     .map_err(|err| err.to_string())?
 }
 
+/// 消费设置窗口创建或跳转期间缓冲的目标分区（仅允许 `settings` 窗口）
+#[tauri::command]
+fn consume_pending_settings_section(
+    window: WebviewWindow,
+    state: State<'_, PetWindowState>,
+) -> Result<Option<String>, String> {
+    ensure_window_label(&window, &["settings"])?;
+    let mut guard = match state.inner.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    Ok(guard.pending_settings_section.take().map(str::to_string))
+}
+
 /// 隐藏设置窗口
 #[tauri::command]
-fn close_settings_window(app: AppHandle) {
-    if let Some(window) = app.get_webview_window("settings") {
-        let _ = window.hide();
+fn close_settings_window(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
+    ensure_window_label(&window, &["settings"])?;
+    if let Some(target) = app.get_webview_window("settings") {
+        let _ = target.hide();
     }
+    Ok(())
 }
 
 /// 异步打开或聚焦唯一的 AI 对话窗口
 #[tauri::command]
-async fn open_chat_window(app: AppHandle) -> Result<(), String> {
+async fn open_chat_window(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
+    ensure_window_label(&window, &["main", "settings", "chat"])?;
     tauri::async_runtime::spawn_blocking(move || create_or_focus_chat_window(app))
         .await
         .map_err(|err| err.to_string())?
@@ -566,157 +777,126 @@ async fn open_chat_window(app: AppHandle) -> Result<(), String> {
 
 /// 隐藏 AI 对话窗口
 #[tauri::command]
-fn close_chat_window(app: AppHandle) {
-    if let Some(window) = app.get_webview_window("chat") {
-        let _ = window.hide();
+fn close_chat_window(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
+    ensure_window_label(&window, &["chat"])?;
+    if let Some(target) = app.get_webview_window("chat") {
+        let _ = target.hide();
     }
+    Ok(())
 }
 
 /// 安全退出整个应用
 #[tauri::command]
-fn exit_app(app: AppHandle) {
+fn exit_app(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
+    ensure_window_label(&window, &["main", "settings"])?;
     exit_application(&app);
+    Ok(())
 }
 
-/// 获取当前应用设置及元信息
+/// 获取当前脱敏应用设置及元信息
 #[tauri::command]
-fn get_settings(app: AppHandle, state: State<'_, PetWindowState>) -> SettingsPayload {
-    let settings = {
-        let guard = match state.inner.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        guard.settings.clone()
-    };
+fn get_settings(
+    window: WebviewWindow,
+    app: AppHandle,
+    state: State<'_, PetWindowState>,
+) -> Result<SettingsPayload, String> {
+    ensure_window_label(&window, &["main", "settings", "chat"])?;
+    let (settings, load_warning) = state.snapshot_payload_meta();
     let config_path = resolve_settings_path(&app)
         .map(|path| path.display().to_string())
         .unwrap_or_default();
 
-    SettingsPayload {
+    Ok(SettingsPayload {
         settings,
         app_version: app.package_info().version.to_string(),
         config_path,
-    }
+        load_warning,
+    })
 }
 
-/// 保存设置到本地配置文件并实时生效
+/// 增量更新非 LLM 应用设置并实时生效（仅允许 `settings` 与 `main` 窗口）
 #[tauri::command]
-fn save_settings(
-    settings: AppSettings,
+fn patch_settings(
+    patch: AppSettingsPatch,
+    window: WebviewWindow,
     app: AppHandle,
-    state: State<'_, PetWindowState>,
-) -> Result<AppSettings, String> {
-    let (prev_pet_id, prev_system_prompt, prev_auto_start, prev_last_x, prev_last_y) = {
-        let guard = match state.inner.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        (
-            guard.settings.pet_id.clone(),
-            guard.settings.llm.system_prompt.clone(),
-            guard.settings.auto_start,
-            guard.settings.last_x,
-            guard.settings.last_y,
-        )
-    };
-
-    let incoming_prompt = settings.llm.system_prompt.clone();
-    let mut sanitized = settings.sanitized();
-    if prev_pet_id != sanitized.pet_id {
-        sanitized.llm.system_prompt = resolve_system_prompt_on_pet_change(
-            &prev_pet_id,
-            &prev_system_prompt,
-            &sanitized.pet_id,
-            &incoming_prompt,
-        );
-    }
-
-    let live_pos = app
-        .get_webview_window("main")
-        .and_then(|window| window.outer_position().ok())
-        .map(|pos| (pos.x, pos.y));
-    let (last_x, last_y) = resolve_persisted_position(
-        sanitized.remember_position,
-        (prev_last_x, prev_last_y),
-        (sanitized.last_x, sanitized.last_y),
-        live_pos,
-    );
-    sanitized.last_x = last_x;
-    sanitized.last_y = last_y;
-
-    sync_autostart_if_needed(&app, prev_auto_start, sanitized.auto_start)?;
-    save_settings_to_disk(&app, &sanitized)?;
-    apply_settings_to_runtime(&app, &sanitized);
-    shortcuts::sync_shortcuts(&app, &sanitized.shortcuts);
-    Ok(sanitized)
+) -> Result<PublicAppSettings, String> {
+    ensure_window_label(&window, &["settings", "main"])?;
+    mutate_and_commit_settings(&app, |prev| Ok(prev.clone().apply_patch(patch)))
 }
 
-/// 恢复默认设置并实时同步
+/// 独立保存大模型配置与当前角色人设（仅允许 `settings` 窗口）
 #[tauri::command]
-fn reset_settings(app: AppHandle, state: State<'_, PetWindowState>) -> Result<AppSettings, String> {
-    let prev_auto_start = {
-        let guard = match state.inner.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        guard.settings.auto_start
-    };
-    let defaults = AppSettings::default();
-    sync_autostart_if_needed(&app, prev_auto_start, defaults.auto_start)?;
-    save_settings_to_disk(&app, &defaults)?;
-    apply_settings_to_runtime(&app, &defaults);
-    shortcuts::sync_shortcuts(&app, &defaults.shortcuts);
-    let _ = reset_pet_position(app.clone());
-    Ok(defaults)
+fn save_llm_settings(
+    update: LlmSettingsUpdate,
+    window: WebviewWindow,
+    app: AppHandle,
+) -> Result<PublicAppSettings, String> {
+    ensure_window_label(&window, &["settings"])?;
+    mutate_and_commit_settings(&app, |prev| {
+        if update.enabled || !update.base_url.trim().is_empty() {
+            llm::normalize_chat_completions_url(&update.base_url)?;
+        }
+        if update.enabled && update.model.trim().is_empty() {
+            return Err("启用 AI 对话前请先填写模型名称（Model）".to_string());
+        }
+
+        let mut next = prev.clone();
+        next.llm.enabled = update.enabled;
+        next.llm.base_url = update.base_url;
+        next.llm.model = update.model;
+
+        if let Some(key_update) = update.api_key_update {
+            let trimmed = key_update.trim();
+            next.llm.api_key = if trimmed.is_empty() {
+                String::new()
+            } else {
+                trimmed.to_string()
+            };
+        }
+
+        let pet_matches = update
+            .expected_pet_id
+            .as_deref()
+            .is_none_or(|expected| expected == prev.pet_id);
+
+        if update.system_prompt_touched {
+            next.llm.system_prompt = if update.system_prompt.trim().is_empty() {
+                catalog::default_system_prompt_for_pet(&prev.pet_id).to_string()
+            } else {
+                update.system_prompt
+            };
+        } else if !pet_matches {
+            // 若期间发生了角色切换且用户未编辑人设，保留当前新角色的官方/已有提示词
+            next.llm.system_prompt = prev.llm.system_prompt.clone();
+        }
+
+        Ok(next)
+    })
+}
+
+/// 恢复默认设置并实时同步（仅允许 `settings` 窗口）
+#[tauri::command]
+fn reset_settings(window: WebviewWindow, app: AppHandle) -> Result<PublicAppSettings, String> {
+    ensure_window_label(&window, &["settings"])?;
+    let public = mutate_and_commit_settings(&app, |_| Ok(AppSettings::default()))?;
+    let _ = reset_pet_position_inner(&app);
+    Ok(public)
 }
 
 /// 将主窗口位置夹紧到当前显示器工作区内部
 #[tauri::command]
 fn clamp_window_position(window: WebviewWindow) -> Result<(), String> {
-    let monitor = match window.current_monitor().map_err(|err| err.to_string())? {
-        Some(m) => Some(m),
-        None => window.primary_monitor().map_err(|err| err.to_string())?,
-    };
-
-    let Some(monitor) = monitor else {
-        return Ok(());
-    };
-
-    let pos = window.outer_position().map_err(|err| err.to_string())?;
-    let size = window.outer_size().map_err(|err| err.to_string())?;
-    let area = monitor.work_area();
-
-    let (clamped_x, clamped_y) = clamp_position_to_work_area(
-        PhysicalBounds {
-            x: pos.x,
-            y: pos.y,
-            width: size.width,
-            height: size.height,
-        },
-        PhysicalBounds {
-            x: area.position.x,
-            y: area.position.y,
-            width: area.size.width,
-            height: area.size.height,
-        },
-    );
-
-    if clamped_x != pos.x || clamped_y != pos.y {
-        window
-            .set_position(Position::Physical(PhysicalPosition::new(
-                clamped_x, clamped_y,
-            )))
-            .map_err(|err| err.to_string())?;
-    }
-
-    Ok(())
+    ensure_window_label(&window, &["main"])?;
+    clamp_window_position_inner(&window)
 }
 
 /// 保存主宠物窗口当前坐标
 #[tauri::command]
-fn save_current_pet_position(app: AppHandle) -> Result<(), String> {
-    if let Some(window) = app.get_webview_window("main") {
-        persist_main_window_position(&app, &window);
+fn save_current_pet_position(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
+    ensure_window_label(&window, &["main"])?;
+    if let Some(main_win) = app.get_webview_window("main") {
+        persist_main_window_position(&app, &main_win);
     }
     Ok(())
 }
@@ -726,8 +906,10 @@ fn save_current_pet_position(app: AppHandle) -> Result<(), String> {
 fn step_pet_walk(
     direction: i32,
     step_logical_px: f64,
+    window: WebviewWindow,
     app: AppHandle,
 ) -> Result<WalkStepResult, String> {
+    ensure_window_label(&window, &["main"])?;
     let dir = if direction < 0 { -1 } else { 1 };
     if APP_EXITING.load(Ordering::SeqCst) {
         return Ok(WalkStepResult {
@@ -737,7 +919,7 @@ fn step_pet_walk(
         });
     }
 
-    let Some(window) = app.get_webview_window("main") else {
+    let Some(main_win) = app.get_webview_window("main") else {
         return Ok(WalkStepResult {
             moved: false,
             hit_edge: false,
@@ -745,7 +927,7 @@ fn step_pet_walk(
         });
     };
 
-    if !window.is_visible().unwrap_or(false) {
+    if !main_win.is_visible().unwrap_or(false) {
         return Ok(WalkStepResult {
             moved: false,
             hit_edge: false,
@@ -753,9 +935,9 @@ fn step_pet_walk(
         });
     }
 
-    let monitor = match window.current_monitor().map_err(|err| err.to_string())? {
+    let monitor = match main_win.current_monitor().map_err(|err| err.to_string())? {
         Some(m) => Some(m),
-        None => window.primary_monitor().map_err(|err| err.to_string())?,
+        None => main_win.primary_monitor().map_err(|err| err.to_string())?,
     };
 
     let Some(monitor) = monitor else {
@@ -766,8 +948,8 @@ fn step_pet_walk(
         });
     };
 
-    let pos = window.outer_position().map_err(|err| err.to_string())?;
-    let size = window.outer_size().map_err(|err| err.to_string())?;
+    let pos = main_win.outer_position().map_err(|err| err.to_string())?;
+    let size = main_win.outer_size().map_err(|err| err.to_string())?;
     let area = monitor.work_area();
     let scale = monitor.scale_factor();
     let safe_scale = if scale > 0.0 { scale } else { 1.0 };
@@ -794,7 +976,7 @@ fn step_pet_walk(
 
     let moved = next_x != pos.x || next_y != pos.y;
     if moved {
-        window
+        main_win
             .set_position(Position::Physical(PhysicalPosition::new(next_x, next_y)))
             .map_err(|err| err.to_string())?;
     }
@@ -806,9 +988,7 @@ fn step_pet_walk(
     })
 }
 
-/// 将主宠物窗口重置到当前显示器工作区右下角安全位置
-#[tauri::command]
-fn reset_pet_position(app: AppHandle) -> Result<(), String> {
+fn reset_pet_position_inner(app: &AppHandle) -> Result<(), String> {
     let Some(window) = app.get_webview_window("main") else {
         return Ok(());
     };
@@ -855,11 +1035,18 @@ fn reset_pet_position(app: AppHandle) -> Result<(), String> {
         )))
         .map_err(|err| err.to_string())?;
 
-    persist_main_window_position(&app, &window);
+    persist_main_window_position(app, &window);
     Ok(())
 }
 
-/// 切换主窗口显示或隐藏，并返回切换后的可见状态
+/// 将主宠物窗口重置到当前显示器工作区右下角安全位置
+#[tauri::command]
+fn reset_pet_position(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
+    ensure_window_label(&window, &["main", "settings"])?;
+    reset_pet_position_inner(&app)
+}
+
+/// 切换主窗口显示或隐藏，并在显示时重新夹紧工作区位置，返回切换后的可见状态
 pub(crate) fn toggle_main_window_visibility(app: &AppHandle) -> bool {
     let Some(window) = app.get_webview_window("main") else {
         return false;
@@ -869,6 +1056,7 @@ pub(crate) fn toggle_main_window_visibility(app: &AppHandle) -> bool {
         false
     } else {
         let _ = window.show();
+        let _ = clamp_window_position_inner(&window);
         let _ = window.set_focus();
         true
     };
@@ -876,18 +1064,21 @@ pub(crate) fn toggle_main_window_visibility(app: &AppHandle) -> bool {
     next_visible
 }
 
-/// 供设置窗口切换主宠物显示/隐藏
+/// 供设置窗口或主窗口切换主宠物显示/隐藏
 #[tauri::command]
-fn toggle_pet_visibility(app: AppHandle) -> Result<bool, String> {
+fn toggle_pet_visibility(window: WebviewWindow, app: AppHandle) -> Result<bool, String> {
+    ensure_window_label(&window, &["main", "settings"])?;
     Ok(toggle_main_window_visibility(&app))
 }
 
 /// 查询主宠物当前是否可见
 #[tauri::command]
-fn get_pet_visibility(app: AppHandle) -> bool {
-    app.get_webview_window("main")
-        .and_then(|window| window.is_visible().ok())
-        .unwrap_or(false)
+fn get_pet_visibility(window: WebviewWindow, app: AppHandle) -> Result<bool, String> {
+    ensure_window_label(&window, &["main", "settings"])?;
+    Ok(app
+        .get_webview_window("main")
+        .and_then(|win| win.is_visible().ok())
+        .unwrap_or(false))
 }
 
 /// 启动后台鼠标热区轮询，解决 Windows WebView2 开启穿透后无法收到 mouseenter 的问题
@@ -1085,24 +1276,21 @@ fn setup_tray(app: &tauri::App, initial_settings: &AppSettings) -> tauri::Result
                     });
                 }
                 "open_pet_library" => {
-                    // 在异步工作线程打开设置窗口并直达「角色库」，避免阻塞托盘事件回调
                     let app_clone = app_handle.clone();
                     tauri::async_runtime::spawn_blocking(move || {
                         let _ = create_or_focus_settings_window(app_clone, Some("pets"));
                     });
                 }
                 "reset_position" => {
-                    let _ = reset_pet_position(app_handle.clone());
+                    let _ = reset_pet_position_inner(app_handle);
                 }
                 "open_chat" => {
-                    // 在异步工作线程创建 AI 对话窗口，避免在托盘菜单事件回调内同步建窗造成死锁
                     let app_clone = app_handle.clone();
                     tauri::async_runtime::spawn_blocking(move || {
                         let _ = create_or_focus_chat_window(app_clone);
                     });
                 }
                 "open_settings" => {
-                    // 在异步工作线程创建设置窗口，避免在托盘菜单事件回调内同步建窗造成死锁
                     let app_clone = app_handle.clone();
                     tauri::async_runtime::spawn_blocking(move || {
                         let _ = create_or_focus_settings_window(app_clone, None);
@@ -1150,6 +1338,7 @@ pub fn run() {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.unminimize();
                 let _ = window.show();
+                let _ = clamp_window_position_inner(&window);
                 let _ = window.set_focus();
             }
         }))
@@ -1164,37 +1353,34 @@ pub fn run() {
                 })
                 .build(),
         )
-        .manage(PetWindowState::default())
         .manage(llm::LlmChatState::default())
         .manage(shortcuts::ShortcutRuntimeState::default())
         .setup(|app| {
+            // 优先初始化外置宠物目录，确保后续默认配置与人设读取使用外置目录数据
             catalog::init_catalog_from_app(app.handle());
 
-            let mut initial_settings = load_settings_from_disk(app.handle());
+            let (mut initial_settings, load_warning) = load_settings_from_disk(app.handle());
             if let Ok(autostart_enabled) = app.autolaunch().is_enabled() {
                 initial_settings.auto_start = autostart_enabled;
             }
 
-            {
-                let state = app.state::<PetWindowState>();
-                let mut guard = match state.inner.lock() {
-                    Ok(guard) => guard,
-                    Err(poisoned) => poisoned.into_inner(),
-                };
-                guard.settings = initial_settings.clone();
-                guard.passthrough_locked = initial_settings.passthrough_locked;
-            }
+            app.manage(PetWindowState::new(initial_settings.clone(), load_warning));
 
             setup_tray(app, &initial_settings)?;
             shortcuts::sync_shortcuts(app.handle(), &initial_settings.shortcuts);
 
             if let Some(window) = app.get_webview_window("main") {
                 let app_for_main_events = app.handle().clone();
+                let window_for_events = window.clone();
                 window.on_window_event(move |event| match event {
                     tauri::WindowEvent::CloseRequested { .. } => {
                         if !APP_EXITING.load(Ordering::SeqCst) {
                             exit_application(&app_for_main_events);
                         }
+                    }
+                    tauri::WindowEvent::ScaleFactorChanged { .. } => {
+                        let _ = clamp_window_position_inner(&window_for_events);
+                        persist_main_window_position(&app_for_main_events, &window_for_events);
                     }
                     tauri::WindowEvent::Focused(false) => {
                         let should_emit = {
@@ -1221,7 +1407,7 @@ pub fn run() {
                     if let (Some(x), Some(y)) = (initial_settings.last_x, initial_settings.last_y) {
                         let _ =
                             window.set_position(Position::Physical(PhysicalPosition::new(x, y)));
-                        let _ = clamp_window_position(window.clone());
+                        let _ = clamp_window_position_inner(&window);
                         true
                     } else {
                         false
@@ -1231,7 +1417,7 @@ pub fn run() {
                 };
 
                 if !restored {
-                    let _ = reset_pet_position(app.handle().clone());
+                    let _ = reset_pet_position_inner(app.handle());
                 }
 
                 if initial_settings.start_minimized {
@@ -1253,6 +1439,7 @@ pub fn run() {
             set_current_pet,
             open_config_dir,
             open_settings_window,
+            consume_pending_settings_section,
             close_settings_window,
             open_chat_window,
             close_chat_window,
@@ -1263,7 +1450,8 @@ pub fn run() {
             shortcuts::set_shortcuts_paused,
             exit_app,
             get_settings,
-            save_settings,
+            patch_settings,
+            save_llm_settings,
             reset_settings,
             clamp_window_position,
             save_current_pet_position,
@@ -1278,8 +1466,11 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{normalize_settings_section, resolve_system_prompt_on_pet_change};
+    use super::{
+        normalize_settings_section, resolve_system_prompt_on_pet_change, PetWindowState,
+    };
     use crate::catalog;
+    use crate::settings::AppSettings;
 
     #[test]
     fn normalize_settings_section_accepts_known_sections_and_rejects_invalid() {
@@ -1312,28 +1503,32 @@ mod tests {
         let hutao_default = catalog::default_system_prompt_for_pet("hutao");
         let odette_default = catalog::default_system_prompt_for_pet("odette");
 
-        // 切换前为旧角色官方人设且未同时修改，自动更新为新角色官方人设
         assert_eq!(
             resolve_system_prompt_on_pet_change("hutao", hutao_default, "odette", hutao_default),
             odette_default
         );
-
-        // 切换前为空白人设且未同时修改，自动更新为新角色官方人设
         assert_eq!(
             resolve_system_prompt_on_pet_change("hutao", "  ", "odette", ""),
             odette_default
         );
-
-        // 切换时同时传入自定义人设，保留新自定义人设
         assert_eq!(
             resolve_system_prompt_on_pet_change("hutao", hutao_default, "odette", "自定义人设"),
             "自定义人设"
         );
-
-        // 切换前已有自定义人设且未修改，保留原有自定义人设
         assert_eq!(
             resolve_system_prompt_on_pet_change("hutao", "专属设定", "odette", "专属设定"),
             "专属设定"
         );
+    }
+
+    #[test]
+    fn pet_window_state_initializes_with_warning_and_zero_revisions() {
+        let state = PetWindowState::new(AppSettings::default(), Some("损坏备份".to_string()));
+        let (public, warn) = state.snapshot_payload_meta();
+        assert_eq!(public.revision, 0);
+        assert_eq!(warn.as_deref(), Some("损坏备份"));
+        let (_, rev, llm_rev) = state.snapshot_with_revisions();
+        assert_eq!(rev, 0);
+        assert_eq!(llm_rev, 0);
     }
 }

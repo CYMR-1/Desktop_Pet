@@ -85,6 +85,8 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
       if (isDraggingRef.current) {
         return;
       }
+      // 进入睡眠前清理残留的临时表情复位定时器，避免后续被切回待机
+      clearTimer(stateResetTimerRef);
       const profile = getPetProfile(petIdRef.current);
       setState("sleep");
       showBubble(pickPetLine(profile, "sleep"));
@@ -136,7 +138,7 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
 
     stateResetTimerRef.current = window.setTimeout(() => {
       if (!isDraggingRef.current) {
-        setState("idle");
+        setState((prev) => (prev === nextState ? "idle" : prev));
       }
       stateResetTimerRef.current = null;
     }, 2200);
@@ -209,7 +211,7 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
 
       stateResetTimerRef.current = window.setTimeout(() => {
         if (!isDraggingRef.current) {
-          setState("idle");
+          setState((prev) => (prev === "happy" ? "idle" : prev));
         }
         stateResetTimerRef.current = null;
       }, 1800);
@@ -238,7 +240,7 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
         if (mood !== "idle" && mood !== "sleep") {
           stateResetTimerRef.current = window.setTimeout(() => {
             if (!isDraggingRef.current) {
-              setState("idle");
+              setState((prev) => (prev === mood ? "idle" : prev));
             }
             stateResetTimerRef.current = null;
           }, 2400);

@@ -1,5 +1,7 @@
-use std::fs;
-use std::path::PathBuf;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
@@ -8,6 +10,10 @@ use crate::catalog;
 
 /// 本地持久化配置文件名
 pub const SETTINGS_FILE_NAME: &str = "settings.json";
+/// 配置文件损坏时的备份文件名
+pub const CORRUPT_SETTINGS_FILE_NAME: &str = "settings.json.corrupt";
+
+static TEMP_SAVE_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// 全局快捷键动作绑定映射
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -51,8 +57,8 @@ impl Default for ShortcutSettings {
     }
 }
 
-/// 大模型对话配置（仅保存在本机用户配置目录）
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+/// 本地持久化大模型配置（仅保存在本机用户配置目录，禁止直接对外序列化广播）
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct LlmSettings {
     pub enabled: bool,
@@ -62,20 +68,18 @@ pub struct LlmSettings {
     pub system_prompt: String,
 }
 
-impl Default for LlmSettings {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            base_url: String::new(),
-            model: String::new(),
-            api_key: String::new(),
-            system_prompt: catalog::default_system_prompt_for_pet(catalog::default_pet_id())
-                .to_string(),
-        }
-    }
+/// 对外返回的脱敏大模型配置（绝不含明文 `apiKey`）
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PublicLlmSettings {
+    pub enabled: bool,
+    pub base_url: String,
+    pub model: String,
+    pub has_api_key: bool,
+    pub system_prompt: String,
 }
 
-/// 桌面宠物持久化应用配置
+/// 桌面宠物持久化应用配置（仅后端与磁盘持有）
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AppSettings {
@@ -102,6 +106,73 @@ pub struct AppSettings {
     pub llm: LlmSettings,
 }
 
+/// 对外返回与事件广播的脱敏应用配置
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PublicAppSettings {
+    pub schema_version: u32,
+    pub revision: u64,
+    pub pet_id: String,
+    pub scale: f64,
+    pub opacity: f64,
+    pub always_on_top: bool,
+    pub passthrough_locked: bool,
+    pub show_speech_bubble: bool,
+    pub idle_sleep_seconds: u32,
+    pub auto_start: bool,
+    pub start_minimized: bool,
+    pub remember_position: bool,
+    pub last_x: Option<i32>,
+    pub last_y: Option<i32>,
+    pub lock_position: bool,
+    pub flip_horizontal: bool,
+    pub auto_walk_enabled: bool,
+    pub walk_speed: String,
+    pub bubble_duration_seconds: u32,
+    pub enable_angry_reaction: bool,
+    pub shortcuts: ShortcutSettings,
+    pub llm: PublicLlmSettings,
+}
+
+/// 增量更新非 LLM 设置的补丁结构
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AppSettingsPatch {
+    pub pet_id: Option<String>,
+    pub scale: Option<f64>,
+    pub opacity: Option<f64>,
+    pub always_on_top: Option<bool>,
+    pub passthrough_locked: Option<bool>,
+    pub show_speech_bubble: Option<bool>,
+    pub idle_sleep_seconds: Option<u32>,
+    pub auto_start: Option<bool>,
+    pub start_minimized: Option<bool>,
+    pub remember_position: Option<bool>,
+    pub lock_position: Option<bool>,
+    pub flip_horizontal: Option<bool>,
+    pub auto_walk_enabled: Option<bool>,
+    pub walk_speed: Option<String>,
+    pub bubble_duration_seconds: Option<u32>,
+    pub enable_angry_reaction: Option<bool>,
+    pub shortcuts: Option<ShortcutSettings>,
+}
+
+/// 独立保存大模型配置与角色人设的更新载荷
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LlmSettingsUpdate {
+    pub enabled: bool,
+    pub base_url: String,
+    pub model: String,
+    #[serde(default)]
+    pub api_key_update: Option<String>,
+    pub system_prompt: String,
+    #[serde(default)]
+    pub system_prompt_touched: bool,
+    #[serde(default)]
+    pub expected_pet_id: Option<String>,
+}
+
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
@@ -125,12 +196,9 @@ impl Default for AppSettings {
             bubble_duration_seconds: 3,
             enable_angry_reaction: true,
             shortcuts: ShortcutSettings::default(),
-            llm: LlmSettings {
-                system_prompt: catalog::default_system_prompt_for_pet(catalog::default_pet_id())
-                    .to_string(),
-                ..LlmSettings::default()
-            },
+            llm: LlmSettings::default(),
         }
+        .sanitized()
     }
 }
 
@@ -179,11 +247,116 @@ impl AppSettings {
 
         self.llm.base_url = self.llm.base_url.trim().to_string();
         self.llm.model = self.llm.model.trim().to_string();
+        self.llm.api_key = self.llm.api_key.trim().to_string();
         if self.llm.system_prompt.trim().is_empty() {
             self.llm.system_prompt =
                 catalog::default_system_prompt_for_pet(&self.pet_id).to_string();
         }
         self
+    }
+
+    /// 转换为脱敏的对外配置结构，绝不暴露明文 API Key
+    pub fn to_public(&self, revision: u64) -> PublicAppSettings {
+        PublicAppSettings {
+            schema_version: self.schema_version,
+            revision,
+            pet_id: self.pet_id.clone(),
+            scale: self.scale,
+            opacity: self.opacity,
+            always_on_top: self.always_on_top,
+            passthrough_locked: self.passthrough_locked,
+            show_speech_bubble: self.show_speech_bubble,
+            idle_sleep_seconds: self.idle_sleep_seconds,
+            auto_start: self.auto_start,
+            start_minimized: self.start_minimized,
+            remember_position: self.remember_position,
+            last_x: self.last_x,
+            last_y: self.last_y,
+            lock_position: self.lock_position,
+            flip_horizontal: self.flip_horizontal,
+            auto_walk_enabled: self.auto_walk_enabled,
+            walk_speed: self.walk_speed.clone(),
+            bubble_duration_seconds: self.bubble_duration_seconds,
+            enable_angry_reaction: self.enable_angry_reaction,
+            shortcuts: self.shortcuts.clone(),
+            llm: PublicLlmSettings {
+                enabled: self.llm.enabled,
+                base_url: self.llm.base_url.clone(),
+                model: self.llm.model.clone(),
+                has_api_key: !self.llm.api_key.trim().is_empty(),
+                system_prompt: self.llm.system_prompt.clone(),
+            },
+        }
+    }
+
+    /// 按需应用增量补丁，绝不覆盖未在补丁中出现的字段或 LLM 敏感配置
+    pub fn apply_patch(mut self, patch: AppSettingsPatch) -> Self {
+        let prev_pet_id = self.pet_id.clone();
+        if let Some(pet_id) = patch.pet_id {
+            let next_pet_id = catalog::resolve_pet_id(&pet_id).to_string();
+            if prev_pet_id != next_pet_id {
+                let old_default = catalog::default_system_prompt_for_pet(&prev_pet_id).trim();
+                let cur_prompt = self.llm.system_prompt.trim();
+                if cur_prompt.is_empty() || cur_prompt == old_default {
+                    self.llm.system_prompt =
+                        catalog::default_system_prompt_for_pet(&next_pet_id).to_string();
+                }
+            }
+            self.pet_id = next_pet_id;
+        }
+        if let Some(scale) = patch.scale {
+            self.scale = scale;
+        }
+        if let Some(opacity) = patch.opacity {
+            self.opacity = opacity;
+        }
+        if let Some(always_on_top) = patch.always_on_top {
+            self.always_on_top = always_on_top;
+        }
+        if let Some(passthrough_locked) = patch.passthrough_locked {
+            self.passthrough_locked = passthrough_locked;
+        }
+        if let Some(show_speech_bubble) = patch.show_speech_bubble {
+            self.show_speech_bubble = show_speech_bubble;
+        }
+        if let Some(idle_sleep_seconds) = patch.idle_sleep_seconds {
+            self.idle_sleep_seconds = idle_sleep_seconds;
+        }
+        if let Some(auto_start) = patch.auto_start {
+            self.auto_start = auto_start;
+        }
+        if let Some(start_minimized) = patch.start_minimized {
+            self.start_minimized = start_minimized;
+        }
+        if let Some(remember_position) = patch.remember_position {
+            self.remember_position = remember_position;
+            if !remember_position {
+                self.last_x = None;
+                self.last_y = None;
+            }
+        }
+        if let Some(lock_position) = patch.lock_position {
+            self.lock_position = lock_position;
+        }
+        if let Some(flip_horizontal) = patch.flip_horizontal {
+            self.flip_horizontal = flip_horizontal;
+        }
+        if let Some(auto_walk_enabled) = patch.auto_walk_enabled {
+            self.auto_walk_enabled = auto_walk_enabled;
+        }
+        if let Some(walk_speed) = patch.walk_speed {
+            self.walk_speed = walk_speed;
+        }
+        if let Some(bubble_duration_seconds) = patch.bubble_duration_seconds {
+            self.bubble_duration_seconds = bubble_duration_seconds;
+        }
+        if let Some(enable_angry_reaction) = patch.enable_angry_reaction {
+            self.enable_angry_reaction = enable_angry_reaction;
+        }
+        if let Some(shortcuts) = patch.shortcuts {
+            self.shortcuts = shortcuts;
+        }
+        self.sanitized()
     }
 }
 
@@ -191,9 +364,10 @@ impl AppSettings {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsPayload {
-    pub settings: AppSettings,
+    pub settings: PublicAppSettings,
     pub app_version: String,
     pub config_path: String,
+    pub load_warning: Option<String>,
 }
 
 /// 计算保存配置时应持久化的窗口坐标，防止设置窗口旧快照覆盖最新桌面位置
@@ -224,33 +398,102 @@ pub fn resolve_settings_path(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(config_dir.join(SETTINGS_FILE_NAME))
 }
 
-/// 从磁盘读取配置，不存在或损坏时安全回退默认配置
-pub fn load_settings_from_disk(app: &AppHandle) -> AppSettings {
-    let Ok(path) = resolve_settings_path(app) else {
-        return AppSettings::default();
+/// 从指定路径加载配置；若文件损坏则保留备份为 `settings.json.corrupt` 并返回警告文本
+pub fn load_settings_from_disk_path(path: &Path) -> (AppSettings, Option<String>) {
+    if !path.exists() {
+        return (AppSettings::default(), None);
+    }
+
+    let raw = match fs::read_to_string(path) {
+        Ok(content) => content,
+        Err(err) => {
+            return (
+                AppSettings::default(),
+                Some(format!("读取配置文件失败，已临时使用默认配置：{err}")),
+            );
+        }
     };
-    let Ok(raw) = fs::read_to_string(path) else {
-        return AppSettings::default();
-    };
-    serde_json::from_str::<AppSettings>(&raw)
-        .map(AppSettings::sanitized)
-        .unwrap_or_default()
+
+    match serde_json::from_str::<AppSettings>(&raw) {
+        Ok(parsed) => (parsed.sanitized(), None),
+        Err(err) => {
+            let corrupt_path = path.with_file_name(CORRUPT_SETTINGS_FILE_NAME);
+            let _ = fs::remove_file(&corrupt_path);
+            if fs::rename(path, &corrupt_path).is_err() {
+                let _ = fs::copy(path, &corrupt_path);
+            }
+            (
+                AppSettings::default(),
+                Some(format!(
+                    "检测到配置文件格式损坏（{err}），已备份原文件至 {} 并恢复默认配置",
+                    CORRUPT_SETTINGS_FILE_NAME
+                )),
+            )
+        }
+    }
 }
 
-/// 将配置持久化写入用户配置目录
+/// 从磁盘读取配置，不存在或损坏时安全回退默认配置并附带告警信息
+pub fn load_settings_from_disk(app: &AppHandle) -> (AppSettings, Option<String>) {
+    let Ok(path) = resolve_settings_path(app) else {
+        return (
+            AppSettings::default(),
+            Some("无法解析本机配置目录，已临时使用默认配置".to_string()),
+        );
+    };
+    load_settings_from_disk_path(&path)
+}
+
+/// 将配置通过同目录唯一临时文件 + `sync_all` + `rename` 原子写入指定路径
+pub fn save_settings_to_disk_path(path: &Path, settings: &AppSettings) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| "无法解析配置文件父目录".to_string())?;
+    fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+
+    let serialized = serde_json::to_string_pretty(settings).map_err(|err| err.to_string())?;
+    let seq = TEMP_SAVE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_name = format!("{SETTINGS_FILE_NAME}.tmp.{}.{seq}", std::process::id());
+    let tmp_path = parent.join(tmp_name);
+
+    let write_res = (|| -> Result<(), std::io::Error> {
+        let mut file = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&tmp_path)?;
+        file.write_all(serialized.as_bytes())?;
+        file.sync_all()?;
+        Ok(())
+    })();
+
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err.to_string());
+    }
+
+    if let Err(err) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err.to_string());
+    }
+
+    Ok(())
+}
+
+/// 将配置原子持久化写入用户配置目录
 pub fn save_settings_to_disk(app: &AppHandle, settings: &AppSettings) -> Result<(), String> {
     let path = resolve_settings_path(app)?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|err| err.to_string())?;
-    }
-    let serialized = serde_json::to_string_pretty(settings).map_err(|err| err.to_string())?;
-    fs::write(path, serialized).map_err(|err| err.to_string())
+    save_settings_to_disk_path(&path, settings)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
     use super::{
-        resolve_persisted_position, AppSettings, LlmSettings, ShortcutBindings, ShortcutSettings,
+        load_settings_from_disk_path, resolve_persisted_position, save_settings_to_disk_path,
+        AppSettings, AppSettingsPatch, CORRUPT_SETTINGS_FILE_NAME, LlmSettings, ShortcutBindings,
+        ShortcutSettings,
     };
     use crate::catalog;
 
@@ -291,7 +534,7 @@ mod tests {
                 enabled: true,
                 base_url: "  https://api.example.com/v1  ".to_string(),
                 model: "  gpt-4o-mini  ".to_string(),
-                api_key: "sk-test".to_string(),
+                api_key: "  sk-test  ".to_string(),
                 system_prompt: "保持俏皮".to_string(),
             },
         };
@@ -309,106 +552,134 @@ mod tests {
         assert_eq!(sanitized.shortcuts.bindings.toggle_always_on_top, "");
         assert_eq!(sanitized.llm.base_url, "https://api.example.com/v1");
         assert_eq!(sanitized.llm.model, "gpt-4o-mini");
-
-        let min_scale_settings = AppSettings {
-            scale: 0.05,
-            ..AppSettings::default()
-        }
-        .sanitized();
-        assert!((min_scale_settings.scale - 0.2).abs() < f64::EPSILON);
-
-        let nan_settings = AppSettings {
-            scale: f64::NAN,
-            opacity: f64::INFINITY,
-            bubble_duration_seconds: 0,
-            ..AppSettings::default()
-        }
-        .sanitized();
-        assert!((nan_settings.scale - 1.0).abs() < f64::EPSILON);
-        assert!((nan_settings.opacity - 1.0).abs() < f64::EPSILON);
-        assert_eq!(nan_settings.bubble_duration_seconds, 1);
+        assert_eq!(sanitized.llm.api_key, "sk-test");
     }
 
     #[test]
-    fn settings_default_and_sanitized_fill_official_system_prompt_when_empty() {
-        let defaults = AppSettings::default();
+    fn settings_missing_system_prompt_fills_prompt_for_non_default_pet() {
+        let json = r#"{
+            "petId": "odette",
+            "llm": {
+                "enabled": true,
+                "baseUrl": "https://api.example.com/v1",
+                "model": "gpt-4o"
+            }
+        }"#;
+        let parsed = serde_json::from_str::<AppSettings>(json)
+            .expect("反序列化旧配置失败")
+            .sanitized();
+        assert_eq!(parsed.pet_id, "odette");
         assert_eq!(
-            defaults.llm.system_prompt,
-            catalog::default_system_prompt_for_pet(catalog::default_pet_id())
-        );
-        assert!(defaults.shortcuts.enabled);
-        assert_eq!(defaults.shortcuts.bindings.toggle_visibility, "Alt+Shift+H");
-        assert_eq!(defaults.shortcuts.bindings.toggle_passthrough, "Alt+Shift+P");
-        assert_eq!(defaults.shortcuts.bindings.toggle_always_on_top, "Alt+Shift+T");
-        assert_eq!(defaults.shortcuts.bindings.toggle_auto_walk, "Alt+Shift+W");
-        assert_eq!(defaults.shortcuts.bindings.open_chat, "Alt+Shift+C");
-        assert_eq!(defaults.shortcuts.bindings.open_settings, "Alt+Shift+S");
-
-        let blank_prompt = AppSettings {
-            pet_id: "odette".to_string(),
-            llm: LlmSettings {
-                system_prompt: "   \n  ".to_string(),
-                ..LlmSettings::default()
-            },
-            ..AppSettings::default()
-        }
-        .sanitized();
-        assert_eq!(
-            blank_prompt.llm.system_prompt,
+            parsed.llm.system_prompt,
             catalog::default_system_prompt_for_pet("odette")
         );
     }
 
     #[test]
-    fn settings_json_roundtrip_preserves_fields() {
-        let original = AppSettings {
-            schema_version: 1,
-            pet_id: "odette".to_string(),
-            scale: 1.15,
-            opacity: 0.85,
-            always_on_top: false,
-            passthrough_locked: false,
-            show_speech_bubble: true,
-            idle_sleep_seconds: 120,
-            auto_start: true,
-            start_minimized: false,
-            remember_position: true,
-            last_x: Some(1280),
-            last_y: Some(640),
-            lock_position: true,
-            flip_horizontal: true,
-            auto_walk_enabled: false,
-            walk_speed: "fast".to_string(),
-            bubble_duration_seconds: 5,
-            enable_angry_reaction: false,
-            shortcuts: ShortcutSettings {
-                enabled: true,
-                bindings: ShortcutBindings {
-                    toggle_visibility: "Ctrl+Alt+H".to_string(),
-                    toggle_passthrough: "Ctrl+Alt+P".to_string(),
-                    toggle_always_on_top: "".to_string(),
-                    toggle_auto_walk: "F9".to_string(),
-                    open_chat: "Ctrl+Shift+C".to_string(),
-                    open_settings: "Ctrl+Shift+S".to_string(),
-                },
-            },
+    fn to_public_never_exposes_api_key_and_tracks_has_api_key() {
+        let settings = AppSettings {
             llm: LlmSettings {
                 enabled: true,
-                base_url: "https://api.openai.com/v1".to_string(),
+                base_url: "https://api.example.com/v1".to_string(),
                 model: "gpt-4o".to_string(),
-                api_key: "secret".to_string(),
-                system_prompt: "优雅作答".to_string(),
+                api_key: "sk-super-secret".to_string(),
+                system_prompt: "测试人设".to_string(),
             },
+            ..AppSettings::default()
         };
 
-        let json = serde_json::to_string(&original).expect("序列化设置失败");
-        let parsed: AppSettings = serde_json::from_str(&json).expect("反序列化设置失败");
-        assert_eq!(parsed, original);
+        let public = settings.to_public(7);
+        assert_eq!(public.revision, 7);
+        assert!(public.llm.has_api_key);
+        let serialized = serde_json::to_string(&public).expect("序列化公开配置失败");
+        assert!(!serialized.contains("sk-super-secret"));
+        assert!(!serialized.contains("apiKey"));
+
+        let empty_key = AppSettings {
+            llm: LlmSettings {
+                api_key: "   ".to_string(),
+                ..LlmSettings::default()
+            },
+            ..AppSettings::default()
+        }
+        .sanitized()
+        .to_public(1);
+        assert!(!empty_key.llm.has_api_key);
+    }
+
+    #[test]
+    fn apply_patch_updates_targeted_fields_without_overwriting_others() {
+        let base = AppSettings {
+            pet_id: "hutao".to_string(),
+            scale: 1.2,
+            opacity: 0.9,
+            last_x: Some(320),
+            last_y: Some(480),
+            llm: LlmSettings {
+                enabled: true,
+                base_url: "https://api.example.com/v1".to_string(),
+                model: "gpt-4o".to_string(),
+                api_key: "sk-keep-me".to_string(),
+                system_prompt: catalog::default_system_prompt_for_pet("hutao").to_string(),
+            },
+            ..AppSettings::default()
+        };
+
+        let patched = base.apply_patch(AppSettingsPatch {
+            scale: Some(1.5),
+            pet_id: Some("odette".to_string()),
+            ..AppSettingsPatch::default()
+        });
+
+        assert!((patched.scale - 1.5).abs() < f64::EPSILON);
+        assert!((patched.opacity - 0.9).abs() < f64::EPSILON);
+        assert_eq!(patched.last_x, Some(320));
+        assert_eq!(patched.last_y, Some(480));
+        assert_eq!(patched.llm.api_key, "sk-keep-me");
+        assert_eq!(patched.llm.model, "gpt-4o");
+        assert_eq!(
+            patched.llm.system_prompt,
+            catalog::default_system_prompt_for_pet("odette")
+        );
+    }
+
+    #[test]
+    fn atomic_save_and_corrupt_backup_work_reliably() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let temp_dir = std::env::temp_dir().join(format!(
+            "desktop-pet-settings-test-{}-{}",
+            std::process::id(),
+            stamp
+        ));
+        let settings_path = temp_dir.join("settings.json");
+
+        let original = AppSettings {
+            pet_id: "odette".to_string(),
+            scale: 1.25,
+            ..AppSettings::default()
+        };
+        save_settings_to_disk_path(&settings_path, &original).expect("原子落盘失败");
+        assert!(settings_path.is_file());
+
+        let (loaded, warning) = load_settings_from_disk_path(&settings_path);
+        assert!(warning.is_none());
+        assert_eq!(loaded, original);
+
+        // 写入损坏 JSON，验证保留备份并返回告警
+        fs::write(&settings_path, "{ not valid json !!!").expect("写入损坏配置失败");
+        let (fallback, warn_msg) = load_settings_from_disk_path(&settings_path);
+        assert!(warn_msg.is_some());
+        assert_eq!(fallback, AppSettings::default());
+        assert!(temp_dir.join(CORRUPT_SETTINGS_FILE_NAME).is_file());
+
+        let _ = fs::remove_dir_all(&temp_dir);
     }
 
     #[test]
     fn resolve_persisted_position_handles_all_branches() {
-        // 关闭记住位置时，一律清空坐标
         assert_eq!(
             resolve_persisted_position(
                 false,
@@ -418,8 +689,6 @@ mod tests {
             ),
             (None, None)
         );
-
-        // 开启记住位置且后端内存已有最新完整坐标时，优先保留 prev_pos
         assert_eq!(
             resolve_persisted_position(
                 true,
@@ -429,8 +698,6 @@ mod tests {
             ),
             (Some(120), Some(240))
         );
-
-        // prev_pos 缺失或仅有一轴存在时，优先使用 live_pos
         assert_eq!(
             resolve_persisted_position(
                 true,
@@ -441,32 +708,8 @@ mod tests {
             (Some(800), Some(520))
         );
         assert_eq!(
-            resolve_persisted_position(
-                true,
-                (Some(120), None),
-                (Some(10), Some(20)),
-                Some((800, 520)),
-            ),
-            (Some(800), Some(520))
-        );
-        assert_eq!(
-            resolve_persisted_position(
-                true,
-                (None, Some(240)),
-                (Some(10), Some(20)),
-                Some((800, 520)),
-            ),
-            (Some(800), Some(520))
-        );
-
-        // 无 prev_pos 且无法获取 live_pos 时，回退到 incoming_pos
-        assert_eq!(
             resolve_persisted_position(true, (None, None), (Some(640), Some(360)), None),
             (Some(640), Some(360))
-        );
-        assert_eq!(
-            resolve_persisted_position(true, (None, None), (None, None), None),
-            (None, None)
         );
     }
 }

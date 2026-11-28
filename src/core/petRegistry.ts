@@ -88,13 +88,18 @@ export const PET_REGISTRY: Record<string, PetProfile> = Object.fromEntries(
   PET_LIST.map((profile) => [profile.id, profile])
 );
 
-/** 默认宠物 ID（优先使用目录声明，异常时回退首个可用角色） */
-export const DEFAULT_PET_ID: PetId = Object.prototype.hasOwnProperty.call(
-  PET_REGISTRY,
-  catalog.defaultPetId
-)
-  ? catalog.defaultPetId
-  : (PET_LIST[0]?.id ?? "hutao");
+if (PET_LIST.length === 0) {
+  throw new Error("petCatalog.json 中未配置任何宠物角色");
+}
+
+if (!Object.prototype.hasOwnProperty.call(PET_REGISTRY, catalog.defaultPetId)) {
+  throw new Error(
+    `petCatalog.json 中的 defaultPetId "${catalog.defaultPetId}" 未在 pets 列表中注册`
+  );
+}
+
+/** 默认宠物 ID（直接取自目录声明，不再使用角色字面量兜底） */
+export const DEFAULT_PET_ID: PetId = catalog.defaultPetId;
 
 /** 判断给定 ID 是否为目录中已注册的有效宠物 */
 export function isValidPetId(petId: string): boolean {

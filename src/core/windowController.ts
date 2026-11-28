@@ -7,11 +7,15 @@ import { isValidPetId } from "./petRegistry";
 import {
   DEFAULT_APP_SETTINGS,
   type AppSettings,
+  type AppSettingsPatch,
   type ChatDeltaEvent,
+  type ChatReplyBubbleEvent,
   type ChatRequestMessage,
   type InteractiveRect,
+  type LlmSettingsUpdate,
   type LlmTestResult,
   type PetId,
+  type PublicLlmSettings,
   type SettingsPayload,
   type SettingsSection,
   type ShortcutActionId,
@@ -28,6 +32,25 @@ export function isTauriRuntime(): boolean {
   return isTauriRuntimeEnv();
 }
 
+function sanitizePreviewLlmSettings(
+  rawLlm: Partial<PublicLlmSettings> | undefined
+): PublicLlmSettings {
+  return {
+    enabled: Boolean(rawLlm?.enabled ?? DEFAULT_APP_SETTINGS.llm.enabled),
+    baseUrl:
+      typeof rawLlm?.baseUrl === "string"
+        ? rawLlm.baseUrl
+        : DEFAULT_APP_SETTINGS.llm.baseUrl,
+    model:
+      typeof rawLlm?.model === "string" ? rawLlm.model : DEFAULT_APP_SETTINGS.llm.model,
+    hasApiKey: Boolean(rawLlm?.hasApiKey),
+    systemPrompt:
+      typeof rawLlm?.systemPrompt === "string" && rawLlm.systemPrompt.trim().length > 0
+        ? rawLlm.systemPrompt
+        : DEFAULT_APP_SETTINGS.llm.systemPrompt,
+  };
+}
+
 function readLocalPreviewSettings(): AppSettings {
   if (typeof window === "undefined") {
     return DEFAULT_APP_SETTINGS;
@@ -41,6 +64,10 @@ function readLocalPreviewSettings(): AppSettings {
     return {
       ...DEFAULT_APP_SETTINGS,
       ...parsed,
+      revision:
+        typeof parsed.revision === "number" && Number.isFinite(parsed.revision)
+          ? Math.max(0, Math.floor(parsed.revision))
+          : 0,
       shortcuts: {
         ...DEFAULT_APP_SETTINGS.shortcuts,
         ...(parsed.shortcuts ?? {}),
@@ -49,10 +76,7 @@ function readLocalPreviewSettings(): AppSettings {
           ...(parsed.shortcuts?.bindings ?? {}),
         },
       },
-      llm: {
-        ...DEFAULT_APP_SETTINGS.llm,
-        ...(parsed.llm ?? {}),
-      },
+      llm: sanitizePreviewLlmSettings(parsed.llm),
     };
   } catch {
     return DEFAULT_APP_SETTINGS;
@@ -64,7 +88,11 @@ function writeLocalPreviewSettings(settings: AppSettings): void {
     return;
   }
   try {
-    window.localStorage.setItem(LOCAL_PREVIEW_STORAGE_KEY, JSON.stringify(settings));
+    const sanitized: AppSettings = {
+      ...settings,
+      llm: sanitizePreviewLlmSettings(settings.llm),
+    };
+    window.localStorage.setItem(LOCAL_PREVIEW_STORAGE_KEY, JSON.stringify(sanitized));
   } catch {
     // 浏览器预览环境忽略存储受限错误
   }
@@ -204,7 +232,12 @@ export async function openConfigDir(): Promise<void> {
 /** 切换并持久化当前宠物角色 */
 export async function setCurrentPet(petId: PetId): Promise<AppSettings> {
   if (!isTauriRuntime()) {
-    const next = { ...readLocalPreviewSettings(), petId };
+    const current = readLocalPreviewSettings();
+    const next: AppSettings = {
+      ...current,
+      petId,
+      revision: current.revision + 1,
+    };
     writeLocalPreviewSettings(next);
     return next;
   }
@@ -221,6 +254,15 @@ export async function openSettingsWindow(section?: SettingsSection): Promise<voi
     return;
   }
   await invoke("open_settings_window", { section: section ?? null });
+}
+
+/** 消费建窗期间缓存的目标设置分区（防止事件早于前端订阅发出而丢失） */
+export async function consumePendingSettingsSection(): Promise<SettingsSection | null> {
+  if (!isTauriRuntime()) {
+    return null;
+  }
+  const section = await invoke<string | null>("consume_pending_settings_section");
+  return isValidSettingsSection(section) ? section : null;
 }
 
 /** 安全关闭（隐藏）独立设置窗口 */
@@ -251,14 +293,21 @@ export async function closeChatWindow(): Promise<void> {
 }
 
 /** 发送一轮 AI 对话请求，返回完整回复文本（流式增量同步经事件推送） */
-export async function sendLlmChat(
-  requestId: string,
-  messages: ChatRequestMessage[]
-): Promise<string> {
+export async function sendLlmChat(params: {
+  requestId: string;
+  petId: PetId;
+  expectedRevision?: number | null;
+  messages: ChatRequestMessage[];
+}): Promise<string> {
   if (!isTauriRuntime()) {
     throw new Error("当前处于浏览器预览模式，请在桌面端使用 AI 对话功能");
   }
-  return invoke<string>("send_llm_chat", { requestId, messages });
+  return invoke<string>("send_llm_chat", {
+    requestId: params.requestId,
+    petId: params.petId,
+    expectedRevision: params.expectedRevision ?? null,
+    messages: params.messages,
+  });
 }
 
 /** 取消指定 requestId 的进行中 AI 对话请求 */
@@ -269,46 +318,53 @@ export async function cancelLlmChat(requestId: string): Promise<void> {
   await invoke("cancel_llm_chat", { requestId });
 }
 
-/** 测试当前配置的大模型接口连通性 */
+/** 测试当前配置的大模型接口连通性（apiKey 为空值时复用后端已存密钥） */
 export async function testLlmConnection(params: {
   baseUrl: string;
   model: string;
-  apiKey: string;
+  apiKey?: string | null;
 }): Promise<LlmTestResult> {
   if (!isTauriRuntime()) {
     throw new Error("当前处于浏览器预览模式，请在桌面端运行连通性测试");
   }
-  return invoke<LlmTestResult>("test_llm_connection", params);
+  return invoke<LlmTestResult>("test_llm_connection", {
+    baseUrl: params.baseUrl,
+    model: params.model,
+    apiKey: params.apiKey ?? null,
+  });
+}
+
+function buildPreviewShortcutStatuses(settings: AppSettings): ShortcutStatusItem[] {
+  const actions: ShortcutActionId[] = [
+    "toggleVisibility",
+    "togglePassthrough",
+    "toggleAlwaysOnTop",
+    "toggleAutoWalk",
+    "openChat",
+    "openSettings",
+  ];
+  return actions.map((action) => ({
+    action,
+    accelerator: settings.shortcuts.bindings[action] ?? "",
+    registered: false,
+    error: null,
+  }));
 }
 
 /** 查询当前全局快捷键注册状态列表 */
 export async function getShortcutStatuses(): Promise<ShortcutStatusItem[]> {
   if (!isTauriRuntime()) {
-    const preview = readLocalPreviewSettings();
-    const actions: ShortcutActionId[] = [
-      "toggleVisibility",
-      "togglePassthrough",
-      "toggleAlwaysOnTop",
-      "toggleAutoWalk",
-      "openChat",
-      "openSettings",
-    ];
-    return actions.map((action) => ({
-      action,
-      accelerator: preview.shortcuts.bindings[action] ?? "",
-      registered: false,
-      error: null,
-    }));
+    return buildPreviewShortcutStatuses(readLocalPreviewSettings());
   }
   return invoke<ShortcutStatusItem[]>("get_shortcut_statuses");
 }
 
-/** 暂停或恢复全局快捷键响应（用于快捷键录制期间防止按键被系统拦截） */
-export async function setShortcutsPaused(paused: boolean): Promise<void> {
+/** 暂停或恢复全局快捷键响应，并返回最新注册状态列表 */
+export async function setShortcutsPaused(paused: boolean): Promise<ShortcutStatusItem[]> {
   if (!isTauriRuntime()) {
-    return;
+    return buildPreviewShortcutStatuses(readLocalPreviewSettings());
   }
-  await invoke("set_shortcuts_paused", { paused });
+  return invoke<ShortcutStatusItem[]>("set_shortcuts_paused", { paused });
 }
 
 /** 安全退出整个 Desktop Pet 应用程序 */
@@ -327,25 +383,70 @@ export async function getSettings(): Promise<SettingsPayload> {
       settings: readLocalPreviewSettings(),
       appVersion: "0.3.0",
       configPath: "浏览器本地预览（localStorage）",
+      loadWarning: null,
     };
   }
   return invoke<SettingsPayload>("get_settings");
 }
 
-/** 保存并立即生效应用设置 */
-export async function saveSettings(settings: AppSettings): Promise<AppSettings> {
+/** 增量更新非 LLM 应用设置并立即生效 */
+export async function patchSettings(patch: AppSettingsPatch): Promise<AppSettings> {
   if (!isTauriRuntime()) {
-    writeLocalPreviewSettings(settings);
-    return settings;
+    const current = readLocalPreviewSettings();
+    const next: AppSettings = {
+      ...current,
+      ...patch,
+      shortcuts: patch.shortcuts
+        ? {
+            enabled: patch.shortcuts.enabled,
+            bindings: { ...patch.shortcuts.bindings },
+          }
+        : current.shortcuts,
+      revision: current.revision + 1,
+    };
+    writeLocalPreviewSettings(next);
+    return next;
   }
-  return invoke<AppSettings>("save_settings", { settings });
+  return invoke<AppSettings>("patch_settings", { patch });
+}
+
+/** 独立保存大模型配置与角色人设 */
+export async function saveLlmSettings(update: LlmSettingsUpdate): Promise<AppSettings> {
+  if (!isTauriRuntime()) {
+    const current = readLocalPreviewSettings();
+    const nextHasApiKey =
+      update.apiKeyUpdate === ""
+        ? false
+        : typeof update.apiKeyUpdate === "string" && update.apiKeyUpdate.length > 0
+          ? true
+          : current.llm.hasApiKey;
+    const next: AppSettings = {
+      ...current,
+      revision: current.revision + 1,
+      llm: {
+        enabled: update.enabled,
+        baseUrl: update.baseUrl,
+        model: update.model,
+        hasApiKey: nextHasApiKey,
+        systemPrompt: update.systemPrompt,
+      },
+    };
+    writeLocalPreviewSettings(next);
+    return next;
+  }
+  return invoke<AppSettings>("save_llm_settings", { update });
 }
 
 /** 恢复默认设置 */
 export async function resetSettings(): Promise<AppSettings> {
   if (!isTauriRuntime()) {
-    writeLocalPreviewSettings(DEFAULT_APP_SETTINGS);
-    return DEFAULT_APP_SETTINGS;
+    const current = readLocalPreviewSettings();
+    const next: AppSettings = {
+      ...DEFAULT_APP_SETTINGS,
+      revision: current.revision + 1,
+    };
+    writeLocalPreviewSettings(next);
+    return next;
   }
   return invoke<AppSettings>("reset_settings");
 }
@@ -422,13 +523,13 @@ export async function subscribeChatDelta(
 
 /** 订阅来自 Rust 后端的主宠物回复气泡摘要事件 */
 export async function subscribeChatReplyBubble(
-  onReply: (preview: string) => void
+  onReply: (event: ChatReplyBubbleEvent) => void
 ): Promise<UnlistenFn> {
   if (!isTauriRuntime()) {
     return () => {};
   }
-  return listen<string>("pet:chat-reply-bubble", (event) => {
-    onReply(String(event.payload ?? ""));
+  return listen<ChatReplyBubbleEvent>("pet:chat-reply-bubble", (event) => {
+    onReply(event.payload);
   });
 }
 

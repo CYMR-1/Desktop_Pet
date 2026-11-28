@@ -49,27 +49,56 @@ function servePetAssetsInDev(): Plugin {
       }
 
       const resolved = path.resolve(assetsRoot, relative);
-      const relativeToRoot = path.relative(assetsRoot, resolved);
+      const logicalRelative = path.relative(assetsRoot, resolved);
       if (
-        !relativeToRoot ||
-        relativeToRoot.startsWith("..") ||
-        path.isAbsolute(relativeToRoot)
+        !logicalRelative ||
+        logicalRelative.startsWith("..") ||
+        path.isAbsolute(logicalRelative)
       ) {
         res.statusCode = 403;
         res.end("Forbidden");
         return;
       }
 
-      if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) {
+      if (!fs.existsSync(resolved)) {
         res.statusCode = 404;
         res.end("Not Found");
         return;
       }
 
-      const ext = path.extname(resolved).toLowerCase();
+      // 校验解析符号链接/junction 后的真实路径仍受限于 assetsRoot 内
+      let realAssetsRoot: string;
+      let realResolved: string;
+      try {
+        realAssetsRoot = fs.realpathSync(assetsRoot);
+        realResolved = fs.realpathSync(resolved);
+      } catch {
+        res.statusCode = 404;
+        res.end("Not Found");
+        return;
+      }
+
+      const realRelative = path.relative(realAssetsRoot, realResolved);
+      if (
+        !realRelative ||
+        realRelative.startsWith("..") ||
+        path.isAbsolute(realRelative)
+      ) {
+        res.statusCode = 403;
+        res.end("Forbidden");
+        return;
+      }
+
+      if (!fs.statSync(realResolved).isFile()) {
+        res.statusCode = 404;
+        res.end("Not Found");
+        return;
+      }
+
+      const ext = path.extname(realResolved).toLowerCase();
       res.statusCode = 200;
       res.setHeader("Content-Type", MIME_MAP[ext] ?? "application/octet-stream");
-      fs.createReadStream(resolved).pipe(res as unknown as NodeJS.WritableStream);
+      fs.createReadStream(realResolved).pipe(res as unknown as NodeJS.WritableStream);
     });
   };
 

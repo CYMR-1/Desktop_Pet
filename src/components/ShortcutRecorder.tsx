@@ -15,8 +15,8 @@ export interface ShortcutRecorderProps {
   disabled?: boolean;
   /** 绑定变更回调（清空时传入空字符串） */
   onChange: (nextValue: string) => void;
-  /** 录制状态变更回调（用于通知后端暂停全局热键拦截） */
-  onRecordingChange?: (recording: boolean) => void;
+  /** 录制状态变更回调（返回 false 或抛错表示后端暂停热键失败，应立即终止录制） */
+  onRecordingChange?: (recording: boolean) => boolean | Promise<boolean> | void;
 }
 
 const MODIFIER_CODES = new Set([
@@ -82,35 +82,101 @@ export function ShortcutRecorder({
   onRecordingChange,
 }: ShortcutRecorderProps) {
   const [recording, setRecording] = useState(false);
+  const [starting, setStarting] = useState(false);
   const [captureHint, setCaptureHint] = useState<string | null>(null);
 
   const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const mountedRef = useRef(true);
+  const disabledRef = useRef(disabled);
   const recordingRef = useRef(false);
+  const startingRef = useRef(false);
+  const blurredDuringStartRef = useRef(false);
   const onRecordingChangeRef = useRef(onRecordingChange);
+
+  disabledRef.current = disabled;
   onRecordingChangeRef.current = onRecordingChange;
+
+  const notifyRecordingStopped = useCallback(() => {
+    const callback = onRecordingChangeRef.current;
+    if (!callback) {
+      return;
+    }
+    try {
+      const result = callback(false);
+      if (result && typeof (result as Promise<unknown>).then === "function") {
+        void (result as Promise<unknown>).catch(() => {
+          // 忽略恢复热键时的异步异常，由上层统一处理提示
+        });
+      }
+    } catch {
+      // 忽略恢复热键时的同步异常
+    }
+  }, []);
 
   const stopRecording = useCallback(() => {
     setCaptureHint(null);
+    if (startingRef.current) {
+      blurredDuringStartRef.current = true;
+    }
     if (!recordingRef.current) {
       return;
     }
     recordingRef.current = false;
     setRecording(false);
-    onRecordingChangeRef.current?.(false);
-  }, []);
+    notifyRecordingStopped();
+  }, [notifyRecordingStopped]);
 
-  const startRecording = useCallback(() => {
-    if (disabled) {
+  const startRecording = useCallback(async () => {
+    if (disabledRef.current || recordingRef.current || startingRef.current) {
       return;
     }
+
     setCaptureHint(null);
-    if (!recordingRef.current) {
-      recordingRef.current = true;
-      setRecording(true);
-      onRecordingChangeRef.current?.(true);
-    }
+    startingRef.current = true;
+    blurredDuringStartRef.current = false;
+    setStarting(true);
     triggerRef.current?.focus();
-  }, [disabled]);
+
+    let pauseConfirmed = true;
+    if (onRecordingChangeRef.current) {
+      try {
+        const result = await onRecordingChangeRef.current(true);
+        if (result === false) {
+          pauseConfirmed = false;
+        }
+      } catch {
+        pauseConfirmed = false;
+      }
+    }
+
+    startingRef.current = false;
+    if (mountedRef.current) {
+      setStarting(false);
+    }
+
+    // 暂停确认失败时立即取消，绝不进入录制态或继续收键
+    if (!pauseConfirmed) {
+      recordingRef.current = false;
+      if (mountedRef.current) {
+        setRecording(false);
+      }
+      return;
+    }
+
+    // 等待暂停期间组件若已卸载、禁用或失焦，立刻通知恢复热键并取消进入录制态
+    if (!mountedRef.current || disabledRef.current || blurredDuringStartRef.current) {
+      recordingRef.current = false;
+      if (mountedRef.current) {
+        setRecording(false);
+      }
+      notifyRecordingStopped();
+      return;
+    }
+
+    recordingRef.current = true;
+    setRecording(true);
+    triggerRef.current?.focus();
+  }, [notifyRecordingStopped]);
 
   // 禁用状态生效时立即退出录制并恢复全局热键
   useEffect(() => {
@@ -119,9 +185,9 @@ export function ShortcutRecorder({
     }
   }, [disabled, stopRecording]);
 
-  // 录制期间若窗口失焦（例如切换至其他应用），自动取消录制并恢复热键
+  // 录制或等待暂停期间若窗口失焦（例如切换至其他应用），自动取消录制并恢复热键
   useEffect(() => {
-    if (!recording) {
+    if (!recording && !starting) {
       return;
     }
     const handleWindowBlur = () => {
@@ -131,17 +197,22 @@ export function ShortcutRecorder({
     return () => {
       window.removeEventListener("blur", handleWindowBlur);
     };
-  }, [recording, stopRecording]);
+  }, [recording, starting, stopRecording]);
 
   // 组件卸载时兜底恢复全局热键监听
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
+      if (startingRef.current) {
+        blurredDuringStartRef.current = true;
+      }
       if (recordingRef.current) {
         recordingRef.current = false;
-        onRecordingChangeRef.current?.(false);
+        notifyRecordingStopped();
       }
     };
-  }, []);
+  }, [notifyRecordingStopped]);
 
   const keyTokens = useMemo(
     () =>
@@ -153,7 +224,7 @@ export function ShortcutRecorder({
   );
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>) => {
-    if (!recording || disabled) {
+    if (!recordingRef.current || disabled) {
       return;
     }
 
@@ -239,12 +310,16 @@ export function ShortcutRecorder({
           disabled={disabled}
           title={defaultValue ? `默认快捷键：${defaultValue}` : undefined}
           aria-label={`${actionLabel}快捷键，当前为${keyTokens.length > 0 ? keyTokens.join("+") : "未设置"}，点击开始录制`}
-          onClick={startRecording}
+          onClick={() => {
+            void startRecording();
+          }}
           onKeyDown={handleKeyDown}
           onBlur={stopRecording}
         >
           {recording ? (
             <span className="shortcut-recorder-prompt">按下组合键… Esc 取消</span>
+          ) : starting ? (
+            <span className="shortcut-recorder-prompt">正在暂停全局热键…</span>
           ) : keyTokens.length > 0 ? (
             <span className="settings-kbd-group">
               {keyTokens.map((token, index) => (
@@ -262,7 +337,7 @@ export function ShortcutRecorder({
         <button
           type="button"
           className="settings-btn settings-btn-ghost settings-btn-compact"
-          disabled={disabled || keyTokens.length === 0}
+          disabled={disabled || starting || keyTokens.length === 0}
           onClick={handleClear}
         >
           清除

@@ -49,17 +49,38 @@ function main() {
   fs.cpSync(SOURCE_PETS_DIR, path.join(resourcesDir, "pets"), { recursive: true });
 
   const zipPath = path.join(RELEASE_DIR, `DesktopPet-${version}-win-x64.zip`);
-  fs.rmSync(zipPath, { force: true });
+  const zipTmpPath = path.join(RELEASE_DIR, `DesktopPet-${version}-win-x64.tmp.zip`);
+  fs.rmSync(zipTmpPath, { force: true });
 
-  execFileSync(
-    "powershell",
-    [
-      "-NoProfile",
-      "-Command",
-      `Compress-Archive -Path '${PORTABLE_DIR}' -DestinationPath '${zipPath}' -Force`,
-    ],
-    { stdio: "inherit" }
-  );
+  try {
+    // 通过环境变量传参，避免路径含单引号或特殊字符导致 PowerShell 注入或解析失败
+    execFileSync(
+      "powershell",
+      [
+        "-NoProfile",
+        "-Command",
+        "Compress-Archive -LiteralPath $env:PORTABLE_SOURCE -DestinationPath $env:PORTABLE_ZIP_TMP -Force",
+      ],
+      {
+        stdio: "inherit",
+        env: {
+          ...process.env,
+          PORTABLE_SOURCE: PORTABLE_DIR,
+          PORTABLE_ZIP_TMP: zipTmpPath,
+        },
+      }
+    );
+
+    if (!fs.existsSync(zipTmpPath) || fs.statSync(zipTmpPath).size === 0) {
+      throw new Error(`便携压缩包生成失败或为空：${zipTmpPath}`);
+    }
+
+    // 临时压缩包验证通过后再原子替换正式产物，保留旧包直至新包完整就绪
+    fs.renameSync(zipTmpPath, zipPath);
+  } catch (error) {
+    fs.rmSync(zipTmpPath, { force: true });
+    throw error;
+  }
 
   process.stdout.write(
     `已生成多文件便携目录：${PORTABLE_DIR}\n已生成便携压缩包：${zipPath}\n`

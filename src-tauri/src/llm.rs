@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -6,16 +6,29 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tauri::{AppHandle, Emitter, State};
-use tokio::sync::Notify;
+use tauri::{AppHandle, Emitter, State, WebviewWindow};
+use tokio::sync::{Notify, Semaphore};
+use url::{Host, Url};
 
-use crate::{catalog, PetWindowState};
+use crate::{catalog, ensure_window_label, PetWindowState};
 
+const MAX_CONCURRENT_CHATS: usize = 4;
 const MAX_HISTORY_MESSAGES: usize = 20;
+const MAX_INPUT_BYTES: usize = 64 * 1024;
+const MAX_SSE_EVENT_BYTES: usize = 256 * 1024;
+const MAX_STREAM_REPLY_BYTES: usize = 128 * 1024;
+const MAX_NON_STREAM_BODY_BYTES: usize = 256 * 1024;
+const MAX_ERROR_BODY_BYTES: usize = 32 * 1024;
 const BUBBLE_SUMMARY_MAX_CHARS: usize = 60;
+const ERROR_MESSAGE_MAX_CHARS: usize = 200;
+
 const CONNECT_TIMEOUT_SECS: u64 = 15;
 const STREAM_READ_TIMEOUT_SECS: u64 = 90;
+const TOTAL_CHAT_TIMEOUT_SECS: u64 = 180;
 const TEST_TIMEOUT_SECS: u64 = 15;
+
+const EARLY_CANCEL_TTL_SECS: u64 = 30;
+const MAX_EARLY_CANCELS: usize = 64;
 
 /// 前端传入的对话消息结构
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -25,7 +38,7 @@ pub struct ChatRequestMessage {
     pub content: String,
 }
 
-/// 流式输出增量事件载荷（事件名：`pet:chat-delta`）
+/// 流式输出增量事件载荷（事件名：`pet:chat-delta`，定向发送到 `chat` 窗口）
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatDeltaEvent {
@@ -33,6 +46,15 @@ pub struct ChatDeltaEvent {
     pub delta: String,
     pub done: bool,
     pub error: Option<String>,
+}
+
+/// 主宠物气泡联动事件载荷（事件名：`pet:chat-reply-bubble`，定向发送到 `main` 窗口）
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatReplyBubbleEvent {
+    pub pet_id: String,
+    pub request_id: String,
+    pub preview: String,
 }
 
 /// 连通性测试结果
@@ -68,10 +90,120 @@ impl CancelToken {
     }
 }
 
+/// 对话取消状态管理器（含重复请求拦截与早到取消 TTL 缓存）
+pub struct LlmChatState {
+    requests: Mutex<HashMap<String, Arc<CancelToken>>>,
+    early_cancels: Mutex<VecDeque<(String, Instant)>>,
+    concurrency: Arc<Semaphore>,
+}
+
+impl Default for LlmChatState {
+    fn default() -> Self {
+        Self {
+            requests: Mutex::new(HashMap::new()),
+            early_cancels: Mutex::new(VecDeque::new()),
+            concurrency: Arc::new(Semaphore::new(MAX_CONCURRENT_CHATS)),
+        }
+    }
+}
+
+enum RegisterTokenResult {
+    Active(Arc<CancelToken>),
+    AlreadyCancelled,
+}
+
+impl LlmChatState {
+    fn prune_early_cancels(queue: &mut VecDeque<(String, Instant)>) {
+        let ttl = Duration::from_secs(EARLY_CANCEL_TTL_SECS);
+        while let Some((_, ts)) = queue.front() {
+            if ts.elapsed() >= ttl {
+                queue.pop_front();
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn register(&self, request_id: &str) -> Result<RegisterTokenResult, String> {
+        {
+            let mut early = match self.early_cancels.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            Self::prune_early_cancels(&mut early);
+            if let Some(pos) = early.iter().position(|(id, _)| id == request_id) {
+                early.remove(pos);
+                return Ok(RegisterTokenResult::AlreadyCancelled);
+            }
+        }
+
+        let mut requests = match self.requests.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if requests.contains_key(request_id) {
+            return Err("存在重复的进行中请求 ID，请稍后再试".to_string());
+        }
+        let token = Arc::new(CancelToken::new());
+        requests.insert(request_id.to_string(), token.clone());
+        Ok(RegisterTokenResult::Active(token))
+    }
+
+    fn cancel(&self, request_id: &str) {
+        let active_token = {
+            let guard = match self.requests.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            guard.get(request_id).cloned()
+        };
+
+        if let Some(token) = active_token {
+            token.cancel();
+            return;
+        }
+
+        let mut early = match self.early_cancels.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        Self::prune_early_cancels(&mut early);
+        early.retain(|(id, _)| id != request_id);
+        if early.len() >= MAX_EARLY_CANCELS {
+            early.pop_front();
+        }
+        early.push_back((request_id.to_string(), Instant::now()));
+    }
+
+    fn remove_if_same(&self, request_id: &str, token: &Arc<CancelToken>) {
+        let mut guard = match self.requests.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if let Some(existing) = guard.get(request_id) {
+            if Arc::ptr_eq(existing, token) {
+                guard.remove(request_id);
+            }
+        }
+    }
+}
+
+struct RequestCleanupGuard<'a> {
+    state: &'a LlmChatState,
+    request_id: String,
+    token: Arc<CancelToken>,
+}
+
+impl Drop for RequestCleanupGuard<'_> {
+    fn drop(&mut self) {
+        self.state.remove_if_same(&self.request_id, &self.token);
+    }
+}
+
 /// 将异步 Future 与取消通知竞争执行，被取消时立即返回 None
 async fn race_with_cancel<F, T>(cancel_token: &CancelToken, fut: F) -> Option<T>
 where
-    F: std::future::Future<Output = T>,
+    F: Future<Output = T>,
 {
     if cancel_token.is_cancelled() {
         return None;
@@ -93,72 +225,164 @@ where
     .await
 }
 
-/// 维护进行中的对话取消标志
-#[derive(Default)]
-pub struct LlmChatState {
-    requests: Mutex<HashMap<String, CancelToken>>,
-}
-
-impl LlmChatState {
-    fn register(&self, request_id: &str) -> CancelToken {
-        let token = CancelToken::new();
-        let mut guard = match self.requests.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        guard.insert(request_id.to_string(), token.clone());
-        token
-    }
-
-    fn cancel(&self, request_id: &str) {
-        let token = {
-            let guard = match self.requests.lock() {
-                Ok(guard) => guard,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            guard.get(request_id).cloned()
-        };
-        if let Some(token) = token {
-            token.cancel();
+fn is_loopback_url_host(url: &Url) -> bool {
+    match url.host() {
+        Some(Host::Domain(domain)) => {
+            let normalized = domain.trim_end_matches('.');
+            normalized.eq_ignore_ascii_case("localhost")
         }
-    }
-
-    fn remove(&self, request_id: &str) {
-        let mut guard = match self.requests.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        guard.remove(request_id);
+        Some(Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
     }
 }
 
-struct RequestCleanupGuard<'a> {
-    state: &'a LlmChatState,
-    request_id: String,
-}
-
-impl Drop for RequestCleanupGuard<'_> {
-    fn drop(&mut self) {
-        self.state.remove(&self.request_id);
-    }
-}
-
-/// 校验并归一化 OpenAI 兼容的 `/chat/completions` 接口地址
+/// 使用 `url::Url` 严格校验并归一化 OpenAI 兼容 `/chat/completions` 地址
 pub fn normalize_chat_completions_url(base_url: &str) -> Result<String, String> {
     let trimmed = base_url.trim();
     if trimmed.is_empty() {
         return Err("请先在设置中填写大模型接口地址（Base URL）".to_string());
     }
-    let lower = trimmed.to_ascii_lowercase();
-    if !lower.starts_with("http://") && !lower.starts_with("https://") {
-        return Err("Base URL 必须以 http:// 或 https:// 开头".to_string());
+
+    let mut parsed =
+        Url::parse(trimmed).map_err(|_| "大模型接口地址格式无效，请检查 Base URL".to_string())?;
+
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("Base URL 不允许包含用户名或密码信息".to_string());
     }
-    let cleaned = trimmed.trim_end_matches('/');
-    if cleaned.to_ascii_lowercase().ends_with("/chat/completions") {
-        Ok(cleaned.to_string())
-    } else {
-        Ok(format!("{cleaned}/chat/completions"))
+    if parsed.fragment().is_some() {
+        return Err("Base URL 不允许包含 # 片段标识".to_string());
     }
+    if parsed.host().is_none() {
+        return Err("Base URL 缺少有效的主机名".to_string());
+    }
+
+    match parsed.scheme() {
+        "https" => {}
+        "http" => {
+            if !is_loopback_url_host(&parsed) {
+                return Err(
+                    "远程大模型接口必须使用 https:// 协议（仅本机 localhost / 127.0.0.1 / [::1] 允许 http://）"
+                        .to_string(),
+                );
+            }
+        }
+        _ => {
+            return Err("Base URL 仅支持 https:// 或本机 http:// 协议".to_string());
+        }
+    }
+
+    let mut segments: Vec<String> = parsed
+        .path_segments()
+        .map(|iter| {
+            iter.filter(|seg| !seg.is_empty())
+                .map(|seg| seg.to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let ends_with_chat_completions = segments.len() >= 2
+        && segments[segments.len() - 2].eq_ignore_ascii_case("chat")
+        && segments[segments.len() - 1].eq_ignore_ascii_case("completions");
+    if !ends_with_chat_completions {
+        segments.push("chat".to_string());
+        segments.push("completions".to_string());
+    }
+    let next_path = format!("/{}", segments.join("/"));
+    parsed.set_path(&next_path);
+
+    Ok(parsed.to_string())
+}
+
+/// 构建防 SSRF / 防降级重定向策略：禁止跨主机携带凭据与 HTTPS 降级为 HTTP
+fn build_redirect_policy(initial_url: &Url) -> reqwest::redirect::Policy {
+    let initial_scheme = initial_url.scheme().to_string();
+    let initial_host = initial_url.host_str().map(|h| h.to_ascii_lowercase());
+    let initial_port = initial_url.port_or_known_default();
+
+    reqwest::redirect::Policy::custom(move |attempt| {
+        if attempt.previous().len() >= 5 {
+            return attempt.error("重定向次数过多");
+        }
+        let next = attempt.url();
+        if initial_scheme == "https" && next.scheme() != "https" {
+            return attempt.error("禁止从 HTTPS 重定向降级到 HTTP");
+        }
+        let next_host = next.host_str().map(|h| h.to_ascii_lowercase());
+        let next_port = next.port_or_known_default();
+        if next_host != initial_host || next_port != initial_port {
+            return attempt.error("禁止跨主机重定向请求");
+        }
+        attempt.follow()
+    })
+}
+
+/// 统一脱敏错误信息：移除 URL、遮蔽 Bearer Token 与明文密钥并限制长度
+pub fn sanitize_error_message(raw: &str, api_key: &str) -> String {
+    let mut cleaned = strip_http_urls(raw);
+    cleaned = mask_bearer_tokens(&cleaned);
+
+    let trimmed_key = api_key.trim();
+    if !trimmed_key.is_empty() {
+        cleaned = cleaned.replace(trimmed_key, "***");
+    }
+
+    let single_line = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    if single_line.is_empty() {
+        return "请求失败，请检查大模型接口配置".to_string();
+    }
+    summarize_reply_for_bubble(&single_line, ERROR_MESSAGE_MAX_CHARS)
+}
+
+fn strip_http_urls(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while !rest.is_empty() {
+        let lower = rest.to_ascii_lowercase();
+        let next_http = lower.find("http://");
+        let next_https = lower.find("https://");
+        let pos = match (next_http, next_https) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
+        let Some(idx) = pos else {
+            out.push_str(rest);
+            break;
+        };
+        out.push_str(&rest[..idx]);
+        out.push_str("[接口地址]");
+        let after = &rest[idx..];
+        let end = after
+            .find(|c: char| {
+                c.is_whitespace() || matches!(c, ')' | ']' | '}' | '"' | '\'' | ',' | '，' | '。')
+            })
+            .unwrap_or(after.len());
+        rest = &after[end..];
+    }
+    out
+}
+
+fn mask_bearer_tokens(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while !rest.is_empty() {
+        let lower = rest.to_ascii_lowercase();
+        let Some(idx) = lower.find("bearer ") else {
+            out.push_str(rest);
+            break;
+        };
+        out.push_str(&rest[..idx]);
+        out.push_str("Bearer ***");
+        let after = &rest[idx + "bearer ".len()..];
+        let after_trimmed = after.trim_start();
+        let token_end = after_trimmed
+            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ';' | ')'))
+            .unwrap_or(after_trimmed.len());
+        rest = &after_trimmed[token_end..];
+    }
+    out
 }
 
 /// 将模型回复整理为单行精简摘要（不超过指定字符数），用于主窗口气泡联动展示
@@ -178,39 +402,141 @@ pub fn summarize_reply_for_bubble(text: &str, max_chars: usize) -> String {
     format!("{prefix}…")
 }
 
-/// SSE 单行解析结果
-#[derive(Debug, PartialEq, Eq)]
-enum SseLineAction {
-    Ignore,
-    Done,
-    Delta(String),
+/// 严格式 SSE 帧解析状态机（按空行 `\n\n` / `\r\n\r\n` 分帧，支持多行 `data:` 合并）
+#[derive(Debug, Default)]
+struct SseFrameDecoder {
+    raw_buf: Vec<u8>,
+    event_data_lines: Vec<String>,
+    saw_done: bool,
+    saw_finish_reason: bool,
 }
 
-/// 解析单行 SSE 文本（仅处理 `data:` 行）
-fn parse_sse_line(raw_line: &str) -> SseLineAction {
-    let line = raw_line.trim_end_matches('\r').trim();
-    if line.is_empty() || line.starts_with(':') {
-        return SseLineAction::Ignore;
-    }
-    let Some(payload) = line.strip_prefix("data:") else {
-        return SseLineAction::Ignore;
-    };
-    let payload = payload.trim();
-    if payload.is_empty() {
-        return SseLineAction::Ignore;
-    }
-    if payload == "[DONE]" {
-        return SseLineAction::Done;
-    }
-    let Ok(json_val) = serde_json::from_str::<Value>(payload) else {
-        return SseLineAction::Ignore;
-    };
-    if let Some(delta) = extract_delta_content(&json_val) {
-        if !delta.is_empty() {
-            return SseLineAction::Delta(delta);
+#[derive(Debug, PartialEq, Eq)]
+enum SseEventOutcome {
+    Delta(String),
+    Done,
+    Error(String),
+}
+
+impl SseFrameDecoder {
+    fn push_bytes(&mut self, bytes: &[u8]) -> Result<Vec<SseEventOutcome>, String> {
+        if self.raw_buf.len().saturating_add(bytes.len()) > MAX_SSE_EVENT_BYTES {
+            return Err("单条流式事件数据超出 256 KB 限制".to_string());
         }
+        self.raw_buf.extend_from_slice(bytes);
+
+        let mut outcomes = Vec::new();
+        while let Some(nl_pos) = self.raw_buf.iter().position(|&b| b == b'\n') {
+            let line_bytes: Vec<u8> = self.raw_buf.drain(..=nl_pos).collect();
+            let line = String::from_utf8_lossy(&line_bytes);
+            let clean = line.trim_end_matches(['\r', '\n']);
+
+            if clean.is_empty() {
+                if let Some(outcome) = self.flush_event() {
+                    let is_terminal = matches!(outcome, SseEventOutcome::Done | SseEventOutcome::Error(_));
+                    outcomes.push(outcome);
+                    if is_terminal {
+                        return Ok(outcomes);
+                    }
+                }
+            } else {
+                self.consume_line(clean)?;
+            }
+        }
+        Ok(outcomes)
     }
-    SseLineAction::Ignore
+
+    fn finish_eof(&mut self) -> Result<Vec<SseEventOutcome>, String> {
+        let mut outcomes = Vec::new();
+        if !self.raw_buf.is_empty() {
+            let tail = String::from_utf8_lossy(&self.raw_buf).into_owned();
+            self.raw_buf.clear();
+            let clean = tail.trim_end_matches(['\r', '\n']);
+            if !clean.is_empty() {
+                self.consume_line(clean)?;
+            }
+        }
+        if let Some(outcome) = self.flush_event() {
+            outcomes.push(outcome);
+        }
+        Ok(outcomes)
+    }
+
+    fn consume_line(&mut self, line: &str) -> Result<(), String> {
+        if line.starts_with(':') {
+            return Ok(());
+        }
+        if let Some(rest) = line.strip_prefix("data:") {
+            let data = rest.strip_prefix(' ').unwrap_or(rest);
+            let pending_bytes: usize = self.event_data_lines.iter().map(|s| s.len() + 1).sum();
+            if pending_bytes.saturating_add(data.len()) > MAX_SSE_EVENT_BYTES {
+                return Err("单条流式事件缓冲超出 256 KB 限制".to_string());
+            }
+            self.event_data_lines.push(data.to_string());
+        }
+        Ok(())
+    }
+
+    fn flush_event(&mut self) -> Option<SseEventOutcome> {
+        if self.event_data_lines.is_empty() {
+            return None;
+        }
+        let payload = self.event_data_lines.join("\n");
+        self.event_data_lines.clear();
+
+        let trimmed = payload.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        if trimmed == "[DONE]" {
+            self.saw_done = true;
+            return Some(SseEventOutcome::Done);
+        }
+
+        let Ok(json_val) = serde_json::from_str::<Value>(trimmed) else {
+            return None;
+        };
+
+        if let Some(err_msg) = extract_json_error_message(&json_val) {
+            return Some(SseEventOutcome::Error(err_msg));
+        }
+
+        if let Some(choice) = json_val.get("choices").and_then(|c| c.get(0)) {
+            if choice
+                .get("finish_reason")
+                .and_then(Value::as_str)
+                .is_some_and(|r| !r.is_empty())
+            {
+                self.saw_finish_reason = true;
+            }
+        }
+
+        if let Some(delta) = extract_delta_content(&json_val) {
+            if !delta.is_empty() {
+                return Some(SseEventOutcome::Delta(delta));
+            }
+        }
+        None
+    }
+}
+
+fn extract_json_error_message(val: &Value) -> Option<String> {
+    if let Some(err_obj) = val.get("error") {
+        if let Some(msg) = err_obj.get("message").and_then(Value::as_str) {
+            let trimmed = msg.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+        if let Some(msg) = err_obj.as_str() {
+            let trimmed = msg.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+        return Some("上游模型服务返回未知错误".to_string());
+    }
+    None
 }
 
 fn extract_delta_content(val: &Value) -> Option<String> {
@@ -232,31 +558,35 @@ fn extract_delta_content(val: &Value) -> Option<String> {
     None
 }
 
-fn extract_non_stream_content(val: &Value) -> Option<String> {
-    val.get("choices")?
-        .get(0)?
-        .get("message")?
-        .get("content")?
-        .as_str()
-        .map(|s| s.to_string())
+fn extract_non_stream_content(val: &Value) -> Result<String, String> {
+    let choices = val
+        .get("choices")
+        .and_then(Value::as_array)
+        .filter(|arr| !arr.is_empty())
+        .ok_or_else(|| "模型响应格式异常：缺少有效的 choices 字段".to_string())?;
+    let content = choices[0]
+        .get("message")
+        .and_then(|m| m.get("content"))
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    Ok(content.to_string())
 }
 
-fn extract_api_error_message(body: &str, status_code: u16) -> String {
+fn extract_api_error_message(body: &str, status_code: u16, api_key: &str) -> String {
     if let Ok(json_val) = serde_json::from_str::<Value>(body) {
-        if let Some(msg) = json_val
-            .get("error")
-            .and_then(|err| err.get("message"))
-            .and_then(Value::as_str)
-        {
-            let trimmed = msg.trim();
-            if !trimmed.is_empty() {
-                return format!("接口返回错误（HTTP {status_code}）：{trimmed}");
-            }
+        if let Some(msg) = extract_json_error_message(&json_val) {
+            return format!(
+                "接口返回错误（HTTP {status_code}）：{}",
+                sanitize_error_message(&msg, api_key)
+            );
         }
         if let Some(msg) = json_val.get("message").and_then(Value::as_str) {
             let trimmed = msg.trim();
             if !trimmed.is_empty() {
-                return format!("接口返回错误（HTTP {status_code}）：{trimmed}");
+                return format!(
+                    "接口返回错误（HTTP {status_code}）：{}",
+                    sanitize_error_message(trimmed, api_key)
+                );
             }
         }
     }
@@ -270,7 +600,8 @@ fn emit_chat_delta(
     done: bool,
     error: Option<String>,
 ) {
-    let _ = app.emit(
+    let _ = app.emit_to(
+        "chat",
         "pet:chat-delta",
         ChatDeltaEvent {
             request_id: request_id.to_string(),
@@ -281,50 +612,140 @@ fn emit_chat_delta(
     );
 }
 
+enum ReadBodyOutcome {
+    Completed(Vec<u8>),
+    Cancelled,
+}
+
+/// 可取消且带字节上限的响应体读取器（用于错误体与非流式 JSON 正文）
+async fn read_body_limited_cancellable(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+    cancel_token: Option<&CancelToken>,
+    truncate_on_limit: bool,
+) -> Result<ReadBodyOutcome, String> {
+    let mut buf = Vec::new();
+    loop {
+        if let Some(token) = cancel_token {
+            if token.is_cancelled() {
+                return Ok(ReadBodyOutcome::Cancelled);
+            }
+        }
+
+        let chunk_res = match cancel_token {
+            Some(token) => match race_with_cancel(token, response.chunk()).await {
+                Some(res) => res,
+                None => return Ok(ReadBodyOutcome::Cancelled),
+            },
+            None => response.chunk().await,
+        };
+
+        let chunk_opt = chunk_res.map_err(|err| err.without_url().to_string())?;
+        let Some(chunk) = chunk_opt else {
+            return Ok(ReadBodyOutcome::Completed(buf));
+        };
+
+        if buf.len().saturating_add(chunk.len()) > max_bytes {
+            if truncate_on_limit {
+                let remain = max_bytes.saturating_sub(buf.len());
+                buf.extend_from_slice(&chunk[..remain]);
+                return Ok(ReadBodyOutcome::Completed(buf));
+            }
+            return Err(format!(
+                "响应内容超出 {} KB 长度限制",
+                max_bytes / 1024
+            ));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+}
+
+/// 构造请求消息数组，限制历史最多 20 条且总输入字节不超过 64 KB
 fn build_chat_payload_messages(
     system_prompt: &str,
     history: &[ChatRequestMessage],
-) -> Vec<Value> {
-    let mut payload = Vec::new();
+) -> Result<Vec<Value>, String> {
     let trimmed_prompt = system_prompt.trim();
+    let mut total_bytes = trimmed_prompt.len();
+    if total_bytes > MAX_INPUT_BYTES {
+        return Err("角色人设内容超出 64 KB 长度限制".to_string());
+    }
+
+    let start = history.len().saturating_sub(MAX_HISTORY_MESSAGES);
+    let filtered: Vec<&ChatRequestMessage> = history[start..]
+        .iter()
+        .filter(|msg| {
+            let role = msg.role.trim();
+            (role == "user" || role == "assistant") && !msg.content.trim().is_empty()
+        })
+        .collect();
+
+    // 从最新消息逆序计入预算，确保单条超限直接拒绝，过长旧历史优雅裁剪
+    let mut selected_rev = Vec::with_capacity(filtered.len());
+    for (idx_from_end, msg) in filtered.iter().rev().enumerate() {
+        let msg_bytes = msg.content.len();
+        if total_bytes.saturating_add(msg_bytes) > MAX_INPUT_BYTES {
+            if idx_from_end == 0 {
+                return Err("单次发送的对话内容超出 64 KB 限制，请精简后再试".to_string());
+            }
+            break;
+        }
+        total_bytes += msg_bytes;
+        selected_rev.push(*msg);
+    }
+
+    let mut payload = Vec::with_capacity(selected_rev.len() + 1);
     if !trimmed_prompt.is_empty() {
         payload.push(json!({
             "role": "system",
             "content": trimmed_prompt,
         }));
     }
-    let start = history.len().saturating_sub(MAX_HISTORY_MESSAGES);
-    for msg in &history[start..] {
-        let role = msg.role.trim();
-        if role != "user" && role != "assistant" {
-            continue;
-        }
-        if msg.content.trim().is_empty() {
-            continue;
-        }
+    for msg in selected_rev.into_iter().rev() {
         payload.push(json!({
-            "role": role,
+            "role": msg.role.trim(),
             "content": msg.content,
         }));
     }
-    payload
+    Ok(payload)
 }
 
-/// 发起流式或非流式 AI 对话请求，实时通过 `pet:chat-delta` 推送增量内容
+/// 发起流式或非流式 AI 对话请求，实时通过 `pet:chat-delta` 定向推送到 `chat` 窗口
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn send_llm_chat(
     request_id: String,
+    pet_id: String,
+    expected_revision: Option<u64>,
     messages: Vec<ChatRequestMessage>,
+    window: WebviewWindow,
     app: AppHandle,
     pet_state: State<'_, PetWindowState>,
     chat_state: State<'_, LlmChatState>,
 ) -> Result<String, String> {
-    let settings = pet_state.snapshot_settings();
+    ensure_window_label(&window, &["chat"])?;
+
+    let req_id_trimmed = request_id.trim().to_string();
+    if req_id_trimmed.is_empty() {
+        return Err("请求 ID 不能为空".to_string());
+    }
+
+    let (settings, _current_revision, start_llm_revision) = pet_state.snapshot_with_revisions();
+    if settings.pet_id != pet_id {
+        return Err("当前宠物角色已切换，请刷新后重试".to_string());
+    }
+    if let Some(expected_rev) = expected_revision {
+        if expected_rev < start_llm_revision {
+            return Err("AI 对话配置已更新，请重新发送消息".to_string());
+        }
+    }
+
     if !settings.llm.enabled {
         return Err("AI 对话功能尚未启用，请先在设置中开启".to_string());
     }
 
     let endpoint = normalize_chat_completions_url(&settings.llm.base_url)?;
+    let parsed_endpoint = Url::parse(&endpoint).map_err(|_| "大模型接口地址无效".to_string())?;
     let model = settings.llm.model.trim().to_string();
     if model.is_empty() {
         return Err("请先在设置中填写模型名称（Model）".to_string());
@@ -336,46 +757,134 @@ pub async fn send_llm_chat(
         settings.llm.system_prompt.trim().to_string()
     };
 
-    let payload_messages = build_chat_payload_messages(&system_prompt, &messages);
-    let cancel_token = chat_state.register(&request_id);
+    let payload_messages = build_chat_payload_messages(&system_prompt, &messages)?;
+
+    let _permit = chat_state
+        .concurrency
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| "当前并发对话请求过多，请等待上一条回复完成".to_string())?;
+
+    let cancel_token = match chat_state.register(&req_id_trimmed)? {
+        RegisterTokenResult::Active(token) => token,
+        RegisterTokenResult::AlreadyCancelled => {
+            emit_chat_delta(&app, &req_id_trimmed, String::new(), true, None);
+            return Ok(String::new());
+        }
+    };
     let _cleanup = RequestCleanupGuard {
         state: &chat_state,
-        request_id: request_id.clone(),
+        request_id: req_id_trimmed.clone(),
+        token: cancel_token.clone(),
     };
 
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(CONNECT_TIMEOUT_SECS))
         .read_timeout(Duration::from_secs(STREAM_READ_TIMEOUT_SECS))
+        .redirect(build_redirect_policy(&parsed_endpoint))
         .build()
-        .map_err(|err| format!("初始化 HTTP 客户端失败: {err}"))?;
+        .map_err(|err| sanitize_error_message(&format!("初始化 HTTP 客户端失败: {err}"), &api_key))?;
 
-    let mut request = client.post(&endpoint).json(&json!({
+    let chat_fut = execute_chat_request(
+        &client,
+        &endpoint,
+        &model,
+        &api_key,
+        payload_messages,
+        &req_id_trimmed,
+        &cancel_token,
+        &app,
+    );
+
+    let result = match tokio::time::timeout(Duration::from_secs(TOTAL_CHAT_TIMEOUT_SECS), chat_fut)
+        .await
+    {
+        Ok(res) => res,
+        Err(_) => {
+            let msg = "本次对话请求总耗时超过 180 秒，已自动中断".to_string();
+            emit_chat_delta(&app, &req_id_trimmed, String::new(), true, Some(msg.clone()));
+            Err(msg)
+        }
+    }?;
+
+    if !cancel_token.is_cancelled() && !result.trim().is_empty() {
+        let (latest_settings, _rev, latest_llm_rev) = pet_state.snapshot_with_revisions();
+        if latest_settings.pet_id == pet_id && latest_llm_rev == start_llm_revision {
+            let summary = summarize_reply_for_bubble(&result, BUBBLE_SUMMARY_MAX_CHARS);
+            if !summary.is_empty() {
+                let _ = app.emit_to(
+                    "main",
+                    "pet:chat-reply-bubble",
+                    ChatReplyBubbleEvent {
+                        pet_id,
+                        request_id: req_id_trimmed,
+                        preview: summary,
+                    },
+                );
+            }
+        }
+    }
+
+    Ok(result)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_chat_request(
+    client: &reqwest::Client,
+    endpoint: &str,
+    model: &str,
+    api_key: &str,
+    payload_messages: Vec<Value>,
+    request_id: &str,
+    cancel_token: &CancelToken,
+    app: &AppHandle,
+) -> Result<String, String> {
+    let mut request = client.post(endpoint).json(&json!({
         "model": model,
         "messages": payload_messages,
         "stream": true,
     }));
     if !api_key.is_empty() {
-        request = request.bearer_auth(&api_key);
+        request = request.bearer_auth(api_key);
     }
 
-    let response = match race_with_cancel(&cancel_token, request.send()).await {
+    let response = match race_with_cancel(cancel_token, request.send()).await {
         None => {
-            emit_chat_delta(&app, &request_id, String::new(), true, None);
+            emit_chat_delta(app, request_id, String::new(), true, None);
             return Ok(String::new());
         }
         Some(Ok(resp)) => resp,
         Some(Err(err)) => {
-            let msg = format!("连接大模型接口失败: {err}");
-            emit_chat_delta(&app, &request_id, String::new(), true, Some(msg.clone()));
+            let msg = sanitize_error_message(&format!("连接大模型接口失败: {}", err.without_url()), api_key);
+            emit_chat_delta(app, request_id, String::new(), true, Some(msg.clone()));
             return Err(msg);
         }
     };
 
     let status = response.status();
     if !status.is_success() {
-        let body = response.text().await.unwrap_or_default();
-        let msg = extract_api_error_message(&body, status.as_u16());
-        emit_chat_delta(&app, &request_id, String::new(), true, Some(msg.clone()));
+        let body_bytes = match read_body_limited_cancellable(
+            response,
+            MAX_ERROR_BODY_BYTES,
+            Some(cancel_token),
+            true,
+        )
+        .await
+        {
+            Ok(ReadBodyOutcome::Completed(bytes)) => bytes,
+            Ok(ReadBodyOutcome::Cancelled) => {
+                emit_chat_delta(app, request_id, String::new(), true, None);
+                return Ok(String::new());
+            }
+            Err(err) => {
+                let msg = sanitize_error_message(&format!("读取错误响应失败: {err}"), api_key);
+                emit_chat_delta(app, request_id, String::new(), true, Some(msg.clone()));
+                return Err(msg);
+            }
+        };
+        let body_text = String::from_utf8_lossy(&body_bytes);
+        let msg = extract_api_error_message(&body_text, status.as_u16(), api_key);
+        emit_chat_delta(app, request_id, String::new(), true, Some(msg.clone()));
         return Err(msg);
     }
 
@@ -390,20 +899,23 @@ pub async fn send_llm_chat(
 
     if is_sse {
         let mut response = response;
-        let mut raw_buf: Vec<u8> = Vec::new();
-        let mut stream_done = false;
+        let mut decoder = SseFrameDecoder::default();
+        let mut stream_terminated = false;
 
-        while !stream_done {
+        while !stream_terminated {
             if cancel_token.is_cancelled() {
                 break;
             }
 
-            let chunk_opt = match race_with_cancel(&cancel_token, response.chunk()).await {
+            let chunk_opt = match race_with_cancel(cancel_token, response.chunk()).await {
                 None => break,
                 Some(Ok(chunk)) => chunk,
                 Some(Err(err)) => {
-                    let msg = format!("读取流式响应失败: {err}");
-                    emit_chat_delta(&app, &request_id, String::new(), true, Some(msg.clone()));
+                    let msg = sanitize_error_message(
+                        &format!("读取流式响应失败: {}", err.without_url()),
+                        api_key,
+                    );
+                    emit_chat_delta(app, request_id, String::new(), true, Some(msg.clone()));
                     return Err(msg);
                 }
             };
@@ -411,123 +923,186 @@ pub async fn send_llm_chat(
             let Some(chunk) = chunk_opt else {
                 break;
             };
-            raw_buf.extend_from_slice(&chunk);
 
-            // 仅切分到最后一个换行符为止，保证跨块多字节 UTF-8 字符完整性
-            if let Some(last_nl) = raw_buf.iter().rposition(|&b| b == b'\n') {
-                let complete_bytes: Vec<u8> = raw_buf.drain(..=last_nl).collect();
-                let text = String::from_utf8_lossy(&complete_bytes);
-                for line in text.split('\n') {
-                    if cancel_token.is_cancelled() {
-                        stream_done = true;
+            let outcomes = match decoder.push_bytes(&chunk) {
+                Ok(outcomes) => outcomes,
+                Err(err) => {
+                    let msg = sanitize_error_message(&err, api_key);
+                    emit_chat_delta(app, request_id, String::new(), true, Some(msg.clone()));
+                    return Err(msg);
+                }
+            };
+
+            for outcome in outcomes {
+                if cancel_token.is_cancelled() {
+                    stream_terminated = true;
+                    break;
+                }
+                match outcome {
+                    SseEventOutcome::Done => {
+                        stream_terminated = true;
                         break;
                     }
-                    match parse_sse_line(line) {
-                        SseLineAction::Ignore => {}
-                        SseLineAction::Done => {
-                            stream_done = true;
-                            break;
+                    SseEventOutcome::Error(err_msg) => {
+                        let msg = sanitize_error_message(&format!("模型流式输出异常：{err_msg}"), api_key);
+                        emit_chat_delta(app, request_id, String::new(), true, Some(msg.clone()));
+                        return Err(msg);
+                    }
+                    SseEventOutcome::Delta(delta) => {
+                        if full_reply.len().saturating_add(delta.len()) > MAX_STREAM_REPLY_BYTES {
+                            let msg = "模型单次回复超出 128 KB 上限，已截断停止".to_string();
+                            emit_chat_delta(app, request_id, String::new(), true, Some(msg.clone()));
+                            return Err(msg);
                         }
-                        SseLineAction::Delta(delta) => {
-                            full_reply.push_str(&delta);
-                            emit_chat_delta(&app, &request_id, delta, false, None);
-                        }
+                        full_reply.push_str(&delta);
+                        emit_chat_delta(app, request_id, delta, false, None);
                     }
                 }
             }
         }
 
-        if !stream_done && !cancel_token.is_cancelled() && !raw_buf.is_empty() {
-            let text = String::from_utf8_lossy(&raw_buf);
-            for line in text.split('\n') {
-                match parse_sse_line(line) {
-                    SseLineAction::Ignore => {}
-                    SseLineAction::Done => break,
-                    SseLineAction::Delta(delta) => {
+        if !cancel_token.is_cancelled() && !stream_terminated {
+            let tail_outcomes = match decoder.finish_eof() {
+                Ok(outcomes) => outcomes,
+                Err(err) => {
+                    let msg = sanitize_error_message(&err, api_key);
+                    emit_chat_delta(app, request_id, String::new(), true, Some(msg.clone()));
+                    return Err(msg);
+                }
+            };
+            for outcome in tail_outcomes {
+                match outcome {
+                    SseEventOutcome::Done => {
+                        stream_terminated = true;
+                    }
+                    SseEventOutcome::Error(err_msg) => {
+                        let msg = sanitize_error_message(&format!("模型流式输出异常：{err_msg}"), api_key);
+                        emit_chat_delta(app, request_id, String::new(), true, Some(msg.clone()));
+                        return Err(msg);
+                    }
+                    SseEventOutcome::Delta(delta) => {
+                        if full_reply.len().saturating_add(delta.len()) > MAX_STREAM_REPLY_BYTES {
+                            let msg = "模型单次回复超出 128 KB 上限，已截断停止".to_string();
+                            emit_chat_delta(app, request_id, String::new(), true, Some(msg.clone()));
+                            return Err(msg);
+                        }
                         full_reply.push_str(&delta);
-                        emit_chat_delta(&app, &request_id, delta, false, None);
+                        emit_chat_delta(app, request_id, delta, false, None);
                     }
                 }
+            }
+
+            if !stream_terminated && !decoder.saw_done && !decoder.saw_finish_reason {
+                let msg = "流式响应未正常结束，连接提前中断".to_string();
+                emit_chat_delta(app, request_id, String::new(), true, Some(msg.clone()));
+                return Err(msg);
             }
         }
     } else {
-        let body = match race_with_cancel(&cancel_token, response.text()).await {
-            Some(Ok(text)) => text,
-            Some(Err(err)) => {
-                let msg = format!("读取大模型响应失败: {err}");
-                emit_chat_delta(&app, &request_id, String::new(), true, Some(msg.clone()));
-                return Err(msg);
-            }
-            None => {
-                emit_chat_delta(&app, &request_id, String::new(), true, None);
+        let body_bytes = match read_body_limited_cancellable(
+            response,
+            MAX_NON_STREAM_BODY_BYTES,
+            Some(cancel_token),
+            false,
+        )
+        .await
+        {
+            Ok(ReadBodyOutcome::Completed(bytes)) => bytes,
+            Ok(ReadBodyOutcome::Cancelled) => {
+                emit_chat_delta(app, request_id, String::new(), true, None);
                 return Ok(String::new());
+            }
+            Err(err) => {
+                let msg = sanitize_error_message(&format!("读取大模型响应失败: {err}"), api_key);
+                emit_chat_delta(app, request_id, String::new(), true, Some(msg.clone()));
+                return Err(msg);
             }
         };
 
         if !cancel_token.is_cancelled() {
+            let body = String::from_utf8_lossy(&body_bytes);
             let json_val: Value = match serde_json::from_str(&body) {
                 Ok(val) => val,
                 Err(err) => {
-                    let msg = format!("解析大模型响应 JSON 失败: {err}");
-                    emit_chat_delta(&app, &request_id, String::new(), true, Some(msg.clone()));
+                    let msg = sanitize_error_message(&format!("解析大模型响应 JSON 失败: {err}"), api_key);
+                    emit_chat_delta(app, request_id, String::new(), true, Some(msg.clone()));
                     return Err(msg);
                 }
             };
-            if let Some(err_msg) = json_val
-                .get("error")
-                .and_then(|e| e.get("message"))
-                .and_then(Value::as_str)
-            {
-                let msg = format!("接口返回错误：{err_msg}");
-                emit_chat_delta(&app, &request_id, String::new(), true, Some(msg.clone()));
+            if let Some(err_msg) = extract_json_error_message(&json_val) {
+                let msg = sanitize_error_message(&format!("接口返回错误：{err_msg}"), api_key);
+                emit_chat_delta(app, request_id, String::new(), true, Some(msg.clone()));
                 return Err(msg);
             }
-            if let Some(content) = extract_non_stream_content(&json_val) {
-                if !content.is_empty() {
-                    full_reply.push_str(&content);
-                    emit_chat_delta(&app, &request_id, content, false, None);
+            let content = match extract_non_stream_content(&json_val) {
+                Ok(c) => c,
+                Err(err) => {
+                    emit_chat_delta(app, request_id, String::new(), true, Some(err.clone()));
+                    return Err(err);
                 }
+            };
+            if content.len() > MAX_STREAM_REPLY_BYTES {
+                let msg = "模型单次回复超出 128 KB 上限".to_string();
+                emit_chat_delta(app, request_id, String::new(), true, Some(msg.clone()));
+                return Err(msg);
+            }
+            if !content.is_empty() {
+                full_reply.push_str(&content);
+                emit_chat_delta(app, request_id, content, false, None);
             }
         }
     }
 
-    emit_chat_delta(&app, &request_id, String::new(), true, None);
-
-    if !cancel_token.is_cancelled() && !full_reply.trim().is_empty() {
-        let summary = summarize_reply_for_bubble(&full_reply, BUBBLE_SUMMARY_MAX_CHARS);
-        if !summary.is_empty() {
-            let _ = app.emit("pet:chat-reply-bubble", summary);
-        }
-    }
-
+    emit_chat_delta(app, request_id, String::new(), true, None);
     Ok(full_reply)
 }
 
-/// 取消指定 requestId 的流式对话请求
+/// 取消指定 requestId 的流式对话请求（仅允许 `chat` 窗口调用）
 #[tauri::command]
-pub fn cancel_llm_chat(request_id: String, chat_state: State<'_, LlmChatState>) {
-    chat_state.cancel(&request_id);
+pub fn cancel_llm_chat(
+    request_id: String,
+    window: WebviewWindow,
+    chat_state: State<'_, LlmChatState>,
+) -> Result<(), String> {
+    ensure_window_label(&window, &["chat"])?;
+    let trimmed = request_id.trim();
+    if !trimmed.is_empty() {
+        chat_state.cancel(trimmed);
+    }
+    Ok(())
 }
 
-/// 使用轻量非流式请求测试大模型接口连通性
+/// 使用轻量非流式请求测试大模型接口连通性（仅允许 `settings` 窗口调用；`apiKey` 为 `None` 时复用后端已存密钥）
 #[tauri::command]
 pub async fn test_llm_connection(
     base_url: String,
     model: String,
-    api_key: String,
+    api_key: Option<String>,
+    window: WebviewWindow,
+    pet_state: State<'_, PetWindowState>,
 ) -> Result<LlmTestResult, String> {
+    ensure_window_label(&window, &["settings"])?;
+
     let endpoint = normalize_chat_completions_url(&base_url)?;
+    let parsed_endpoint = Url::parse(&endpoint).map_err(|_| "大模型接口地址无效".to_string())?;
     let model_name = model.trim().to_string();
     if model_name.is_empty() {
         return Err("请先填写模型名称（Model）".to_string());
     }
-    let key = api_key.trim().to_string();
+
+    let effective_key = match api_key {
+        Some(raw) => raw.trim().to_string(),
+        None => pet_state.snapshot_settings().llm.api_key.trim().to_string(),
+    };
 
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(TEST_TIMEOUT_SECS))
         .timeout(Duration::from_secs(TEST_TIMEOUT_SECS))
+        .redirect(build_redirect_policy(&parsed_endpoint))
         .build()
-        .map_err(|err| format!("初始化 HTTP 客户端失败: {err}"))?;
+        .map_err(|err| {
+            sanitize_error_message(&format!("初始化 HTTP 客户端失败: {err}"), &effective_key)
+        })?;
 
     let start = Instant::now();
     let mut request = client.post(&endpoint).json(&json!({
@@ -541,35 +1116,53 @@ pub async fn test_llm_connection(
         "max_tokens": 16,
         "stream": false,
     }));
-    if !key.is_empty() {
-        request = request.bearer_auth(&key);
+    if !effective_key.is_empty() {
+        request = request.bearer_auth(&effective_key);
     }
 
     let response = request
         .send()
         .await
-        .map_err(|err| format!("连接测试失败: {err}"))?;
+        .map_err(|err| sanitize_error_message(&format!("连接测试失败: {}", err.without_url()), &effective_key))?;
 
     let status = response.status();
-    let body = response
-        .text()
-        .await
-        .map_err(|err| format!("读取测试响应失败: {err}"))?;
-    if !status.is_success() {
-        return Err(extract_api_error_message(&body, status.as_u16()));
-    }
-
-    let json_val: Value =
-        serde_json::from_str(&body).map_err(|err| format!("解析测试响应 JSON 失败: {err}"))?;
-    if let Some(err_msg) = json_val
-        .get("error")
-        .and_then(|e| e.get("message"))
-        .and_then(Value::as_str)
+    let body_bytes = match read_body_limited_cancellable(
+        response,
+        if status.is_success() {
+            MAX_NON_STREAM_BODY_BYTES
+        } else {
+            MAX_ERROR_BODY_BYTES
+        },
+        None,
+        !status.is_success(),
+    )
+    .await
     {
-        return Err(format!("接口返回错误：{err_msg}"));
+        Ok(ReadBodyOutcome::Completed(bytes)) => bytes,
+        Ok(ReadBodyOutcome::Cancelled) => return Err("测试请求被取消".to_string()),
+        Err(err) => {
+            return Err(sanitize_error_message(
+                &format!("读取测试响应失败: {err}"),
+                &effective_key,
+            ))
+        }
+    };
+    let body = String::from_utf8_lossy(&body_bytes);
+
+    if !status.is_success() {
+        return Err(extract_api_error_message(&body, status.as_u16(), &effective_key));
     }
 
-    let reply_raw = extract_non_stream_content(&json_val).unwrap_or_default();
+    let json_val: Value = serde_json::from_str(&body)
+        .map_err(|err| sanitize_error_message(&format!("解析测试响应 JSON 失败: {err}"), &effective_key))?;
+    if let Some(err_msg) = extract_json_error_message(&json_val) {
+        return Err(sanitize_error_message(
+            &format!("接口返回错误：{err_msg}"),
+            &effective_key,
+        ));
+    }
+
+    let reply_raw = extract_non_stream_content(&json_val)?;
     let reply_preview = if reply_raw.trim().is_empty() {
         "连接成功".to_string()
     } else {
@@ -586,46 +1179,157 @@ pub async fn test_llm_connection(
 #[cfg(test)]
 mod tests {
     use super::{
-        normalize_chat_completions_url, parse_sse_line, summarize_reply_for_bubble, SseLineAction,
+        build_chat_payload_messages, extract_non_stream_content, normalize_chat_completions_url,
+        sanitize_error_message, summarize_reply_for_bubble, ChatRequestMessage, LlmChatState,
+        RegisterTokenResult, SseEventOutcome, SseFrameDecoder, MAX_EARLY_CANCELS, MAX_INPUT_BYTES,
     };
+    use serde_json::json;
 
     #[test]
-    fn normalize_chat_completions_url_handles_schemes_and_suffixes() {
+    fn normalize_chat_completions_url_enforces_https_and_loopback_http() {
         assert_eq!(
             normalize_chat_completions_url("https://api.openai.com/v1").unwrap(),
             "https://api.openai.com/v1/chat/completions"
         );
         assert_eq!(
-            normalize_chat_completions_url("  https://api.openai.com/v1///  ").unwrap(),
-            "https://api.openai.com/v1/chat/completions"
+            normalize_chat_completions_url("  https://api.openai.com/v1/?api-version=2024  ")
+                .unwrap(),
+            "https://api.openai.com/v1/chat/completions?api-version=2024"
+        );
+        assert_eq!(
+            normalize_chat_completions_url("http://localhost:11434/v1").unwrap(),
+            "http://localhost:11434/v1/chat/completions"
         );
         assert_eq!(
             normalize_chat_completions_url("http://127.0.0.1:11434/v1/chat/completions/").unwrap(),
             "http://127.0.0.1:11434/v1/chat/completions"
         );
+        assert_eq!(
+            normalize_chat_completions_url("http://[::1]:8080/v1").unwrap(),
+            "http://[::1]:8080/v1/chat/completions"
+        );
 
-        assert!(normalize_chat_completions_url("").is_err());
+        // 拒绝远程 HTTP、userinfo、fragment 与非法协议
+        assert!(normalize_chat_completions_url("http://api.openai.com/v1").is_err());
+        assert!(normalize_chat_completions_url("https://user:pass@api.openai.com/v1").is_err());
+        assert!(normalize_chat_completions_url("https://api.openai.com/v1#frag").is_err());
         assert!(normalize_chat_completions_url("ftp://example.com/v1").is_err());
-        assert!(normalize_chat_completions_url("api.openai.com/v1").is_err());
+        assert!(normalize_chat_completions_url("").is_err());
     }
 
     #[test]
-    fn parse_sse_line_handles_crlf_data_and_done() {
-        assert_eq!(parse_sse_line(""), SseLineAction::Ignore);
-        assert_eq!(parse_sse_line(": keep-alive\r"), SseLineAction::Ignore);
-        assert_eq!(parse_sse_line("event: message\r"), SseLineAction::Ignore);
-        assert_eq!(parse_sse_line("data: [DONE]\r"), SseLineAction::Done);
+    fn sse_frame_decoder_merges_multiline_data_and_detects_errors_and_done() {
+        let mut decoder = SseFrameDecoder::default();
+
+        // 跨块发送带多行 data 的单个事件（甚至拆分 UTF-8 字节）
+        let event1 = b"event: message\r\ndata: {\"choices\":[{\"delta\":\r\ndata: {\"content\":\"\xE4\xBD";
+        let event1_rest = b"\xA0\xE5\xA5\xBD\"}}]}\r\n\r\n";
+        assert!(decoder.push_bytes(event1).unwrap().is_empty());
         assert_eq!(
-            parse_sse_line("data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\r"),
-            SseLineAction::Ignore
+            decoder.push_bytes(event1_rest).unwrap(),
+            vec![SseEventOutcome::Delta("你好".to_string())]
         );
+
+        // 正常 [DONE]
         assert_eq!(
-            parse_sse_line("data: {\"choices\":[{\"delta\":{\"content\":\"你好\"}}]}\r"),
-            SseLineAction::Delta("你好".to_string())
+            decoder.push_bytes(b"data: [DONE]\n\n").unwrap(),
+            vec![SseEventOutcome::Done]
         );
+        assert!(decoder.saw_done);
+
+        // 流内错误对象
+        let mut err_decoder = SseFrameDecoder::default();
+        let outcomes = err_decoder
+            .push_bytes(b"data: {\"error\":{\"message\":\"rate limit\"}}\n\n")
+            .unwrap();
         assert_eq!(
-            parse_sse_line("data:{\"choices\":[{\"delta\":{\"content\":\"世界\"}}]}"),
-            SseLineAction::Delta("世界".to_string())
+            outcomes,
+            vec![SseEventOutcome::Error("rate limit".to_string())]
+        );
+    }
+
+    #[test]
+    fn build_chat_payload_messages_respects_count_and_byte_budget() {
+        let huge = "a".repeat(MAX_INPUT_BYTES + 10);
+        let err = build_chat_payload_messages(
+            "system",
+            &[ChatRequestMessage {
+                role: "user".to_string(),
+                content: huge,
+            }],
+        );
+        assert!(err.is_err());
+
+        let medium = "x".repeat(20 * 1024);
+        let msgs = vec![
+            ChatRequestMessage {
+                role: "user".to_string(),
+                content: medium.clone(),
+            },
+            ChatRequestMessage {
+                role: "assistant".to_string(),
+                content: medium.clone(),
+            },
+            ChatRequestMessage {
+                role: "user".to_string(),
+                content: medium.clone(),
+            },
+            ChatRequestMessage {
+                role: "user".to_string(),
+                content: "最新问题".to_string(),
+            },
+        ];
+        let payload = build_chat_payload_messages("系统人设", &msgs).expect("预算内应裁剪成功");
+        // system + 最多 3 条（第 4 条若超 64 KB 会被裁剪）
+        assert!(payload.len() >= 2 && payload.len() <= 5);
+        assert_eq!(payload.last().unwrap()["content"], "最新问题");
+    }
+
+    #[test]
+    fn chat_state_handles_duplicate_active_and_early_cancels() {
+        let state = LlmChatState::default();
+        let tok1 = match state.register("req-1").unwrap() {
+            RegisterTokenResult::Active(t) => t,
+            RegisterTokenResult::AlreadyCancelled => panic!("不应命中早到取消"),
+        };
+        assert!(state.register("req-1").is_err());
+        state.remove_if_same("req-1", &tok1);
+
+        // 先取消后注册应立即视为已取消
+        state.cancel("req-early");
+        assert!(matches!(
+            state.register("req-early").unwrap(),
+            RegisterTokenResult::AlreadyCancelled
+        ));
+
+        // 超过上限时淘汰最旧早到取消记录
+        for i in 0..(MAX_EARLY_CANCELS + 5) {
+            state.cancel(&format!("early-{i}"));
+        }
+        assert!(matches!(
+            state.register("early-0").unwrap(),
+            RegisterTokenResult::Active(_)
+        ));
+    }
+
+    #[test]
+    fn sanitize_error_message_redacts_urls_and_secrets() {
+        let raw = "error sending request for url (https://secret.example.com/v1/chat/completions): Authorization: Bearer sk-abc12345 failed";
+        let sanitized = sanitize_error_message(raw, "sk-abc12345");
+        assert!(!sanitized.contains("https://secret.example.com"));
+        assert!(!sanitized.contains("sk-abc12345"));
+        assert!(sanitized.contains("[接口地址]"));
+        assert!(sanitized.contains("Bearer ***"));
+    }
+
+    #[test]
+    fn extract_non_stream_content_requires_non_empty_choices() {
+        assert!(extract_non_stream_content(&json!({"choices": []})).is_err());
+        assert!(extract_non_stream_content(&json!({"ok": true})).is_err());
+        assert_eq!(
+            extract_non_stream_content(&json!({"choices": [{"message": {"content": "你好"}}]}))
+                .unwrap(),
+            "你好"
         );
     }
 

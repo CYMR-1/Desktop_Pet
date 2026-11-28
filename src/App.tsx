@@ -129,12 +129,14 @@ export function App() {
   const menuRef = useRef<HTMLDivElement | null>(null);
 
   const currentPetIdRef = useRef<PetId>(petId);
+  const latestRevisionRef = useRef<number>(0);
   const rememberPositionRef = useRef<boolean>(rememberPosition);
   const isDraggingRef = useRef(false);
   const settleTimerRef = useRef<number | null>(null);
   const walkDirectionRef = useRef<-1 | 1>(-1);
   const lastEdgeBounceDirectionRef = useRef<-1 | 1 | null>(null);
   const stopActiveWalkRef = useRef<() => void>(() => {});
+  const cancelAllWalkRef = useRef<() => void>(() => {});
   const ensureWalkScheduledRef = useRef<() => void>(() => {});
   const stateRef = useRef(state);
 
@@ -146,9 +148,13 @@ export function App() {
     setMenuState((prev) => (prev.open ? { ...prev, open: false } : prev));
   }, []);
 
-  /** 将后端加载或广播的配置同步到主宠物窗口状态 */
+  /** 将后端加载或广播的配置同步到主宠物窗口状态（丢弃旧修订号广播） */
   const applySettings = useCallback(
     (nextSettings: AppSettings, silentPetSwitch: boolean) => {
+      if (nextSettings.revision < latestRevisionRef.current) {
+        return;
+      }
+      latestRevisionRef.current = nextSettings.revision;
       setScale(nextSettings.scale);
       setOpacity(nextSettings.opacity);
       setAlwaysOnTop(nextSettings.alwaysOnTop);
@@ -311,11 +317,15 @@ export function App() {
       }
     });
 
-    // 订阅 AI 回复摘要事件，在主宠物气泡同步播报
-    void subscribeChatReplyBubble((preview) => {
-      if (!disposed && preview.trim()) {
+    // 订阅 AI 回复摘要事件，仅在仍为对应角色时在主宠物气泡同步播报
+    void subscribeChatReplyBubble((event) => {
+      if (
+        !disposed &&
+        event.petId === currentPetIdRef.current &&
+        event.preview.trim()
+      ) {
         stopActiveWalkRef.current();
-        sayLine(preview, "happy");
+        sayLine(event.preview, "happy");
       }
     }).then((unlisten) => {
       if (disposed) {
@@ -355,6 +365,7 @@ export function App() {
   useEffect(() => {
     if (!isTauriRuntime() || !autoWalkEnabled || lockPosition || passthroughLocked || menuState.open) {
       stopActiveWalkRef.current = () => {};
+      cancelAllWalkRef.current = () => {};
       ensureWalkScheduledRef.current = () => {};
       setWalkDirection(null);
       setWalking(false);
@@ -444,7 +455,7 @@ export function App() {
       }, waitMs);
     };
 
-    // 封装活跃漫步清理逻辑，供打断、睡眠或结束漫步时立即清除残余定时器
+    // 封装活跃漫步清理逻辑，供打断或结束漫步时清除活跃步进定时器并继续待机排期
     stopActiveWalkRef.current = () => {
       clearActiveWalkTimers();
       setWalkDirection(null);
@@ -452,6 +463,13 @@ export function App() {
       if (!cancelled && !isDraggingRef.current && stateRef.current !== "sleep") {
         scheduleNextWalk();
       }
+    };
+
+    // 彻底清理全部漫步计时器（含 idleWaitTimer），供进入睡眠状态时使用
+    cancelAllWalkRef.current = () => {
+      clearAllWalkTimers();
+      setWalkDirection(null);
+      setWalking(false);
     };
 
     ensureWalkScheduledRef.current = () => {
@@ -475,16 +493,17 @@ export function App() {
       cancelled = true;
       clearAllWalkTimers();
       stopActiveWalkRef.current = () => {};
+      cancelAllWalkRef.current = () => {};
       ensureWalkScheduledRef.current = () => {};
       setWalkDirection(null);
       setWalking(false);
     };
   }, [autoWalkEnabled, lockPosition, menuState.open, passthroughLocked, setWalking, walkSpeed]);
 
-  // 进入睡眠时立即中止残余漫步；从睡眠唤醒回到待机时恢复自主漫步排期
+  // 进入睡眠时立即清理全部漫步计时器；从睡眠唤醒回到待机时恢复自主漫步排期
   useEffect(() => {
     if (state === "sleep") {
-      stopActiveWalkRef.current();
+      cancelAllWalkRef.current();
     } else if (state === "idle") {
       ensureWalkScheduledRef.current();
     }

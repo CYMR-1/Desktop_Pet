@@ -4,7 +4,8 @@ import { getPetCategory, getPetProfile } from "../core/petRegistry";
 import {
   DEFAULT_APP_SETTINGS,
   type AppSettings,
-  type LlmSettings,
+  type AppSettingsPatch,
+  type PublicLlmSettings,
   type SettingsSection,
   type ShortcutActionId,
   type ShortcutStatusItem,
@@ -12,6 +13,7 @@ import {
 } from "../core/types";
 import {
   closeSettingsWindow,
+  consumePendingSettingsSection,
   exitApp,
   getPetVisibility,
   getSettings,
@@ -19,9 +21,10 @@ import {
   isTauriRuntime,
   openChatWindow,
   openConfigDir,
+  patchSettings,
   resetPetPosition,
   resetSettings,
-  saveSettings,
+  saveLlmSettings,
   setShortcutsPaused,
   subscribePetVisibilityChanged,
   subscribeSettingsChanged,
@@ -100,15 +103,123 @@ const SHORTCUT_ITEMS: ShortcutItemMeta[] = [
 const AUTO_SAVE_DEBOUNCE_MS = 120;
 const TOAST_DURATION_MS = 1800;
 
-/** 若配置中的人设为空，则自动补全对应角色的官方默认人设 */
-function resolveEffectiveLlm(llm: LlmSettings, petId: string): LlmSettings {
-  if (llm.systemPrompt.trim()) {
-    return llm;
-  }
+type LlmDirtyField = "enabled" | "baseUrl" | "model" | "apiKey" | "systemPrompt";
+
+interface LlmFormDraft {
+  enabled: boolean;
+  baseUrl: string;
+  model: string;
+  systemPrompt: string;
+}
+
+/** 将脱敏的 LLM 配置转换为表单草稿（人设为空时自动填入当前角色官方人设） */
+function toLlmFormDraft(llm: PublicLlmSettings, petId: string): LlmFormDraft {
   return {
-    ...llm,
-    systemPrompt: getPetProfile(petId).defaultSystemPrompt,
+    enabled: llm.enabled,
+    baseUrl: llm.baseUrl,
+    model: llm.model,
+    systemPrompt: llm.systemPrompt.trim()
+      ? llm.systemPrompt
+      : getPetProfile(petId).defaultSystemPrompt,
   };
+}
+
+/** 校验 AI 接口地址：远程必须 https://，仅本机环回允许 http://，拒绝 userinfo 与 # */
+function validateLlmBaseUrl(rawUrl: string): string | null {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) {
+    return "请填写 API Base URL";
+  }
+  if (trimmed.includes("#")) {
+    return "API Base URL 不能包含 # 片段标识";
+  }
+
+  const schemeEnd = trimmed.indexOf("://");
+  if (schemeEnd > 0) {
+    const authority = trimmed.slice(schemeEnd + 3).split(/[/?#]/)[0] ?? "";
+    if (authority.includes("@")) {
+      return "API Base URL 不能包含用户名或密码信息";
+    }
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return "API Base URL 格式无效，请填写完整的 https:// 地址";
+  }
+
+  if (parsed.username || parsed.password) {
+    return "API Base URL 不能包含用户名或密码信息";
+  }
+
+  const protocol = parsed.protocol.toLowerCase();
+  if (protocol !== "https:" && protocol !== "http:") {
+    return "API Base URL 仅支持 https://（本机调试允许 http://localhost 或 127.0.0.1）";
+  }
+
+  if (protocol === "http:") {
+    const hostname = parsed.hostname.toLowerCase();
+    const isLoopback =
+      hostname === "localhost" ||
+      hostname === "127.0.0.1" ||
+      hostname === "[::1]" ||
+      hostname === "::1";
+    if (!isLoopback) {
+      return "远程 API Base URL 必须使用 https://，仅 localhost / 127.0.0.1 / [::1] 允许 http://";
+    }
+  }
+
+  return null;
+}
+
+function canonicalModifierName(token: string): string | null {
+  switch (token.toLowerCase()) {
+    case "ctrl":
+    case "control":
+      return "Ctrl";
+    case "alt":
+    case "option":
+      return "Alt";
+    case "shift":
+      return "Shift";
+    case "super":
+    case "meta":
+    case "win":
+    case "cmd":
+    case "command":
+      return "Super";
+    default:
+      return null;
+  }
+}
+
+/** 将快捷键字符串规范化为统一的 Ctrl+Alt+Shift+Super+Key 形式用于冲突比对 */
+function normalizeShortcutForConflict(accelerator: string): string {
+  const parts = accelerator
+    .split("+")
+    .map((part) => part.trim())
+    .filter(Boolean);
+  if (parts.length === 0) {
+    return "";
+  }
+
+  const modifierSet = new Set<string>();
+  const primaryKeys: string[] = [];
+
+  for (const part of parts) {
+    const canonicalMod = canonicalModifierName(part);
+    if (canonicalMod) {
+      modifierSet.add(canonicalMod);
+    } else {
+      primaryKeys.push(part.toUpperCase());
+    }
+  }
+
+  const orderedModifiers = ["Ctrl", "Alt", "Shift", "Super"].filter((mod) =>
+    modifierSet.has(mod)
+  );
+  return [...orderedModifiers, ...primaryKeys].join("+");
 }
 
 /** 从 URL 查询参数读取初始设置分区 */
@@ -265,10 +376,12 @@ export function SettingsWindow() {
   );
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_APP_SETTINGS);
   const [petVisible, setPetVisible] = useState(true);
-  const [llmDraft, setLlmDraft] = useState<LlmSettings>(() =>
-    resolveEffectiveLlm(DEFAULT_APP_SETTINGS.llm, DEFAULT_APP_SETTINGS.petId)
+  const [llmDraft, setLlmDraft] = useState<LlmFormDraft>(() =>
+    toLlmFormDraft(DEFAULT_APP_SETTINGS.llm, DEFAULT_APP_SETTINGS.petId)
   );
-  const [llmDirty, setLlmDirty] = useState(false);
+  const [apiKeyDraft, setApiKeyDraft] = useState("");
+  const [clearApiKey, setClearApiKey] = useState(false);
+  const [llmDirtyFields, setLlmDirtyFields] = useState<Set<LlmDirtyField>>(() => new Set());
   const [showApiKey, setShowApiKey] = useState(false);
   const [llmFeedback, setLlmFeedback] = useState<{
     kind: "idle" | "success" | "error";
@@ -277,6 +390,7 @@ export function SettingsWindow() {
   const [savingLlm, setSavingLlm] = useState(false);
   const [testingLlm, setTestingLlm] = useState(false);
   const [shortcutStatuses, setShortcutStatuses] = useState<Record<string, ShortcutStatusItem>>({});
+  const [loadWarning, setLoadWarning] = useState<string | null>(null);
 
   const [appVersion, setAppVersion] = useState("0.3.0");
   const [configPath, setConfigPath] = useState("");
@@ -286,21 +400,25 @@ export function SettingsWindow() {
   const [toastText, setToastText] = useState<string | null>(null);
 
   const settingsRef = useRef<AppSettings>(DEFAULT_APP_SETTINGS);
-  const savedLlmRef = useRef<LlmSettings>(
-    resolveEffectiveLlm(DEFAULT_APP_SETTINGS.llm, DEFAULT_APP_SETTINGS.petId)
+  const savedLlmRef = useRef<LlmFormDraft>(
+    toLlmFormDraft(DEFAULT_APP_SETTINGS.llm, DEFAULT_APP_SETTINGS.petId)
   );
-  const llmDirtyRef = useRef(false);
+  const llmDirtyFieldsRef = useRef<Set<LlmDirtyField>>(llmDirtyFields);
+  const latestRevisionRef = useRef<number>(DEFAULT_APP_SETTINGS.revision);
   const activeSectionRef = useRef<SettingsSection>(activeSection);
   const recordingActionsRef = useRef<Set<ShortcutActionId>>(new Set());
   const shortcutsPausedRef = useRef(false);
   const saveTimerRef = useRef<number | null>(null);
-  const pendingAutoSaveRef = useRef<{ target: AppSettings; toastMessage: string } | null>(null);
+  const pendingPatchRef = useRef<AppSettingsPatch | null>(null);
+  const pendingToastRef = useRef<string>("已保存");
   const toastTimerRef = useRef<number | null>(null);
   const copyTimerRef = useRef<number | null>(null);
 
   settingsRef.current = settings;
-  llmDirtyRef.current = llmDirty;
+  llmDirtyFieldsRef.current = llmDirtyFields;
   activeSectionRef.current = activeSection;
+
+  const llmDirty = llmDirtyFields.size > 0;
 
   const showToast = useCallback((message: string) => {
     setToastText(message);
@@ -313,70 +431,98 @@ export function SettingsWindow() {
     }, TOAST_DURATION_MS);
   }, []);
 
+  /** 将状态数组映射为按动作索引的字典 */
+  const applyShortcutStatuses = useCallback((list: ShortcutStatusItem[]) => {
+    const statusMap: Record<string, ShortcutStatusItem> = {};
+    for (const item of list) {
+      statusMap[item.action] = item;
+    }
+    setShortcutStatuses(statusMap);
+  }, []);
+
   /** 刷新全部全局快捷键的运行时注册状态 */
   const refreshShortcutStatuses = useCallback(async () => {
     try {
       const list = await getShortcutStatuses();
-      const statusMap: Record<string, ShortcutStatusItem> = {};
-      for (const item of list) {
-        statusMap[item.action] = item;
-      }
-      setShortcutStatuses(statusMap);
+      applyShortcutStatuses(list);
     } catch {
       // 忽略快捷键状态查询异常
     }
-  }, []);
+  }, [applyShortcutStatuses]);
 
-  /** 同步全局快捷键暂停状态，防止录制期间按键被系统热键拦截 */
-  const syncShortcutsPaused = useCallback(
-    (paused: boolean) => {
-      if (shortcutsPausedRef.current === paused) {
+  /** 仅同步非脏字段的 AI 表单草稿（保留用户正在编辑的其他字段） */
+  const syncLlmDraftWithIncoming = useCallback(
+    (incomingLlm: PublicLlmSettings, petId: string) => {
+      const effective = toLlmFormDraft(incomingLlm, petId);
+      savedLlmRef.current = effective;
+      const dirty = llmDirtyFieldsRef.current;
+      if (dirty.size === 0) {
+        setLlmDraft(effective);
         return;
       }
-      shortcutsPausedRef.current = paused;
-      void setShortcutsPaused(paused)
-        .then(() => {
-          if (!paused && activeSectionRef.current === "shortcuts") {
-            void refreshShortcutStatuses();
-          }
-        })
-        .catch(() => {
-          // 忽略非桌面环境或窗口销毁时的暂停同步异常
-        });
+      setLlmDraft((prev) => ({
+        enabled: dirty.has("enabled") ? prev.enabled : effective.enabled,
+        baseUrl: dirty.has("baseUrl") ? prev.baseUrl : effective.baseUrl,
+        model: dirty.has("model") ? prev.model : effective.model,
+        systemPrompt: dirty.has("systemPrompt") ? prev.systemPrompt : effective.systemPrompt,
+      }));
     },
-    [refreshShortcutStatuses]
+    []
   );
 
-  /** 通过 120ms 防抖自动保存常规/外观/行为/快捷键变更（绝不附带未保存的 AI 草稿） */
-  const scheduleAutoSave = useCallback(
-    (nextSettings: AppSettings, toastMessage = "已保存") => {
-      const payloadToSave: AppSettings = {
-        ...nextSettings,
-        llm: savedLlmRef.current,
+  /** 同步恢复全局快捷键监听（用于切离分区或组件卸载兜底） */
+  const restoreShortcutsIfPaused = useCallback(() => {
+    recordingActionsRef.current.clear();
+    if (!shortcutsPausedRef.current) {
+      return;
+    }
+    shortcutsPausedRef.current = false;
+    void setShortcutsPaused(false)
+      .then((list) => {
+        if (activeSectionRef.current === "shortcuts") {
+          applyShortcutStatuses(list);
+        }
+      })
+      .catch(() => {
+        // 忽略窗口销毁或非桌面环境的恢复异常
+      });
+  }, [applyShortcutStatuses]);
+
+  /** 通过 120ms 防抖增量提交常规/外观/行为/快捷键补丁（绝不覆盖未修改字段） */
+  const schedulePatchSave = useCallback(
+    (patch: AppSettingsPatch, toastMessage = "已保存") => {
+      pendingPatchRef.current = {
+        ...(pendingPatchRef.current ?? {}),
+        ...patch,
       };
-      pendingAutoSaveRef.current = { target: payloadToSave, toastMessage };
+      pendingToastRef.current = toastMessage;
 
       if (saveTimerRef.current !== null) {
         window.clearTimeout(saveTimerRef.current);
       }
 
       saveTimerRef.current = window.setTimeout(() => {
-        const pending = pendingAutoSaveRef.current;
+        const patchToSend = pendingPatchRef.current;
+        const message = pendingToastRef.current;
         saveTimerRef.current = null;
-        pendingAutoSaveRef.current = null;
-        if (!pending) {
+        pendingPatchRef.current = null;
+        pendingToastRef.current = "已保存";
+        if (!patchToSend) {
           return;
         }
-        void saveSettings(pending.target)
+        void patchSettings(patchToSend)
           .then((saved) => {
-            const effectiveLlm = resolveEffectiveLlm(saved.llm, saved.petId);
-            savedLlmRef.current = effectiveLlm;
-            settingsRef.current = saved;
-            setSettings(saved);
-            if (!llmDirtyRef.current) {
-              setLlmDraft(effectiveLlm);
+            if (saved.revision < latestRevisionRef.current) {
+              return;
             }
-            showToast(pending.toastMessage);
+            latestRevisionRef.current = saved.revision;
+            const merged = pendingPatchRef.current
+              ? { ...saved, ...pendingPatchRef.current }
+              : saved;
+            settingsRef.current = merged;
+            setSettings(merged);
+            syncLlmDraftWithIncoming(saved.llm, saved.petId);
+            showToast(message);
             if (activeSectionRef.current === "shortcuts") {
               void refreshShortcutStatuses();
             }
@@ -385,24 +531,39 @@ export function SettingsWindow() {
             const reason = error instanceof Error ? error.message : String(error);
             showToast(reason || "保存失败，请重试");
             void getSettings().then((payload) => {
+              if (payload.settings.revision < latestRevisionRef.current) {
+                return;
+              }
+              latestRevisionRef.current = payload.settings.revision;
               settingsRef.current = payload.settings;
               setSettings(payload.settings);
+              syncLlmDraftWithIncoming(payload.settings.llm, payload.settings.petId);
             });
           });
       }, AUTO_SAVE_DEBOUNCE_MS);
     },
-    [refreshShortcutStatuses, showToast]
+    [refreshShortcutStatuses, showToast, syncLlmDraftWithIncoming]
   );
 
-  /** 更新常规/角色/外观/行为/快捷键配置并触发防抖自动保存 */
+  /** 更新常规/角色/外观/行为/快捷键配置并触发增量防抖保存 */
   const updateNonLlmSettings = useCallback(
-    (updater: (prev: AppSettings) => AppSettings, toastMessage?: string) => {
-      const next = updater(settingsRef.current);
+    (
+      patchOrBuilder: AppSettingsPatch | ((prev: AppSettings) => AppSettingsPatch),
+      toastMessage?: string
+    ) => {
+      const patch =
+        typeof patchOrBuilder === "function"
+          ? patchOrBuilder(settingsRef.current)
+          : patchOrBuilder;
+      const next: AppSettings = {
+        ...settingsRef.current,
+        ...patch,
+      };
       settingsRef.current = next;
       setSettings(next);
-      scheduleAutoSave(next, toastMessage);
+      schedulePatchSave(patch, toastMessage);
     },
-    [scheduleAutoSave]
+    [schedulePatchSave]
   );
 
   useEffect(() => {
@@ -419,34 +580,43 @@ export function SettingsWindow() {
       });
     };
 
-    // 初始化读取完整配置、宠物可见状态与元信息
+    // 初始化读取完整配置、宠物可见状态、异常提示与元信息
     void getSettings().then((payload) => {
       if (disposed) {
         return;
       }
-      const effectiveLlm = resolveEffectiveLlm(payload.settings.llm, payload.settings.petId);
-      settingsRef.current = payload.settings;
-      setSettings(payload.settings);
-      savedLlmRef.current = effectiveLlm;
-      setLlmDraft(effectiveLlm);
-      setLlmDirty(false);
+      if (payload.loadWarning) {
+        setLoadWarning(payload.loadWarning);
+      }
+      if (payload.settings.revision >= latestRevisionRef.current) {
+        latestRevisionRef.current = payload.settings.revision;
+        const effectiveLlm = toLlmFormDraft(payload.settings.llm, payload.settings.petId);
+        settingsRef.current = payload.settings;
+        setSettings(payload.settings);
+        savedLlmRef.current = effectiveLlm;
+        setLlmDraft(effectiveLlm);
+        setApiKeyDraft("");
+        setClearApiKey(false);
+        setShowApiKey(false);
+        setLlmDirtyFields(new Set());
+      }
       setAppVersion(payload.appVersion);
       setConfigPath(payload.configPath);
     });
     syncVisibility();
 
-    // 订阅配置广播：实时同步常规/外观/行为/快捷键，但严禁覆盖用户未保存的 AI 表单草稿
+    // 订阅配置广播：忽略旧版本号广播，且仅同步未处于编辑态的 AI 表单字段
     void subscribeSettingsChanged((incoming) => {
-      if (disposed) {
+      if (disposed || incoming.revision < latestRevisionRef.current) {
         return;
       }
-      const effectiveLlm = resolveEffectiveLlm(incoming.llm, incoming.petId);
-      savedLlmRef.current = effectiveLlm;
-      settingsRef.current = incoming;
-      setSettings(incoming);
-      if (!llmDirtyRef.current) {
-        setLlmDraft(effectiveLlm);
-      }
+      latestRevisionRef.current = incoming.revision;
+      const merged = pendingPatchRef.current
+        ? { ...incoming, ...pendingPatchRef.current }
+        : incoming;
+      settingsRef.current = merged;
+      setSettings(merged);
+      syncLlmDraftWithIncoming(incoming.llm, incoming.petId);
       if (activeSectionRef.current === "shortcuts") {
         void refreshShortcutStatuses();
       }
@@ -471,7 +641,7 @@ export function SettingsWindow() {
       }
     });
 
-    // 订阅设置窗口直达分区跳转事件（如从托盘或右键菜单直达「角色库」）
+    // 订阅设置窗口直达分区跳转事件，并在监听就绪后消费建窗期间缓冲的目标分区
     void subscribeSettingsNavigate((section) => {
       if (!disposed) {
         setActiveSection(section);
@@ -480,9 +650,15 @@ export function SettingsWindow() {
     }).then((unlisten) => {
       if (disposed) {
         unlisten();
-      } else {
-        unlistenNavigate = unlisten;
+        return;
       }
+      unlistenNavigate = unlisten;
+      void consumePendingSettingsSection().then((pendingSection) => {
+        if (!disposed && pendingSection) {
+          setActiveSection(pendingSection);
+          setConfirmingReset(false);
+        }
+      });
     });
 
     window.addEventListener("focus", syncVisibility);
@@ -497,10 +673,10 @@ export function SettingsWindow() {
         window.clearTimeout(saveTimerRef.current);
         saveTimerRef.current = null;
       }
-      if (pendingAutoSaveRef.current) {
-        const pending = pendingAutoSaveRef.current;
-        pendingAutoSaveRef.current = null;
-        void saveSettings(pending.target);
+      if (pendingPatchRef.current) {
+        const pendingPatch = pendingPatchRef.current;
+        pendingPatchRef.current = null;
+        void patchSettings(pendingPatch);
       }
       if (shortcutsPausedRef.current) {
         shortcutsPausedRef.current = false;
@@ -514,7 +690,7 @@ export function SettingsWindow() {
         window.clearTimeout(copyTimerRef.current);
       }
     };
-  }, [refreshShortcutStatuses]);
+  }, [refreshShortcutStatuses, syncLlmDraftWithIncoming]);
 
   // 进入快捷键分区时刷新注册状态；切离该分区时务必恢复全局快捷键监听
   useEffect(() => {
@@ -522,9 +698,8 @@ export function SettingsWindow() {
       void refreshShortcutStatuses();
       return;
     }
-    recordingActionsRef.current.clear();
-    syncShortcutsPaused(false);
-  }, [activeSection, refreshShortcutStatuses, syncShortcutsPaused]);
+    restoreShortcutsIfPaused();
+  }, [activeSection, refreshShortcutStatuses, restoreShortcutsIfPaused]);
 
   // 二次确认恢复默认设置期间按下 Esc 自动取消确认
   useEffect(() => {
@@ -619,9 +794,56 @@ export function SettingsWindow() {
     }
   };
 
-  const updateLlmField = <K extends keyof LlmSettings>(key: K, value: LlmSettings[K]) => {
+  const updateLlmField = <K extends keyof LlmFormDraft>(key: K, value: LlmFormDraft[K]) => {
     setLlmDraft((prev) => ({ ...prev, [key]: value }));
-    setLlmDirty(true);
+    setLlmDirtyFields((prev) => {
+      const next = new Set(prev);
+      if (value === savedLlmRef.current[key]) {
+        next.delete(key);
+      } else {
+        next.add(key);
+      }
+      return next;
+    });
+    setLlmFeedback((prev) => (prev.kind === "idle" ? prev : { kind: "idle", message: "" }));
+  };
+
+  const handleApiKeyDraftChange = (nextValue: string) => {
+    setApiKeyDraft(nextValue);
+    const hasInput = nextValue.trim().length > 0;
+    const nextClear = hasInput ? false : clearApiKey;
+    if (hasInput && clearApiKey) {
+      setClearApiKey(false);
+    }
+    setLlmDirtyFields((prev) => {
+      const next = new Set(prev);
+      if (hasInput || nextClear) {
+        next.add("apiKey");
+      } else {
+        next.delete("apiKey");
+      }
+      return next;
+    });
+    setLlmFeedback((prev) => (prev.kind === "idle" ? prev : { kind: "idle", message: "" }));
+  };
+
+  const handleToggleClearApiKey = () => {
+    const nextClear = !clearApiKey;
+    setClearApiKey(nextClear);
+    if (nextClear) {
+      setApiKeyDraft("");
+      setShowApiKey(false);
+    }
+    const hasInput = !nextClear && apiKeyDraft.trim().length > 0;
+    setLlmDirtyFields((prev) => {
+      const next = new Set(prev);
+      if (nextClear || hasInput) {
+        next.add("apiKey");
+      } else {
+        next.delete("apiKey");
+      }
+      return next;
+    });
     setLlmFeedback((prev) => (prev.kind === "idle" ? prev : { kind: "idle", message: "" }));
   };
 
@@ -634,17 +856,11 @@ export function SettingsWindow() {
     const trimmedBaseUrl = llmDraft.baseUrl.trim();
     const trimmedModel = llmDraft.model.trim();
 
-    // 仅在启用 AI 对话时校验必填接口地址与模型名称；关闭启用时允许保存草稿
+    // 仅在启用 AI 对话时校验必填接口地址（远程 https://）与模型名称；关闭启用时允许保存草稿
     if (llmDraft.enabled) {
-      const lowerBaseUrl = trimmedBaseUrl.toLowerCase();
-      if (
-        !trimmedBaseUrl ||
-        (!lowerBaseUrl.startsWith("http://") && !lowerBaseUrl.startsWith("https://"))
-      ) {
-        setLlmFeedback({
-          kind: "error",
-          message: "启用 AI 对话时请填写以 http:// 或 https:// 开头的 API Base URL",
-        });
+      const urlError = validateLlmBaseUrl(trimmedBaseUrl);
+      if (urlError) {
+        setLlmFeedback({ kind: "error", message: urlError });
         return;
       }
       if (!trimmedModel) {
@@ -656,30 +872,43 @@ export function SettingsWindow() {
       }
     }
 
-    if (saveTimerRef.current !== null) {
-      window.clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = null;
-      pendingAutoSaveRef.current = null;
-    }
-
     setSavingLlm(true);
     setLlmFeedback({ kind: "idle", message: "" });
 
     try {
-      const saved = await saveSettings({
-        ...settingsRef.current,
-        llm: {
-          ...llmDraft,
-          baseUrl: trimmedBaseUrl,
-          model: trimmedModel,
-        },
+      const trimmedApiKey = apiKeyDraft.trim();
+      const apiKeyUpdate: string | null = trimmedApiKey
+        ? trimmedApiKey
+        : clearApiKey
+          ? ""
+          : null;
+
+      const saved = await saveLlmSettings({
+        enabled: llmDraft.enabled,
+        baseUrl: trimmedBaseUrl,
+        model: trimmedModel,
+        apiKeyUpdate,
+        systemPrompt: llmDraft.systemPrompt,
+        systemPromptTouched: llmDirtyFieldsRef.current.has("systemPrompt"),
+        expectedPetId: settingsRef.current.petId,
       });
-      const effectiveLlm = resolveEffectiveLlm(saved.llm, saved.petId);
+
+      if (saved.revision >= latestRevisionRef.current) {
+        latestRevisionRef.current = saved.revision;
+        const merged = pendingPatchRef.current
+          ? { ...saved, ...pendingPatchRef.current }
+          : saved;
+        settingsRef.current = merged;
+        setSettings(merged);
+      }
+
+      const effectiveLlm = toLlmFormDraft(saved.llm, saved.petId);
       savedLlmRef.current = effectiveLlm;
-      settingsRef.current = saved;
-      setSettings(saved);
       setLlmDraft(effectiveLlm);
-      setLlmDirty(false);
+      setApiKeyDraft("");
+      setClearApiKey(false);
+      setShowApiKey(false);
+      setLlmDirtyFields(new Set());
       setLlmFeedback({
         kind: "success",
         message: "AI 配置已保存并立即生效。",
@@ -699,25 +928,25 @@ export function SettingsWindow() {
   /** 放弃未保存的 AI 表单草稿并还原到最近一次已保存配置 */
   const handleDiscardLlm = () => {
     setLlmDraft(savedLlmRef.current);
-    setLlmDirty(false);
+    setApiKeyDraft("");
+    setClearApiKey(false);
+    setShowApiKey(false);
+    setLlmDirtyFields(new Set());
     setLlmFeedback({ kind: "idle", message: "" });
   };
 
-  /** 重置系统提示词为当前角色官方人设 */
+  /** 重置系统提示词为当前角色官方人设，并标记 systemPrompt 已触碰 */
   const handleResetLlmPersona = () => {
     const officialPrompt = currentPetProfile.defaultSystemPrompt;
-    const nextDraft: LlmSettings = {
-      ...llmDraft,
+    setLlmDraft((prev) => ({
+      ...prev,
       systemPrompt: officialPrompt,
-    };
-    setLlmDraft(nextDraft);
-    const hasChanges =
-      nextDraft.enabled !== savedLlmRef.current.enabled ||
-      nextDraft.baseUrl !== savedLlmRef.current.baseUrl ||
-      nextDraft.model !== savedLlmRef.current.model ||
-      nextDraft.apiKey !== savedLlmRef.current.apiKey ||
-      nextDraft.systemPrompt !== savedLlmRef.current.systemPrompt;
-    setLlmDirty(hasChanges);
+    }));
+    setLlmDirtyFields((prev) => {
+      const next = new Set(prev);
+      next.add("systemPrompt");
+      return next;
+    });
     setLlmFeedback((prev) => (prev.kind === "idle" ? prev : { kind: "idle", message: "" }));
     showToast("已重置为当前角色官方人设");
   };
@@ -729,16 +958,9 @@ export function SettingsWindow() {
     }
     const trimmedBaseUrl = llmDraft.baseUrl.trim();
     const trimmedModel = llmDraft.model.trim();
-    const lowerBaseUrl = trimmedBaseUrl.toLowerCase();
-
-    if (
-      !trimmedBaseUrl ||
-      (!lowerBaseUrl.startsWith("http://") && !lowerBaseUrl.startsWith("https://"))
-    ) {
-      setLlmFeedback({
-        kind: "error",
-        message: "测试连接前请填写以 http:// 或 https:// 开头的 API Base URL",
-      });
+    const urlError = validateLlmBaseUrl(trimmedBaseUrl);
+    if (urlError) {
+      setLlmFeedback({ kind: "error", message: urlError });
       return;
     }
     if (!trimmedModel) {
@@ -752,10 +974,17 @@ export function SettingsWindow() {
     setTestingLlm(true);
     setLlmFeedback({ kind: "idle", message: "" });
     try {
+      const trimmedApiKey = apiKeyDraft.trim();
+      const apiKeyParam: string | null = trimmedApiKey
+        ? trimmedApiKey
+        : clearApiKey
+          ? ""
+          : null;
+
       const result = await testLlmConnection({
         baseUrl: trimmedBaseUrl,
         model: trimmedModel,
-        apiKey: llmDraft.apiKey,
+        apiKey: apiKeyParam,
       });
       if (result.ok) {
         const preview = result.replyPreview.trim();
@@ -793,18 +1022,21 @@ export function SettingsWindow() {
     }
   };
 
-  /** 检测当前快捷键表中的跨动作重复绑定（用于提示异常磁盘配置） */
+  /** 检测当前快捷键表中的跨动作重复绑定（规范化比对，用于提示异常磁盘配置） */
   const duplicateShortcutConflicts = useMemo(() => {
     const conflicts: Partial<Record<ShortcutActionId, string>> = {};
     for (const item of SHORTCUT_ITEMS) {
-      const current = settings.shortcuts.bindings[item.action]?.trim().toLowerCase();
+      const current = normalizeShortcutForConflict(
+        settings.shortcuts.bindings[item.action] ?? ""
+      );
       if (!current) {
         continue;
       }
       const conflictOther = SHORTCUT_ITEMS.find(
         (other) =>
           other.action !== item.action &&
-          settings.shortcuts.bindings[other.action]?.trim().toLowerCase() === current
+          normalizeShortcutForConflict(settings.shortcuts.bindings[other.action] ?? "") ===
+            current
       );
       if (conflictOther) {
         conflicts[item.action] = conflictOther.label;
@@ -813,16 +1045,18 @@ export function SettingsWindow() {
     return conflicts;
   }, [settings.shortcuts.bindings]);
 
-  /** 更新单项快捷键绑定（检测并阻止本页重复占用） */
+  /** 更新单项快捷键绑定（规范化比对并阻止本页重复占用） */
   const handleShortcutBindingChange = useCallback(
     (action: ShortcutActionId, nextValue: string) => {
-      const normalized = nextValue.trim();
+      const trimmed = nextValue.trim();
+      const normalized = normalizeShortcutForConflict(trimmed);
       if (normalized) {
         const conflictItem = SHORTCUT_ITEMS.find(
           (item) =>
             item.action !== action &&
-            settingsRef.current.shortcuts.bindings[item.action]?.trim().toLowerCase() ===
-              normalized.toLowerCase()
+            normalizeShortcutForConflict(
+              settingsRef.current.shortcuts.bindings[item.action] ?? ""
+            ) === normalized
         );
         if (conflictItem) {
           showToast(`该快捷键已被「${conflictItem.label}」占用`);
@@ -831,12 +1065,11 @@ export function SettingsWindow() {
       }
 
       updateNonLlmSettings((prev) => ({
-        ...prev,
         shortcuts: {
           ...prev.shortcuts,
           bindings: {
             ...prev.shortcuts.bindings,
-            [action]: normalized,
+            [action]: normalized || trimmed,
           },
         },
       }));
@@ -844,29 +1077,43 @@ export function SettingsWindow() {
     [showToast, updateNonLlmSettings]
   );
 
-  /** 联动快捷键录制框状态与后端热键暂停开关 */
+  /** 联动快捷键录制框状态与后端热键暂停开关，返回是否允许进入录制 */
   const handleShortcutRecordingChange = useCallback(
-    (action: ShortcutActionId, recording: boolean) => {
+    async (action: ShortcutActionId, recording: boolean): Promise<boolean> => {
       if (recording) {
         recordingActionsRef.current.add(action);
       } else {
         recordingActionsRef.current.delete(action);
       }
-      syncShortcutsPaused(recordingActionsRef.current.size > 0);
+
+      const shouldPause = recordingActionsRef.current.size > 0;
+      try {
+        const nextStatuses = await setShortcutsPaused(shouldPause);
+        shortcutsPausedRef.current = shouldPause;
+        applyShortcutStatuses(nextStatuses);
+        return true;
+      } catch (error: unknown) {
+        if (recording) {
+          recordingActionsRef.current.delete(action);
+        }
+        shortcutsPausedRef.current = false;
+        const reason = error instanceof Error ? error.message : String(error);
+        showToast(reason || "暂停全局快捷键失败，请重试");
+        return false;
+      }
     },
-    [syncShortcutsPaused]
+    [applyShortcutStatuses, showToast]
   );
 
   /** 仅将快捷键分区恢复为默认组合键 */
   const handleRestoreDefaultShortcuts = () => {
     updateNonLlmSettings(
-      (prev) => ({
-        ...prev,
+      {
         shortcuts: {
           enabled: DEFAULT_APP_SETTINGS.shortcuts.enabled,
           bindings: { ...DEFAULT_APP_SETTINGS.shortcuts.bindings },
         },
-      }),
+      },
       "已恢复默认快捷键"
     );
   };
@@ -911,19 +1158,25 @@ export function SettingsWindow() {
     if (saveTimerRef.current !== null) {
       window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
-      pendingAutoSaveRef.current = null;
+      pendingPatchRef.current = null;
+      pendingToastRef.current = "已保存";
     }
 
     setResetting(true);
     try {
       const defaults = await resetSettings();
-      const effectiveLlm = resolveEffectiveLlm(defaults.llm, defaults.petId);
+      const effectiveLlm = toLlmFormDraft(defaults.llm, defaults.petId);
+      latestRevisionRef.current = Math.max(latestRevisionRef.current, defaults.revision);
       savedLlmRef.current = effectiveLlm;
       settingsRef.current = defaults;
       setSettings(defaults);
       setLlmDraft(effectiveLlm);
-      setLlmDirty(false);
+      setApiKeyDraft("");
+      setClearApiKey(false);
+      setShowApiKey(false);
+      setLlmDirtyFields(new Set());
       setLlmFeedback({ kind: "idle", message: "" });
+      setLoadWarning(null);
       setConfirmingReset(false);
       if (activeSectionRef.current === "shortcuts") {
         void refreshShortcutStatuses();
@@ -1006,6 +1259,19 @@ export function SettingsWindow() {
           <p className="settings-subtitle">{activeNavMeta.subtitle}</p>
         </header>
 
+        {loadWarning && (
+          <div className="settings-warning-banner" role="alert">
+            <span>{loadWarning}</span>
+            <button
+              type="button"
+              className="settings-btn settings-btn-ghost settings-btn-compact"
+              onClick={() => setLoadWarning(null)}
+            >
+              知道了
+            </button>
+          </div>
+        )}
+
         {activeSection === "general" && (
           <div className="settings-section">
             <div className="settings-row">
@@ -1024,7 +1290,6 @@ export function SettingsWindow() {
                   className={`settings-switch ${settings.autoStart ? "is-checked" : ""}`}
                   onClick={() =>
                     updateNonLlmSettings((prev) => ({
-                      ...prev,
                       autoStart: !prev.autoStart,
                     }))
                   }
@@ -1050,7 +1315,6 @@ export function SettingsWindow() {
                   className={`settings-switch ${settings.startMinimized ? "is-checked" : ""}`}
                   onClick={() =>
                     updateNonLlmSettings((prev) => ({
-                      ...prev,
                       startMinimized: !prev.startMinimized,
                     }))
                   }
@@ -1076,7 +1340,6 @@ export function SettingsWindow() {
                   className={`settings-switch ${settings.rememberPosition ? "is-checked" : ""}`}
                   onClick={() =>
                     updateNonLlmSettings((prev) => ({
-                      ...prev,
                       rememberPosition: !prev.rememberPosition,
                     }))
                   }
@@ -1102,7 +1365,6 @@ export function SettingsWindow() {
                   className={`settings-switch ${settings.lockPosition ? "is-checked" : ""}`}
                   onClick={() =>
                     updateNonLlmSettings((prev) => ({
-                      ...prev,
                       lockPosition: !prev.lockPosition,
                     }))
                   }
@@ -1149,7 +1411,7 @@ export function SettingsWindow() {
               if (settings.petId === petId) {
                 return;
               }
-              updateNonLlmSettings((prev) => ({ ...prev, petId }));
+              updateNonLlmSettings({ petId });
             }}
           />
         )}
@@ -1174,7 +1436,7 @@ export function SettingsWindow() {
                   value={scalePercent}
                   onChange={(event) => {
                     const nextScale = Number(event.target.value) / 100;
-                    updateNonLlmSettings((prev) => ({ ...prev, scale: nextScale }));
+                    updateNonLlmSettings({ scale: nextScale });
                   }}
                 />
                 <span className="settings-metric">{scalePercent}%</span>
@@ -1182,9 +1444,7 @@ export function SettingsWindow() {
                   type="button"
                   className="settings-btn settings-btn-ghost"
                   disabled={scalePercent === 100}
-                  onClick={() =>
-                    updateNonLlmSettings((prev) => ({ ...prev, scale: 1 }))
-                  }
+                  onClick={() => updateNonLlmSettings({ scale: 1 })}
                 >
                   恢复 100%
                 </button>
@@ -1209,7 +1469,7 @@ export function SettingsWindow() {
                   value={opacityPercent}
                   onChange={(event) => {
                     const nextOpacity = Number(event.target.value) / 100;
-                    updateNonLlmSettings((prev) => ({ ...prev, opacity: nextOpacity }));
+                    updateNonLlmSettings({ opacity: nextOpacity });
                   }}
                 />
                 <span className="settings-metric">{opacityPercent}%</span>
@@ -1217,9 +1477,7 @@ export function SettingsWindow() {
                   type="button"
                   className="settings-btn settings-btn-ghost"
                   disabled={opacityPercent === 100}
-                  onClick={() =>
-                    updateNonLlmSettings((prev) => ({ ...prev, opacity: 1 }))
-                  }
+                  onClick={() => updateNonLlmSettings({ opacity: 1 })}
                 >
                   恢复 100%
                 </button>
@@ -1240,7 +1498,6 @@ export function SettingsWindow() {
                   className={`settings-switch ${settings.flipHorizontal ? "is-checked" : ""}`}
                   onClick={() =>
                     updateNonLlmSettings((prev) => ({
-                      ...prev,
                       flipHorizontal: !prev.flipHorizontal,
                     }))
                   }
@@ -1268,7 +1525,6 @@ export function SettingsWindow() {
                   className={`settings-switch ${settings.alwaysOnTop ? "is-checked" : ""}`}
                   onClick={() =>
                     updateNonLlmSettings((prev) => ({
-                      ...prev,
                       alwaysOnTop: !prev.alwaysOnTop,
                     }))
                   }
@@ -1294,7 +1550,6 @@ export function SettingsWindow() {
                   className={`settings-switch ${settings.passthroughLocked ? "is-checked" : ""}`}
                   onClick={() =>
                     updateNonLlmSettings((prev) => ({
-                      ...prev,
                       passthroughLocked: !prev.passthroughLocked,
                     }))
                   }
@@ -1320,7 +1575,6 @@ export function SettingsWindow() {
                   className={`settings-switch ${settings.autoWalkEnabled ? "is-checked" : ""}`}
                   onClick={() =>
                     updateNonLlmSettings((prev) => ({
-                      ...prev,
                       autoWalkEnabled: !prev.autoWalkEnabled,
                     }))
                   }
@@ -1351,10 +1605,7 @@ export function SettingsWindow() {
                           if (active) {
                             return;
                           }
-                          updateNonLlmSettings((prev) => ({
-                            ...prev,
-                            walkSpeed: option.value,
-                          }));
+                          updateNonLlmSettings({ walkSpeed: option.value });
                         }}
                       >
                         {option.label}
@@ -1379,7 +1630,6 @@ export function SettingsWindow() {
                   className={`settings-switch ${settings.showSpeechBubble ? "is-checked" : ""}`}
                   onClick={() =>
                     updateNonLlmSettings((prev) => ({
-                      ...prev,
                       showSpeechBubble: !prev.showSpeechBubble,
                     }))
                   }
@@ -1404,10 +1654,7 @@ export function SettingsWindow() {
                   value={settings.bubbleDurationSeconds}
                   onChange={(event) => {
                     const seconds = Number(event.target.value);
-                    updateNonLlmSettings((prev) => ({
-                      ...prev,
-                      bubbleDurationSeconds: seconds,
-                    }));
+                    updateNonLlmSettings({ bubbleDurationSeconds: seconds });
                   }}
                 >
                   {bubbleDurationOptions.map((option) => (
@@ -1433,7 +1680,6 @@ export function SettingsWindow() {
                   className={`settings-switch ${settings.enableAngryReaction ? "is-checked" : ""}`}
                   onClick={() =>
                     updateNonLlmSettings((prev) => ({
-                      ...prev,
                       enableAngryReaction: !prev.enableAngryReaction,
                     }))
                   }
@@ -1457,10 +1703,7 @@ export function SettingsWindow() {
                   value={settings.idleSleepSeconds}
                   onChange={(event) => {
                     const seconds = Number(event.target.value);
-                    updateNonLlmSettings((prev) => ({
-                      ...prev,
-                      idleSleepSeconds: seconds,
-                    }));
+                    updateNonLlmSettings({ idleSleepSeconds: seconds });
                   }}
                 >
                   {idleSleepOptions.map((option) => (
@@ -1492,7 +1735,6 @@ export function SettingsWindow() {
                   className={`settings-switch ${settings.shortcuts.enabled ? "is-checked" : ""}`}
                   onClick={() =>
                     updateNonLlmSettings((prev) => ({
-                      ...prev,
                       shortcuts: {
                         ...prev.shortcuts,
                         enabled: !prev.shortcuts.enabled,
@@ -1629,17 +1871,31 @@ export function SettingsWindow() {
             </div>
 
             <div className="settings-field-row">
-              <label className="settings-label" htmlFor="llm-api-key">
-                API Key
-              </label>
+              <div className="settings-label-row">
+                <label className="settings-label" htmlFor="llm-api-key">
+                  API Key
+                </label>
+                {settings.llm.hasApiKey && !clearApiKey && (
+                  <span className="settings-key-badge is-configured">已配置</span>
+                )}
+                {clearApiKey && (
+                  <span className="settings-key-badge is-clearing">已标记清除</span>
+                )}
+              </div>
               <div className="settings-secret-group">
                 <input
                   id="llm-api-key"
                   type={showApiKey ? "text" : "password"}
                   className="settings-input"
-                  placeholder="输入你的接口密钥"
-                  value={llmDraft.apiKey}
-                  onChange={(event) => updateLlmField("apiKey", event.target.value)}
+                  placeholder={
+                    clearApiKey
+                      ? "保存后将清除已存密钥，或直接输入新密钥"
+                      : settings.llm.hasApiKey
+                        ? "已配置密钥（留空保持当前密钥，输入新值可覆盖）"
+                        : "输入你的接口密钥"
+                  }
+                  value={apiKeyDraft}
+                  onChange={(event) => handleApiKeyDraftChange(event.target.value)}
                   autoComplete="off"
                   spellCheck={false}
                 />
@@ -1650,9 +1906,18 @@ export function SettingsWindow() {
                 >
                   {showApiKey ? "隐藏" : "显示"}
                 </button>
+                {(settings.llm.hasApiKey || clearApiKey) && (
+                  <button
+                    type="button"
+                    className={`settings-btn ${clearApiKey ? "settings-btn-ghost" : "settings-btn-danger"}`}
+                    onClick={handleToggleClearApiKey}
+                  >
+                    {clearApiKey ? "取消清除" : "清除密钥"}
+                  </button>
+                )}
               </div>
               <div className="settings-desc">
-                密钥仅存于本机 %APPDATA% 用户配置目录中，绝不写入项目源码或上传至其他位置
+                密钥仅存于本机 %APPDATA% 用户配置目录中，保存后不再向前端回显明文
               </div>
             </div>
 
