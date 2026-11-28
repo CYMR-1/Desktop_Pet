@@ -53,13 +53,20 @@ function main() {
   fs.rmSync(zipTmpPath, { force: true });
 
   try {
-    // 通过环境变量传参，避免路径含单引号或特殊字符导致 PowerShell 注入或解析失败
+    // 通过环境变量传参，避免路径含单引号或特殊字符导致 PowerShell 注入或解析失败。
+    // 需要显式 Import-Module 并配合 -ExecutionPolicy Bypass：
+    //   1) 子进程（-NoProfile）偶发无法自动加载 Microsoft.PowerShell.Archive；
+    //   2) 系统执行策略为 RemoteSigned/Restricted 时会拒绝加载该模块的 .psm1 脚本；
+    //      这里仅对本一次性子进程放宽策略，不修改系统全局设置。
     execFileSync(
       "powershell",
       [
         "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
         "-Command",
-        "Compress-Archive -LiteralPath $env:PORTABLE_SOURCE -DestinationPath $env:PORTABLE_ZIP_TMP -Force",
+        "Import-Module Microsoft.PowerShell.Archive -Force -ErrorAction Stop; Compress-Archive -LiteralPath $env:PORTABLE_SOURCE -DestinationPath $env:PORTABLE_ZIP_TMP -Force",
       ],
       {
         stdio: "inherit",
