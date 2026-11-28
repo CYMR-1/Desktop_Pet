@@ -18,6 +18,22 @@ pub struct PhysicalBounds {
     pub height: u32,
 }
 
+/// 无边框透明窗口在 Windows 上不可见的外框余量（物理像素）
+///
+/// `outer_size()` 返回的是含窗口边框的尺寸，但窗口无边框 + 透明时，
+/// 这块余量不可见；若仍按 `outer_size` 夹紧，宠物贴图会被允许越过可见工作区边缘，
+/// 而拖拽过程中系统又在窗口边界处反复改写坐标，最终表现为「贴边抖动」。
+/// 这里统一把夹紧与漫步判边改用「可见内容尺寸」，避免两套坐标系互相拉扯。
+pub const BORDERLESS_SHADOW_MARGIN: u32 = 8;
+
+/// 将窗口外框尺寸换算为实际可见内容尺寸（不再向外扩展，仅作为夹紧基准）
+pub fn visible_content_size(outer_width: u32, outer_height: u32) -> (u32, u32) {
+    (
+        outer_width.saturating_sub(BORDERLESS_SHADOW_MARGIN).max(1),
+        outer_height.saturating_sub(BORDERLESS_SHADOW_MARGIN).max(1),
+    )
+}
+
 /// 判断给定窗口逻辑坐标是否落在任意交互热区内
 pub fn is_point_in_rects(x: f64, y: f64, rects: &[InteractiveRect]) -> bool {
     rects.iter().any(|rect| {
@@ -103,12 +119,50 @@ pub fn compute_anchored_resize_position(
     )
 }
 
+/// 贴边吸附阈值（物理像素）：当窗口离边缘已进入该范围时直接吸附到边界
+pub const EDGE_SNAP_TOLERANCE_PX: i32 = 2;
+
+/// 判断夹紧结果是否真的造成位置变化（用于抑制「已贴边仍反复写坐标」的抖动）
+///
+/// 只有当目标坐标与当前坐标的差值超过吸附容差时才认为需要移动。
+/// 拖拽贴边时系统可能给出相距 1~2px 的抖动坐标，若不设容差，
+/// 每帧都会触发一次 `set_position`，表现为贴边位置快速闪烁。
+pub fn should_apply_position_change(current: (i32, i32), next: (i32, i32)) -> bool {
+    (current.0 - next.0).abs() > EDGE_SNAP_TOLERANCE_PX
+        || (current.1 - next.1).abs() > EDGE_SNAP_TOLERANCE_PX
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         clamp_position_to_work_area, compute_anchored_resize_position, compute_walk_step,
-        is_point_in_rects, InteractiveRect, PhysicalBounds,
+        is_point_in_rects, should_apply_position_change, visible_content_size, InteractiveRect,
+        PhysicalBounds, BORDERLESS_SHADOW_MARGIN, EDGE_SNAP_TOLERANCE_PX,
     };
+
+    #[test]
+    fn visible_content_size_never_extends_beyond_outer_size() {
+        // 减掉不可见外框后仍为正数
+        assert_eq!(visible_content_size(260, 330), (252, 322));
+        // 极小窗口不会退化为 0，避免夹紧时除零或全屏吸附
+        assert_eq!(visible_content_size(BORDERLESS_SHADOW_MARGIN, 1), (1, 1));
+        let (w, h) = visible_content_size(1920, 1080);
+        assert!(w < 1920 && h < 1080);
+    }
+
+    #[test]
+    fn edge_snap_tolerance_suppresses_micro_position_jitter() {
+        // 完全一致：不必再写位置
+        assert!(!should_apply_position_change((740, 400), (740, 400)));
+        // 1~2px 抖动：落在吸附容差内，抑制重复 set_position，消除贴边闪烁
+        assert!(!should_apply_position_change((740, 400), (739, 400)));
+        assert!(!should_apply_position_change((740, 400), (740, 402)));
+        assert!(!should_apply_position_change((740, 400), (742, 398)));
+        // 超过容差的真实位移仍要生效
+        assert!(should_apply_position_change((740, 400), (735, 400)));
+        assert!(should_apply_position_change((740, 400), (740, 410)));
+        assert_eq!(EDGE_SNAP_TOLERANCE_PX, 2);
+    }
 
     #[test]
     fn point_inside_interactive_rect_is_detected() {

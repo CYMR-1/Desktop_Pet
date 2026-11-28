@@ -20,6 +20,7 @@ import {
   type LlmTestResult,
   type PetId,
   type PublicLlmSettings,
+  type ScreenCaptureResult,
   type SettingsPayload,
   type SettingsSection,
   type ShortcutActionId,
@@ -52,6 +53,7 @@ function sanitizePreviewLlmSettings(
       typeof rawLlm?.systemPrompt === "string" && rawLlm.systemPrompt.trim().length > 0
         ? rawLlm.systemPrompt
         : DEFAULT_APP_SETTINGS.llm.systemPrompt,
+    screenViewEnabled: Boolean(rawLlm?.screenViewEnabled),
   };
 }
 
@@ -188,6 +190,17 @@ export async function togglePetVisibility(): Promise<boolean> {
     return true;
   }
   return invoke<boolean>("toggle_pet_visibility");
+}
+
+/**
+ * 采集宠物当前所在显示器画面（仅主窗口可调用）
+ * 返回 base64 编码的 PNG 与画面尺寸，用于驱动 AI「查看屏幕」多模态问答
+ */
+export async function capturePetScreen(): Promise<ScreenCaptureResult> {
+  if (!isTauriRuntime()) {
+    throw new Error("当前处于浏览器预览模式，无法查看屏幕");
+  }
+  return invoke<ScreenCaptureResult>("capture_pet_screen");
 }
 
 /** 查询主宠物窗口当前是否可见 */
@@ -406,7 +419,7 @@ export async function getSettings(): Promise<SettingsPayload> {
   if (!isTauriRuntime()) {
     return {
       settings: readLocalPreviewSettings(),
-      appVersion: "0.4.2",
+      appVersion: "0.5.0",
       configPath: "浏览器本地预览（localStorage）",
       loadWarning: null,
     };
@@ -454,6 +467,8 @@ export async function saveLlmSettings(update: LlmSettingsUpdate): Promise<AppSet
         model: update.model,
         hasApiKey: nextHasApiKey,
         systemPrompt: update.systemPrompt,
+        screenViewEnabled:
+          update.screenViewEnabled ?? current.llm.screenViewEnabled ?? false,
       },
     };
     writeLocalPreviewSettings(next);

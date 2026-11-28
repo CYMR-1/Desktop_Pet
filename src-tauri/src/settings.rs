@@ -66,6 +66,8 @@ pub struct LlmSettings {
     pub model: String,
     pub api_key: String,
     pub system_prompt: String,
+    /// 是否允许宠物在对话中按用户指令查看当前屏幕（默认关闭，需用户显式开启）
+    pub screen_view_enabled: bool,
 }
 
 /// 对外返回的脱敏大模型配置（绝不含明文 `apiKey`）
@@ -77,6 +79,7 @@ pub struct PublicLlmSettings {
     pub model: String,
     pub has_api_key: bool,
     pub system_prompt: String,
+    pub screen_view_enabled: bool,
 }
 
 /// 桌面宠物持久化应用配置（仅后端与磁盘持有）
@@ -175,6 +178,9 @@ pub struct LlmSettingsUpdate {
     pub system_prompt: String,
     #[serde(default)]
     pub system_prompt_touched: bool,
+    /// 是否允许宠物查看屏幕；缺省表示沿用当前配置
+    #[serde(default)]
+    pub screen_view_enabled: Option<bool>,
     #[serde(default)]
     pub expected_pet_id: Option<String>,
 }
@@ -301,6 +307,7 @@ impl AppSettings {
                 model: self.llm.model.clone(),
                 has_api_key: !self.llm.api_key.trim().is_empty(),
                 system_prompt: self.llm.system_prompt.clone(),
+                screen_view_enabled: self.llm.screen_view_enabled,
             },
         }
     }
@@ -560,6 +567,7 @@ mod tests {
                 model: "  gpt-4o-mini  ".to_string(),
                 api_key: "  sk-test  ".to_string(),
                 system_prompt: "保持俏皮".to_string(),
+                screen_view_enabled: true,
             },
         };
 
@@ -610,6 +618,7 @@ mod tests {
                 model: "gpt-4o".to_string(),
                 api_key: "sk-super-secret".to_string(),
                 system_prompt: "测试人设".to_string(),
+                screen_view_enabled: false,
             },
             ..AppSettings::default()
         };
@@ -617,6 +626,7 @@ mod tests {
         let public = settings.to_public(7);
         assert_eq!(public.revision, 7);
         assert!(public.llm.has_api_key);
+        assert!(!public.llm.screen_view_enabled);
         let serialized = serde_json::to_string(&public).expect("序列化公开配置失败");
         assert!(!serialized.contains("sk-super-secret"));
         assert!(!serialized.contains("apiKey"));
@@ -647,6 +657,7 @@ mod tests {
                 model: "gpt-4o".to_string(),
                 api_key: "sk-keep-me".to_string(),
                 system_prompt: catalog::default_system_prompt_for_pet("hutao").to_string(),
+                screen_view_enabled: true,
             },
             ..AppSettings::default()
         };
@@ -669,6 +680,7 @@ mod tests {
         assert_eq!(patched.last_y, Some(480));
         assert_eq!(patched.llm.api_key, "sk-keep-me");
         assert_eq!(patched.llm.model, "gpt-4o");
+        assert!(patched.llm.screen_view_enabled);
         assert_eq!(
             patched.llm.system_prompt,
             catalog::default_system_prompt_for_pet("odette")

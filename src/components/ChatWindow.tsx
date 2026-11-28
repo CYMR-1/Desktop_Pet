@@ -17,6 +17,8 @@ import {
   subscribeChatHistory,
 } from "../core/chatHistory";
 import { getPetProfile } from "../core/petRegistry";
+import { type ScreenFrameCache } from "../core/screenView";
+import { attachScreenFrameForLatestUserMessage } from "../core/screenViewRelay";
 import {
   DEFAULT_APP_SETTINGS,
   type AppSettings,
@@ -61,9 +63,12 @@ export function ChatWindow() {
   const [isStreaming, setIsStreaming] = useState(false);
   const [streamingText, setStreamingText] = useState("");
   const [errorText, setErrorText] = useState<string | null>(null);
+  /** 「查看屏幕」相关的轻提示（采集失败等），与模型错误分开呈现 */
+  const [screenViewNotice, setScreenViewNotice] = useState<string | null>(null);
 
   const currentPetIdRef = useRef<PetId>(DEFAULT_APP_SETTINGS.petId);
   const latestRevisionRef = useRef<number>(0);
+  const settingsRef = useRef<AppSettings>(DEFAULT_APP_SETTINGS);
   const draftByPetRef = useRef<Record<PetId, string>>({});
   const messagesRef = useRef<ChatMessage[]>(messages);
   const sendingLockRef = useRef<boolean>(false);
@@ -72,6 +77,7 @@ export function ChatWindow() {
   const activeRequestRef = useRef<ActiveChatRequest | null>(null);
   const scrollAnchorRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const screenFrameCacheRef = useRef<ScreenFrameCache | null>(null);
 
   const cancelPendingDeltaFlush = useCallback(() => {
     if (deltaFlushRafRef.current !== null) {
@@ -91,6 +97,7 @@ export function ChatWindow() {
   }, []);
 
   messagesRef.current = messages;
+  settingsRef.current = settings;
 
   const currentProfile = getPetProfile(settings.petId);
   const hasBaseUrl = settings.llm.baseUrl.trim().length > 0;
@@ -272,6 +279,23 @@ export function ChatWindow() {
         role: item.role,
         content: item.content,
       }));
+
+    // 「查看屏幕」指令：仅当用户本轮显式要求且已开启该能力时采集一次画面（失败不阻断文字对话）
+    const screenOutcome = await attachScreenFrameForLatestUserMessage({
+      history,
+      requestMessages,
+      screenViewEnabled: settingsRef.current.llm.screenViewEnabled,
+      frameCache: screenFrameCacheRef.current,
+      setFrameCache: (next) => {
+        screenFrameCacheRef.current = next;
+      },
+    });
+    if (screenOutcome.error) {
+      setScreenViewNotice(screenOutcome.error);
+    }
+    if (activeRequestRef.current?.requestId !== requestId) {
+      return;
+    }
 
     try {
       const fullReply = await sendLlmChat({
@@ -580,6 +604,19 @@ export function ChatWindow() {
           </div>
         )}
 
+        {screenViewNotice && (
+          <div className="chat-screen-notice" role="status">
+            <span className="chat-screen-notice-text">{screenViewNotice}</span>
+            <button
+              type="button"
+              className="chat-btn chat-btn-ghost"
+              onClick={() => setScreenViewNotice(null)}
+            >
+              知道了
+            </button>
+          </div>
+        )}
+
         <div ref={scrollAnchorRef} />
       </main>
 
@@ -608,7 +645,9 @@ export function ChatWindow() {
               {isStreaming
                 ? "正在生成回复…"
                 : isLlmReady
-                  ? "保留最近 60 条历史"
+                  ? settings.llm.screenViewEnabled
+                    ? "可以说「看看我的屏幕」让我看一眼"
+                    : "保留最近 60 条历史"
                   : "配置保存在本机"}
             </span>
             {isStreaming ? (

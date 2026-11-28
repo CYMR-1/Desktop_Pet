@@ -110,13 +110,21 @@ const SHORTCUT_ITEMS: ShortcutItemMeta[] = [
 const AUTO_SAVE_DEBOUNCE_MS = 120;
 const TOAST_DURATION_MS = 1800;
 
-type LlmDirtyField = "enabled" | "baseUrl" | "model" | "apiKey" | "systemPrompt";
+type LlmDirtyField =
+  | "enabled"
+  | "baseUrl"
+  | "model"
+  | "apiKey"
+  | "systemPrompt"
+  | "screenViewEnabled";
 
 interface LlmFormDraft {
   enabled: boolean;
   baseUrl: string;
   model: string;
   systemPrompt: string;
+  /** 是否允许宠物在对话中按用户指令查看屏幕（敏感权限，默认关闭） */
+  screenViewEnabled: boolean;
 }
 
 /** 将脱敏的 LLM 配置转换为表单草稿（人设为空时自动填入当前角色官方人设） */
@@ -128,6 +136,7 @@ function toLlmFormDraft(llm: PublicLlmSettings, petId: string): LlmFormDraft {
     systemPrompt: llm.systemPrompt.trim()
       ? llm.systemPrompt
       : getPetProfile(petId).defaultSystemPrompt,
+    screenViewEnabled: llm.screenViewEnabled,
   };
 }
 
@@ -411,7 +420,7 @@ export function SettingsWindow() {
   const [shortcutStatuses, setShortcutStatuses] = useState<Record<string, ShortcutStatusItem>>({});
   const [loadWarning, setLoadWarning] = useState<string | null>(null);
 
-  const [appVersion, setAppVersion] = useState("0.4.2");
+  const [appVersion, setAppVersion] = useState("0.5.0");
   const [configPath, setConfigPath] = useState("");
   const [copiedPath, setCopiedPath] = useState(false);
   const [confirmingReset, setConfirmingReset] = useState(false);
@@ -484,6 +493,9 @@ export function SettingsWindow() {
         baseUrl: dirty.has("baseUrl") ? prev.baseUrl : effective.baseUrl,
         model: dirty.has("model") ? prev.model : effective.model,
         systemPrompt: dirty.has("systemPrompt") ? prev.systemPrompt : effective.systemPrompt,
+        screenViewEnabled: dirty.has("screenViewEnabled")
+          ? prev.screenViewEnabled
+          : effective.screenViewEnabled,
       }));
     },
     []
@@ -909,6 +921,7 @@ export function SettingsWindow() {
         apiKeyUpdate,
         systemPrompt: llmDraft.systemPrompt,
         systemPromptTouched: llmDirtyFieldsRef.current.has("systemPrompt"),
+        screenViewEnabled: llmDraft.screenViewEnabled,
         expectedPetId: settingsRef.current.petId,
       });
 
@@ -1919,6 +1932,29 @@ export function SettingsWindow() {
                   aria-label="启用 AI 对话"
                   className={`settings-switch ${llmDraft.enabled ? "is-checked" : ""}`}
                   onClick={() => updateLlmField("enabled", !llmDraft.enabled)}
+                >
+                  <span className="settings-switch-thumb" />
+                </button>
+              </div>
+            </div>
+
+            <div className="settings-row">
+              <div className="settings-row-info">
+                <div className="settings-label">允许宠物查看屏幕</div>
+                <div className="settings-desc">
+                  开启后可在对话中说「看看我的屏幕」类指令，宠物会截取当前显示器画面并交由多模态模型解读；画面仅在本机内存中处理，不会写入磁盘或上传到除已配置接口以外的任何位置，默认关闭
+                </div>
+              </div>
+              <div className="settings-row-control">
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={llmDraft.screenViewEnabled}
+                  aria-label="允许宠物查看屏幕"
+                  className={`settings-switch ${llmDraft.screenViewEnabled ? "is-checked" : ""}`}
+                  onClick={() =>
+                    updateLlmField("screenViewEnabled", !llmDraft.screenViewEnabled)
+                  }
                 >
                   <span className="settings-switch-thumb" />
                 </button>

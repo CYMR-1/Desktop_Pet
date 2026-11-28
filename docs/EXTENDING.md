@@ -181,7 +181,17 @@ export const PET_ASSET_BUNDLES: Record<string, PetAssetBundle> = {
 3. **Rust 后端分区白名单同步（关键）**：
    - 打开 `src-tauri/src/lib.rs`，同步更新 `normalize_settings_section(section: Option<&str>) -> Option<&'static str>`，将新分区 ID 加入匹配分支（当前接受 `"general" | "pets" | "appearance" | "window" | "behavior" | "shortcuts" | "llm" | "about"`），否则后端会将其视为非法参数并回退为默认打开。
 
-### 4. Rust 后端模块职责与 Tauri 2 权限提醒
+### 4. 「查看屏幕」多模态扩展（`screen_capture.rs` 与 `screenView.ts`）
+
+宠物可在对话中按用户指令读取当前显示器画面并交由多模态模型解读。链路与扩展点如下：
+
+1. **能力开关（默认关闭）**：设置窗口「AI 对话」分区新增「允许宠物查看屏幕」开关，持久化字段为 `settings.json` 中的 `llm.screenViewEnabled`。后端 `capture_pet_screen` 命令会再次校验该开关，前端无法绕过。
+2. **指令识别**：`src/core/screenView.ts` 的 `isScreenViewRequest` 通过「动词 + 屏幕对象」双关键词规则判定（如「看看我的屏幕上是什么」），不产生额外模型请求，行为可预期。扩展识别范围时直接调整该文件的正则即可。
+3. **采集与复用**：`src/core/screenViewRelay.ts` 的 `attachScreenFrameForLatestUserMessage` 在命中指令时就地为最新一条用户消息注入 `images` 负载；画面按显示器缓存 `SCREEN_CAPTURE_REUSE_MS`（默认 90 秒），追问复用同一帧，只在新一轮显式请求或缓存过期时重新截屏。采集失败只做轻提示，不阻断普通文字对话。
+4. **后端实现**：`src-tauri/src/screen_capture.rs` 基于 Windows GDI（`GetDC` / `BitBlt` / `GetDIBits`）截取宠物所在显示器，帧尺寸受 `MAX_CAPTURE_PIXELS`（约 4K）保护，输出 base64 PNG；画面仅在内存中流转，**不写入磁盘**，也不会被写入 `<app_config_dir>`。
+5. **请求转换与安全约束**：`src-tauri/src/llm.rs` 的 `build_single_message_value` 将携带图片的用户消息转换为 OpenAI 兼容的 `content` 数组（`text` + `image_url` 的 data URI）。仅允许 `image/png`、仅允许用户角色携带、单条最多 1 张、base64 需通过 `is_plain_base64` 字符集校验；图片字节不占用 64 KB 文本预算而受独立上限约束。携带图片时系统提示词会追加 `SCREEN_VIEW_INSTRUCTION`，约束模型只依据当前画面作答。新增图片格式或改变数量上限时，务必同步调整上述常量与校验。
+
+### 5. Rust 后端模块职责与 Tauri 2 权限提醒
 
 #### Rust 各模块职责
 
@@ -191,11 +201,12 @@ export const PET_ASSET_BUNDLES: Record<string, PetAssetBundle> = {
 | `src-tauri/src/catalog.rs` | 运行期优先读取外置 `resources/petCatalog.json`（内置 JSON 兜底）并缓存 | `PetCatalog`、`PetCatalogEntry`、`PetCategoryEntry`、`PetThemeCatalog`、`init_catalog_from_app`、`pet_catalog`、`default_pet_id`、`is_valid_pet_id`、`resolve_pet_id`、`find_pet`、`default_system_prompt_for_pet`、`tray_tooltip_for_pet`、`pets_grouped_by_category` |
 | `src-tauri/src/chat_history.rs` | 按角色隔离的 AI 聊天记录持久化（`<app_config_dir>/chat_history/<pet_id>.json`）与原子写入 | `ChatMessage`、`ChatHistoryChangedEvent`、`sanitize_pet_id`、`load_chat_history`、`save_chat_history`、`clear_chat_history` |
 | `src-tauri/src/game_compat.rs` | Windows 全屏/无边框游戏检测、`WS_EX_NOACTIVATE` 防抢焦点与游戏上方保活控制 | `is_borderless_fullscreen_rect`、`is_system_overlay_class`、`detect_fullscreen_game`、`set_window_no_activate`、`ensure_window_above_foreground` |
-| `src-tauri/src/llm.rs` | OpenAI 兼容接口流式 SSE / 非流式 JSON 对话、请求取消、连通性测试与气泡摘要广播 | `ChatRequestMessage`、`ChatDeltaEvent`、`LlmTestResult`、`LlmChatState`、`normalize_chat_completions_url`、`summarize_reply_for_bubble`、`send_llm_chat`、`cancel_llm_chat`、`test_llm_connection` |
+| `src-tauri/src/llm.rs` | OpenAI 兼容接口流式 SSE / 非流式 JSON 对话、多模态图片负载、请求取消、连通性测试与气泡摘要广播 | `ChatRequestMessage`、`ChatImagePayload`、`ChatDeltaEvent`、`LlmTestResult`、`LlmChatState`、`normalize_chat_completions_url`、`sanitize_error_message`、`summarize_reply_for_bubble`、`build_single_message_value`、`is_plain_base64`、`compose_screen_view_system_prompt`、`SCREEN_VIEW_INSTRUCTION`、`send_llm_chat`、`cancel_llm_chat`、`test_llm_connection` |
+| `src-tauri/src/screen_capture.rs` | 「查看屏幕」能力：Windows GDI 截取宠物所在显示器画面并编码为 base64 PNG（本机内存处理，不落盘） | `ScreenCaptureResult`、`CaptureError`、`MAX_CAPTURE_PIXELS`、`is_capture_size_allowed`、`base64_encode`、`capture_screen` |
 | `src-tauri/src/settings.rs` | 配置结构定义、对外脱敏转换、增量补丁、参数归一化与原子落盘读写 | `SETTINGS_FILE_NAME`、`ShortcutBindings`、`ShortcutSettings`、`LlmSettings`、`PublicLlmSettings`、`AppSettings`、`PublicAppSettings`、`AppSettingsPatch`、`LlmSettingsUpdate`、`SettingsPayload`、`resolve_persisted_position`、`resolve_settings_path`、`load_settings_from_disk`、`save_settings_to_disk` |
 | `src-tauri/src/shortcuts.rs` | 基于 `tauri-plugin-global-shortcut` 的 6 项全局快捷键注册、冲突检测、暂停与动作分发 | `ShortcutStatusItem`、`ShortcutRuntimeState`、`sync_shortcuts`、`handle_shortcut_triggered`、`get_shortcut_statuses`、`set_shortcuts_paused` |
-| `src-tauri/src/window_math.rs` | 无副作用几何算法：热区命中、多屏工作区夹紧、漫步步进与锚定尺寸变化定位 | `InteractiveRect`、`PhysicalBounds`、`is_point_in_rects`、`clamp_position_to_work_area`、`compute_walk_step`、`compute_anchored_resize_position` |
-| `src-tauri/src/lib.rs` | 主/设置/对话窗口生命周期、气泡聊天扩展、游戏兼容模式与聊天记录命令装配、热区穿透轮询 | `PetWindowState`、`WalkStepResult`、`normalize_settings_section`、`create_or_focus_chat_window`、`create_or_focus_settings_window`、`toggle_main_window_visibility`、`update_settings_and_apply`、`set_bubble_chat_open`、`run` 及全部 `#[tauri::command]` |
+| `src-tauri/src/window_math.rs` | 无副作用几何算法：热区命中、多屏工作区夹紧、漫步步进、锚定尺寸变化定位与贴边抖动抑制 | `InteractiveRect`、`PhysicalBounds`、`BORDERLESS_SHADOW_MARGIN`、`visible_content_size`、`EDGE_SNAP_TOLERANCE_PX`、`should_apply_position_change`、`is_point_in_rects`、`clamp_position_to_work_area`、`compute_walk_step`、`compute_anchored_resize_position` |
+| `src-tauri/src/lib.rs` | 主/设置/对话窗口生命周期、气泡聊天扩展、游戏兼容模式与聊天记录命令装配、屏幕采集命令、热区穿透轮询 | `PetWindowState`、`WalkStepResult`、`normalize_settings_section`、`create_or_focus_chat_window`、`create_or_focus_settings_window`、`toggle_main_window_visibility`、`update_settings_and_apply`、`set_bubble_chat_open`、`capture_pet_screen`、`run` 及全部 `#[tauri::command]` |
 
 #### Tauri 2 规范与安全策略提醒
 

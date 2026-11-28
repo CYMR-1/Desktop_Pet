@@ -530,3 +530,22 @@ html[data-window="chat"] .chat-composer-hint {
   font-size: 11px;
   color: var(--text-secondary);
 }
+
+/* 「查看屏幕」轻提示：与模型错误分开呈现，采用中性强调色而非危险色 */
+html[data-window="chat"] .chat-screen-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: 9px;
+  background: var(--accent-soft, rgba(124, 138, 165, 0.18));
+  border: 1px solid var(--accent-border, rgba(124, 138, 165, 0.42));
+}
+
+html[data-window="chat"] .chat-screen-notice-text {
+  font-size: 12px;
+  line-height: 1.5;
+  color: rgba(226, 230, 240, 0.88);
+  word-break: break-word;
+}

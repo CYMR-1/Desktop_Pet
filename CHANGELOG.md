@@ -2,6 +2,23 @@
 
 本项目遵循[语义化版本规范 (SemVer)](https://semver.org/lang/zh-CN/)。
 
+## [v0.5.0] - 2026-11-29
+
+### Added
+- 新增宠物「查看屏幕」能力：在 AI 对话中说出「看看我的屏幕上是什么」这类指令即可让宠物截取当前显示器画面并交由多模态模型解读，支持气泡聊天与独立对话窗口双入口；同一显示器内的追问复用 90 秒内已采集画面，避免重复截屏与重复计费。该能力默认关闭，需在设置窗口「AI 对话」分区显式开启（`llm.screenViewEnabled`），后端 `capture_pet_screen` 命令会二次校验开关。
+- 新增 `src-tauri/src/screen_capture.rs`：基于 Windows GDI（`GetDC` / `BitBlt` / `GetDIBits`）采集宠物所在显示器画面并编码为 base64 PNG，帧尺寸受约 4K 面积上限保护，画面仅在内存中流转、不写入磁盘。
+- 新增 `src/core/screenView.ts`（指令识别与画面缓存策略）与 `src/core/screenViewRelay.ts`（采集编排与图片负载注入）两个可复用的前端扩展点。
+
+### Changed
+- 大模型请求支持多模态图片负载：`ChatRequestMessage` 增加可选 `images` 字段，`build_single_message_value` 将携带图片的用户消息转换为 OpenAI 兼容的 `content` 数组（`text` + `image_url` data URI），并强制校验「仅用户角色 / 仅 PNG / 单条最多 1 张 / base64 字符集」；携带图片时系统提示词追加屏幕解读约束（`SCREEN_VIEW_INSTRUCTION`），图片字节不占用 64 KB 文本预算。
+- 桌面气泡聊天展开期间新增整窗「收起层」（`.pet-dismiss-layer`），使原本鼠标穿透的透明区域可被点击命中。
+- **构建链路改用 Windows 原生 TLS**：`reqwest` 由默认 `rustls` 改为 `default-features = false` + `native-tls`（系统 Schannel）。原链路会连带编译 `aws-lc-rs` / `aws-lc-sys`（大量 C 源码与 NASM 汇编），在本机 MSVC `cl.exe` 下因超长命令行报 `D8050/D8000` 而无法构建；改用原生 TLS 后完全移除该 C 工具链依赖，`Cargo.lock` 减少约 250 行依赖项，同时缩短构建时间并减小产物体积（本项目仅面向 Windows，无需跨平台 TLS 实现）。
+
+### Fixed
+- 修复点击聊天气泡外部无法关闭气泡聊天的问题：气泡展开时透明空白区域会拦截点击并关闭气泡，宠物右键菜单与宠物本体点击同样会先收起聊天态；收起层坐标一并上报为交互热区，确保不再穿透到桌面。
+- 修复将宠物拖到屏幕边界（与边缘重合）时位置反复闪烁的问题：`clamp_window_position_inner`、`step_pet_walk` 与 `reset_pet_position_inner` 统一改用可见内容尺寸（`visible_content_size`）作为夹紧基准，消除「按外框夹紧」与「按可见边界判定」两套坐标系互相拉扯；同时引入 `EDGE_SNAP_TOLERANCE_PX` 吸附容差（`should_apply_position_change`），抑制贴边时 1~2px 的微抖重复写坐标。
+- 修复拖拽落位期间系统 `moved` 事件与边界夹紧互相触发导致贴边位置被反复改写的问题：新增落位夹紧期守卫，夹紧进行中忽略新一批 `moved` 事件，并在夹紧完成后留一个消抖窗口。
+
 ## [v0.4.2] - 2026-11-28
 
 ### Added

@@ -83,6 +83,8 @@ export interface ChatHistoryChangedEvent {
 export interface ChatRequestMessage {
   role: ChatRole;
   content: string;
+  /** 可选的图片负载（仅最后一条用户消息携带，用于宠物「查看屏幕」多模态问答） */
+  images?: ChatImagePayload[];
 }
 
 /** 大模型流式响应增量事件载荷 */
@@ -120,6 +122,12 @@ export type HorizontalFacing = "left" | "right";
 export interface PetAssetConfig {
   src: string;
   alt: string;
+}
+
+/** 多模态对话消息中的图片负载（base64 PNG，不含 data URI 前缀） */
+export interface ChatImagePayload {
+  mimeType: string;
+  dataBase64: string;
 }
 
 /** 角色专属主题强调色令牌 */
@@ -177,6 +185,22 @@ export interface WalkStepResult {
   direction: number;
 }
 
+/** 屏幕采集结果（base64 PNG + 采集目标显示器元信息） */
+export interface ScreenCaptureResult {
+  /** 采集目标显示器 ID 标识（用于同一显示器内的连续追问复用） */
+  displayId: string;
+  /** 采集目标显示器名称（如 `\\.\DISPLAY1`） */
+  displayName: string;
+  /** 采集画面 PNG 的 base64 编码（不含 data URI 前缀） */
+  imageBase64: string;
+  /** 采集画面物理像素宽度 */
+  width: number;
+  /** 采集画面物理像素高度 */
+  height: number;
+  /** 采集发生时的 Unix 毫秒时间戳 */
+  capturedAt: number;
+}
+
 /** 对外脱敏后的大模型对话配置（绝不包含明文 apiKey） */
 export interface PublicLlmSettings {
   enabled: boolean;
@@ -184,6 +208,8 @@ export interface PublicLlmSettings {
   model: string;
   hasApiKey: boolean;
   systemPrompt: string;
+  /** 是否允许宠物在对话中按用户指令查看当前屏幕（默认关闭，需显式开启） */
+  screenViewEnabled: boolean;
 }
 
 /** 兼容引用的脱敏大模型配置类型别名 */
@@ -248,6 +274,8 @@ export interface LlmSettingsUpdate {
   apiKeyUpdate?: string | null;
   systemPrompt: string;
   systemPromptTouched: boolean;
+  /** 是否允许宠物查看屏幕；缺省表示沿用当前配置 */
+  screenViewEnabled?: boolean;
   expectedPetId?: PetId | null;
 }
 
@@ -309,5 +337,6 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
     model: "",
     hasApiKey: false,
     systemPrompt: DEFAULT_CATALOG_SYSTEM_PROMPT,
+    screenViewEnabled: false,
   },
 };

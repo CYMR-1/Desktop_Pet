@@ -296,6 +296,28 @@ html[data-window="pet"] .speech-bubble-capsule-actions {
   }
 }
 
+/* 气泡聊天展开期间的整窗收起层：让原本穿透的透明区域可点击，实现「点气泡外部即关闭」 */
+.pet-dismiss-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: auto;
+  background: transparent;
+  cursor: default;
+}
+
+/* 气泡聊天展开期间，宠物本体与气泡抬升到收起层之上，
+   确保点击宠物本体/气泡优先由各自处理（宠物按下收起聊天、气泡内部交互不误关） */
+.pet-stage.is-bubble-chat-open .pet-hit-area {
+  position: relative;
+  z-index: 2;
+}
+
+.pet-stage.is-bubble-chat-open .bubble-slot {
+  position: relative;
+  z-index: 3;
+}
+
 /* 缩放与透明度仅作用于宠物本体热区，绝不影响右键菜单清晰度 */
 .pet-hit-area {
   pointer-events: auto;

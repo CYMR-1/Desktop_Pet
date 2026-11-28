@@ -12,6 +12,8 @@ import {
   subscribeChatHistory,
 } from "./core/chatHistory";
 import { shouldFlipForWalk } from "./core/petRegistry";
+import { type ScreenFrameCache } from "./core/screenView";
+import { attachScreenFrameForLatestUserMessage } from "./core/screenViewRelay";
 import {
   DEFAULT_APP_SETTINGS,
   type AppSettings,
@@ -139,6 +141,9 @@ export function App() {
   const [walkSpeed, setWalkSpeed] = useState<WalkSpeed>(DEFAULT_APP_SETTINGS.walkSpeed);
   const [llmEnabled, setLlmEnabled] = useState<boolean>(DEFAULT_APP_SETTINGS.llm.enabled);
   const [llmConfigured, setLlmConfigured] = useState<boolean>(false);
+  const [screenViewEnabled, setScreenViewEnabled] = useState<boolean>(
+    DEFAULT_APP_SETTINGS.llm.screenViewEnabled
+  );
   const [gameCompatActive, setGameCompatActive] = useState<boolean>(false);
   const [bubbleChatOpen, setBubbleChatOpen] = useState<boolean>(false);
   const [bubbleInput, setBubbleInput] = useState<string>("");
@@ -177,6 +182,8 @@ export function App() {
   const petRef = useRef<HTMLDivElement | null>(null);
   const bubbleRef = useRef<HTMLDivElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  /** 气泡聊天展开期间的整窗收起层，需一并上报为交互热区，否则透明区域点击仍会穿透 */
+  const dismissLayerRef = useRef<HTMLDivElement | null>(null);
 
   const currentPetIdRef = useRef<PetId>(petId);
   const latestRevisionRef = useRef<number>(0);
@@ -188,7 +195,11 @@ export function App() {
   const activeBubbleReqRef = useRef<ActiveBubbleChatRequest | null>(null);
   const bubbleSendingLockRef = useRef<boolean>(false);
   const bubbleReplyReceivedRef = useRef<boolean>(false);
+  const screenViewEnabledRef = useRef<boolean>(DEFAULT_APP_SETTINGS.llm.screenViewEnabled);
+  const screenFrameCacheRef = useRef<ScreenFrameCache | null>(null);
   const isDraggingRef = useRef(false);
+  /** 拖拽落位夹紧进行中：期间忽略系统 moved 事件，避免与边界夹紧互相改写坐标造成贴边闪烁 */
+  const settlingRef = useRef(false);
   const settleTimerRef = useRef<number | null>(null);
   const walkDirectionRef = useRef<-1 | 1>(-1);
   const lastEdgeBounceDirectionRef = useRef<-1 | 1 | null>(null);
@@ -200,6 +211,7 @@ export function App() {
   currentPetIdRef.current = petId;
   rememberPositionRef.current = rememberPosition;
   bubbleChatOpenRef.current = bubbleChatOpen;
+  screenViewEnabledRef.current = screenViewEnabled;
   stateRef.current = state;
 
   const cancelBubbleDeltaFlush = useCallback(() => {
@@ -266,6 +278,7 @@ export function App() {
       setAutoWalkEnabled(nextSettings.autoWalkEnabled);
       setWalkSpeed(nextSettings.walkSpeed);
       setLlmEnabled(nextSettings.llm.enabled);
+      setScreenViewEnabled(nextSettings.llm.screenViewEnabled);
       setLlmConfigured(
         Boolean(
           nextSettings.llm.enabled &&
@@ -302,11 +315,21 @@ export function App() {
     isDraggingRef.current = false;
     endDrag();
     void setDraggingState(false);
-    void clampWindowPosition().finally(() => {
-      if (rememberPositionRef.current) {
-        void saveCurrentPetPosition();
-      }
-    });
+    // 落位夹紧期间禁止 onMoved 再触发新一轮 settle，否则贴边时会与系统拖拽反复互相改写坐标
+    settlingRef.current = true;
+    void clampWindowPosition()
+      .catch(() => {
+        // 夹紧失败不影响后续状态恢复，仅跳过位置记忆
+      })
+      .finally(() => {
+        // 夹紧完成后再留一帧缓冲，确保系统拖拽产生的最后一批 moved 事件已被吞掉
+        window.setTimeout(() => {
+          settlingRef.current = false;
+        }, DRAG_SETTLE_DEBOUNCE_MS);
+        if (rememberPositionRef.current) {
+          void saveCurrentPetPosition();
+        }
+      });
   }, [endDrag]);
 
   const scheduleDragSettle = useCallback(() => {
@@ -324,10 +347,39 @@ export function App() {
       toInteractiveRect(petRef.current),
       toInteractiveRect(bubbleRef.current),
       toInteractiveRect(menuRef.current),
+      // 收起层覆盖整窗：仅在气泡聊天展开时存在，用于承接「点空白处关闭」的点击
+      toInteractiveRect(dismissLayerRef.current),
     ].filter((rect): rect is InteractiveRect => rect !== null);
 
     void updateInteractiveRects(rects);
   }, []);
+
+  /**
+   * 点击气泡外部（窗口内任意非气泡区域，含宠物本体与透明空白处）时关闭气泡聊天。
+   * 使用捕获阶段监听，确保在宠物按下 / 右键菜单等业务处理之前判定并收起气泡，
+   * 避免气泡收起引发的窗口收缩与拖拽起手互相干扰。
+   */
+  useEffect(() => {
+    if (!bubbleChatOpen || !isTauriRuntime()) {
+      return;
+    }
+
+    const handlePointerDownCapture = (event: PointerEvent) => {
+      const bubbleNode = bubbleRef.current;
+      if (bubbleNode && bubbleNode.contains(event.target as Node)) {
+        return;
+      }
+      cancelActiveBubbleRequest();
+      setBubbleChatOpen(false);
+      // 本轮已收到的回复在关闭后仍按原有胶囊样式继续展示，不重复弹出
+      bubbleReplyReceivedRef.current = false;
+    };
+
+    window.addEventListener("pointerdown", handlePointerDownCapture, true);
+    return () => {
+      window.removeEventListener("pointerdown", handlePointerDownCapture, true);
+    };
+  }, [bubbleChatOpen, cancelActiveBubbleRequest]);
 
   useEffect(() => {
     const rafId = window.requestAnimationFrame(syncInteractiveRects);
@@ -363,6 +415,9 @@ export function App() {
     }
     if (menuRef.current) {
       observer.observe(menuRef.current);
+    }
+    if (dismissLayerRef.current) {
+      observer.observe(dismissLayerRef.current);
     }
 
     window.addEventListener("resize", syncInteractiveRects);
@@ -443,7 +498,7 @@ export function App() {
     });
 
     void subscribeWindowMoved(() => {
-      if (isDraggingRef.current) {
+      if (isDraggingRef.current && !settlingRef.current) {
         scheduleDragSettle();
       }
     }).then((unlisten) => {
@@ -856,6 +911,13 @@ export function App() {
 
     event.preventDefault();
     closeMenu();
+    // 气泡聊天展开时，点击宠物本体即视为「点击气泡外部」：先收起聊天态，不进入拖拽/点击互动
+    if (bubbleChatOpenRef.current) {
+      cancelActiveBubbleRequest();
+      setBubbleChatOpen(false);
+      bubbleReplyReceivedRef.current = false;
+      return;
+    }
     stopActiveWalkRef.current();
     wakeUp();
 
@@ -912,6 +974,12 @@ export function App() {
 
   const handlePetContextMenu = (event: React.MouseEvent<HTMLDivElement>) => {
     event.preventDefault();
+    // 气泡聊天展开时点击宠物本体视为点击气泡外部，先收起聊天态再决定是否弹出菜单
+    if (bubbleChatOpenRef.current) {
+      cancelActiveBubbleRequest();
+      setBubbleChatOpen(false);
+      bubbleReplyReceivedRef.current = false;
+    }
     stopActiveWalkRef.current();
     wakeUp();
     setMenuState({
@@ -986,6 +1054,23 @@ export function App() {
           role: item.role,
           content: item.content,
         }));
+
+      // 「查看屏幕」指令：仅当用户本轮显式要求且已开启该能力时采集一次画面（失败不阻断文字对话）
+      const screenOutcome = await attachScreenFrameForLatestUserMessage({
+        history,
+        requestMessages,
+        screenViewEnabled: screenViewEnabledRef.current,
+        frameCache: screenFrameCacheRef.current,
+        setFrameCache: (next) => {
+          screenFrameCacheRef.current = next;
+        },
+      });
+      if (screenOutcome.error && activeBubbleReqRef.current?.requestId === requestId) {
+        setBubbleErrorText(screenOutcome.error);
+      }
+      if (activeBubbleReqRef.current?.requestId !== requestId) {
+        return;
+      }
 
       try {
         const fullReply = await sendLlmChat({
@@ -1202,10 +1287,14 @@ export function App() {
 
   return (
     <main
-      className="pet-stage"
+      className={`pet-stage ${bubbleChatOpen ? "is-bubble-chat-open" : ""}`}
       style={stageStyle}
       onContextMenu={(event) => event.preventDefault()}
     >
+      {bubbleChatOpen && (
+        <div ref={dismissLayerRef} className="pet-dismiss-layer" aria-hidden="true" />
+      )}
+
       <div className="bubble-slot">
         <SpeechBubble
           ref={bubbleRef}

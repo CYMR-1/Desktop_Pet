@@ -1,0 +1,368 @@
+use serde::Serialize;
+use tauri::WebviewWindow;
+
+/// 屏幕采集结果的对外载荷（图片以 base64 PNG 下发，不写入任何磁盘位置）
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScreenCaptureResult {
+    /// 采集目标显示器标识（用于同一显示器内的连续追问复用缓存）
+    pub display_id: String,
+    /// 采集目标显示器名称（Windows 下形如 `\\.\DISPLAY1`）
+    pub display_name: String,
+    /// 采集画面 PNG 的 base64 编码（不含 data URI 前缀）
+    pub image_base64: String,
+    /// 采集画面物理像素宽度
+    pub width: u32,
+    /// 采集画面物理像素高度
+    pub height: u32,
+    /// 采集发生时的 Unix 毫秒时间戳
+    pub captured_at: i64,
+}
+
+/// 最大允许的采集像素面积（约 4K 级别），防止超宽屏多屏拼接导致内存与请求体爆炸
+pub const MAX_CAPTURE_PIXELS: u64 = 4096 * 2160;
+
+/// 采集失败原因分类，便于前端给出可读提示
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CaptureError {
+    /// 当前平台不支持屏幕采集
+    Unsupported,
+    /// 无法获取宠物所在显示器信息
+    MonitorUnavailable,
+    /// 满足显存/位图创建条件的 API 调用失败
+    ApiFailed(String),
+    /// 采集画面尺寸超出安全上限
+    TooLarge,
+}
+
+impl CaptureError {
+    /// 转换为前端可直接展示的中文提示
+    pub fn to_message(&self) -> String {
+        match self {
+            CaptureError::Unsupported => "当前平台暂不支持屏幕采集".to_string(),
+            CaptureError::MonitorUnavailable => "无法获取宠物所在的显示器信息".to_string(),
+            CaptureError::ApiFailed(detail) => format!("截取屏幕画面失败：{detail}"),
+            CaptureError::TooLarge => "当前显示器分辨率过大，已阻止截屏以保护性能".to_string(),
+        }
+    }
+}
+
+/// 校验采集尺寸是否在安全上限内
+pub fn is_capture_size_allowed(width: u32, height: u32) -> bool {
+    if width == 0 || height == 0 {
+        return false;
+    }
+    width as u64 * height as u64 <= MAX_CAPTURE_PIXELS
+}
+
+/// 以毫秒级时间戳标注本次采集时间（供前端判断缓存是否仍可复用）
+#[cfg(windows)]
+pub fn current_unix_millis() -> i64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    match SystemTime::now().duration_since(UNIX_EPOCH) {
+        Ok(duration) => duration.as_millis() as i64,
+        Err(_) => 0,
+    }
+}
+
+#[cfg(windows)]
+mod win32 {
+    use std::ffi::c_void;
+    use std::mem::size_of;
+
+    use tauri::WebviewWindow;
+
+    use super::{
+        base64_encode, current_unix_millis, is_capture_size_allowed, CaptureError,
+        ScreenCaptureResult,
+    };
+
+    const SRCCOPY: u32 = 0x00CC_0020;
+    const CAPTUREBLT: u32 = 0x4000_0000;
+    const DIB_RGB_COLORS: u32 = 0;
+    const BI_RGB: u32 = 0;
+
+    // 以下 Win32 结构体字段必须与系统 ABI 完全一致：部分字段仅用于占位对齐（由 GetDIBits 写回），
+    // Rust 侧不会读取，因此显式放行 dead_code，避免为了消除告警而破坏 FFI 布局。
+    #[repr(C)]
+    #[derive(Default)]
+    #[allow(dead_code)]
+    struct BitmapInfoHeader {
+        bi_size: u32,
+        bi_width: i32,
+        bi_height: i32,
+        bi_planes: u16,
+        bi_bit_count: u16,
+        bi_compression: u32,
+        bi_size_image: u32,
+        bi_x_pels_per_meter: i32,
+        bi_y_pels_per_meter: i32,
+        bi_clr_used: u32,
+        bi_clr_important: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    #[allow(dead_code)]
+    struct BitmapInfo {
+        bmi_header: BitmapInfoHeader,
+        bmi_colors: [u32; 3],
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetDC(hwnd: *mut c_void) -> *mut c_void;
+        fn ReleaseDC(hwnd: *mut c_void, hdc: *mut c_void) -> i32;
+    }
+
+    #[link(name = "gdi32")]
+    extern "system" {
+        fn CreateCompatibleDC(hdc: *mut c_void) -> *mut c_void;
+        fn CreateCompatibleBitmap(hdc: *mut c_void, cx: i32, cy: i32) -> *mut c_void;
+        fn SelectObject(hdc: *mut c_void, h: *mut c_void) -> *mut c_void;
+        fn BitBlt(
+            hdc_dest: *mut c_void,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            hdc_src: *mut c_void,
+            x1: i32,
+            y1: i32,
+            rop: u32,
+        ) -> i32;
+        fn GetDIBits(
+            hdc: *mut c_void,
+            hbm: *mut c_void,
+            start: u32,
+            c_lines: u32,
+            lpv_bits: *mut c_void,
+            lpbmi: *mut BitmapInfo,
+            usage: u32,
+        ) -> i32;
+        fn DeleteObject(h: *mut c_void) -> i32;
+        fn DeleteDC(hdc: *mut c_void) -> i32;
+    }
+
+    /// 将 BGRA 像素行按 24 位 BMP 语义（BGR，行尾 4 字节对齐）编码为 PNG
+    fn bgra_rows_to_png(bgra: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
+        let pixel_count = width as usize * height as usize;
+        if pixel_count == 0 || bgra.len() < pixel_count * 4 {
+            return Err("像素缓冲区尺寸不匹配".to_string());
+        }
+
+        // GDI 输出为自下而上的行序，逐行倒序采样并丢弃 alpha 通道，得到连续 RGB 缓冲
+        let mut packed = Vec::with_capacity(pixel_count * 3);
+        for y in 0..height as usize {
+            let src_row_start = (height as usize - 1 - y) * width as usize * 4;
+            let src_row = &bgra[src_row_start..src_row_start + width as usize * 4];
+            for x in 0..width as usize {
+                let src = &src_row[x * 4..x * 4 + 3];
+                packed.extend_from_slice(src);
+            }
+        }
+
+        let buffer = image::RgbImage::from_raw(width, height, packed)
+            .ok_or_else(|| "构建 PNG 像素缓冲失败".to_string())?;
+
+        let mut png_bytes: Vec<u8> = Vec::new();
+        image::DynamicImage::ImageRgb8(buffer)
+            .write_to(
+                &mut std::io::Cursor::new(&mut png_bytes),
+                image::ImageFormat::Png,
+            )
+            .map_err(|err| format!("PNG 编码失败：{err}"))?;
+        Ok(png_bytes)
+    }
+
+    /// 采集宠物所在显示器的完整画面并编码为 base64 PNG
+    pub fn capture_primary_screen(
+        window: &WebviewWindow,
+    ) -> Result<ScreenCaptureResult, CaptureError> {
+        // 采集目标显示器：优先宠物当前所在显示器，其次主显示器
+        let monitor = window
+            .current_monitor()
+            .ok()
+            .flatten()
+            .or_else(|| window.primary_monitor().ok().flatten())
+            .ok_or(CaptureError::MonitorUnavailable)?;
+
+        let position = monitor.position();
+        let size = monitor.size();
+        let width = size.width;
+        let height = size.height;
+        if !is_capture_size_allowed(width, height) {
+            return Err(CaptureError::TooLarge);
+        }
+
+        let display_id = format!("{}:{}:{}x{}", position.x, position.y, width, height);
+        let display_name = monitor
+            .name()
+            .map(|name| name.trim().to_string())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| "当前显示器".to_string());
+
+        unsafe {
+            let screen_dc = GetDC(std::ptr::null_mut());
+            if screen_dc.is_null() {
+                return Err(CaptureError::ApiFailed(
+                    "无法获取屏幕设备上下文".to_string(),
+                ));
+            }
+
+            let result = (|| -> Result<Vec<u8>, String> {
+                let memory_dc = CreateCompatibleDC(screen_dc);
+                if memory_dc.is_null() {
+                    return Err("无法创建兼容设备上下文".to_string());
+                }
+
+                let bitmap = CreateCompatibleBitmap(screen_dc, width as i32, height as i32);
+                if bitmap.is_null() {
+                    DeleteDC(memory_dc);
+                    return Err("无法创建兼容位图".to_string());
+                }
+
+                let previous = SelectObject(memory_dc, bitmap);
+
+                let copied = BitBlt(
+                    memory_dc,
+                    0,
+                    0,
+                    width as i32,
+                    height as i32,
+                    screen_dc,
+                    position.x,
+                    position.y,
+                    SRCCOPY | CAPTUREBLT,
+                );
+
+                if copied == 0 {
+                    SelectObject(memory_dc, previous);
+                    DeleteObject(bitmap);
+                    DeleteDC(memory_dc);
+                    return Err("位块传输失败，可能被受保护内容阻断".to_string());
+                }
+
+                let mut info = BitmapInfo::default();
+                info.bmi_header.bi_size = size_of::<BitmapInfoHeader>() as u32;
+                info.bmi_header.bi_width = width as i32;
+                info.bmi_header.bi_height = height as i32;
+                info.bmi_header.bi_planes = 1;
+                info.bmi_header.bi_bit_count = 32;
+                info.bmi_header.bi_compression = BI_RGB;
+
+                let pixel_bytes = width as usize * height as usize * 4;
+                let mut pixels = vec![0u8; pixel_bytes];
+                let lines = GetDIBits(
+                    memory_dc,
+                    bitmap,
+                    0,
+                    height,
+                    pixels.as_mut_ptr() as *mut c_void,
+                    &mut info,
+                    DIB_RGB_COLORS,
+                );
+
+                SelectObject(memory_dc, previous);
+                DeleteObject(bitmap);
+                DeleteDC(memory_dc);
+
+                if lines == 0 {
+                    return Err("读取位图像素失败".to_string());
+                }
+
+                bgra_rows_to_png(&pixels, width, height)
+            })();
+
+            ReleaseDC(std::ptr::null_mut(), screen_dc);
+
+            let png_bytes = result.map_err(CaptureError::ApiFailed)?;
+
+            Ok(ScreenCaptureResult {
+                display_id,
+                display_name,
+                image_base64: base64_encode(&png_bytes),
+                width,
+                height,
+                captured_at: current_unix_millis(),
+            })
+        }
+    }
+}
+
+/// 标准 base64（RFC 4648）编码实现，避免仅为截图引入额外依赖
+pub fn base64_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+
+        out.push(TABLE[((triple >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3F) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((triple >> 6) & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(triple & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+/// 采集宠物所在显示器画面并返回 base64 PNG（非 Windows 平台返回不支持错误）
+pub fn capture_screen(window: &WebviewWindow) -> Result<ScreenCaptureResult, CaptureError> {
+    #[cfg(windows)]
+    {
+        win32::capture_primary_screen(window)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = window;
+        Err(CaptureError::Unsupported)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{base64_encode, is_capture_size_allowed, CaptureError, MAX_CAPTURE_PIXELS};
+
+    #[test]
+    fn base64_encode_matches_rfc4648_vectors() {
+        assert_eq!(base64_encode(b""), "");
+        assert_eq!(base64_encode(b"f"), "Zg==");
+        assert_eq!(base64_encode(b"fo"), "Zm8=");
+        assert_eq!(base64_encode(b"foo"), "Zm9v");
+        assert_eq!(base64_encode(b"foob"), "Zm9vYg==");
+        assert_eq!(base64_encode(b"fooba"), "Zm9vYmE=");
+        assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[test]
+    fn capture_size_guard_rejects_empty_and_oversized_frames() {
+        assert!(!is_capture_size_allowed(0, 1080));
+        assert!(!is_capture_size_allowed(1920, 0));
+        assert!(is_capture_size_allowed(1920, 1080));
+        assert!(is_capture_size_allowed(3840, 2160));
+        assert!(!is_capture_size_allowed(7680, 4320));
+        assert_eq!(MAX_CAPTURE_PIXELS, 4096 * 2160);
+    }
+
+    #[test]
+    fn capture_error_messages_are_human_readable() {
+        assert_eq!(
+            CaptureError::Unsupported.to_message(),
+            "当前平台暂不支持屏幕采集"
+        );
+        assert!(CaptureError::ApiFailed("位图失败".to_string())
+            .to_message()
+            .contains("位图失败"));
+        assert!(CaptureError::TooLarge.to_message().contains("分辨率过大"));
+    }
+}

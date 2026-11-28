@@ -3,6 +3,7 @@ pub mod catalog;
 pub mod chat_history;
 pub mod game_compat;
 pub mod llm;
+pub mod screen_capture;
 pub mod settings;
 pub mod shortcuts;
 pub mod window_math;
@@ -29,7 +30,8 @@ use settings::{
 };
 use window_math::{
     clamp_position_to_work_area, compute_anchored_resize_position, compute_walk_step,
-    is_point_in_rects, InteractiveRect, PhysicalBounds,
+    is_point_in_rects, should_apply_position_change, visible_content_size, InteractiveRect,
+    PhysicalBounds,
 };
 
 const BASE_WINDOW_WIDTH: f64 = 260.0;
@@ -437,13 +439,15 @@ fn clamp_window_position_inner(window: &WebviewWindow) -> Result<(), String> {
     let pos = window.outer_position().map_err(|err| err.to_string())?;
     let size = window.outer_size().map_err(|err| err.to_string())?;
     let area = monitor.work_area();
+    // 无边框透明窗口的外框余量不可见，夹紧基准改用可见内容尺寸，避免贴边时坐标与可见边界互相拉扯
+    let (visible_w, visible_h) = visible_content_size(size.width, size.height);
 
     let (clamped_x, clamped_y) = clamp_position_to_work_area(
         PhysicalBounds {
             x: pos.x,
             y: pos.y,
-            width: size.width,
-            height: size.height,
+            width: visible_w,
+            height: visible_h,
         },
         PhysicalBounds {
             x: area.position.x,
@@ -453,7 +457,8 @@ fn clamp_window_position_inner(window: &WebviewWindow) -> Result<(), String> {
         },
     );
 
-    if clamped_x != pos.x || clamped_y != pos.y {
+    // 差值落在吸附容差内时保持原位，抑制拖拽贴边过程中的微抖导致的位置闪烁
+    if should_apply_position_change((pos.x, pos.y), (clamped_x, clamped_y)) {
         window
             .set_position(Position::Physical(PhysicalPosition::new(
                 clamped_x, clamped_y,
@@ -1147,6 +1152,9 @@ fn save_llm_settings(
         next.llm.enabled = update.enabled;
         next.llm.base_url = update.base_url;
         next.llm.model = update.model;
+        if let Some(screen_view_enabled) = update.screen_view_enabled {
+            next.llm.screen_view_enabled = screen_view_enabled;
+        }
 
         if let Some(key_update) = update.api_key_update {
             let trimmed = key_update.trim();
@@ -1259,12 +1267,15 @@ fn step_pet_walk(
         .round()
         .clamp(1.0, 200.0) as i32;
 
+    // 与拖拽落位保持同一夹紧基准（可见内容尺寸），避免漫步贴边时与位置夹紧互相拉扯
+    let (visible_w, visible_h) = visible_content_size(size.width, size.height);
+
     let (next_x, next_y, hit_edge) = compute_walk_step(
         PhysicalBounds {
             x: pos.x,
             y: pos.y,
-            width: size.width,
-            height: size.height,
+            width: visible_w,
+            height: visible_h,
         },
         PhysicalBounds {
             x: area.position.x,
@@ -1308,20 +1319,21 @@ fn reset_pet_position_inner(app: &AppHandle) -> Result<(), String> {
     let area = monitor.work_area();
     let scale = monitor.scale_factor();
     let margin = i64::from((24.0 * if scale > 0.0 { scale } else { 1.0 }).round() as i32);
+    let (visible_w, visible_h) = visible_content_size(size.width, size.height);
 
     let raw_x = i64::from(area.position.x) + i64::from(area.size.width)
-        - i64::from(size.width)
+        - i64::from(visible_w)
         - margin;
     let raw_y = i64::from(area.position.y) + i64::from(area.size.height)
-        - i64::from(size.height)
+        - i64::from(visible_h)
         - margin;
 
     let (target_x, target_y) = clamp_position_to_work_area(
         PhysicalBounds {
             x: i32::try_from(raw_x).unwrap_or(area.position.x),
             y: i32::try_from(raw_y).unwrap_or(area.position.y),
-            width: size.width,
-            height: size.height,
+            width: visible_w,
+            height: visible_h,
         },
         PhysicalBounds {
             x: area.position.x,
@@ -1395,6 +1407,30 @@ fn get_pet_visibility(window: WebviewWindow, app: AppHandle) -> Result<bool, Str
         .get_webview_window("main")
         .and_then(|win| win.is_visible().ok())
         .unwrap_or(false))
+}
+
+/// 采集宠物所在显示器的当前画面并返回 base64 PNG（仅允许 `main` 窗口，且必须在设置中开启「查看屏幕」）
+#[tauri::command]
+fn capture_pet_screen(
+    window: WebviewWindow,
+    app: AppHandle,
+    state: State<'_, PetWindowState>,
+) -> Result<screen_capture::ScreenCaptureResult, String> {
+    ensure_window_label(&window, &["main"])?;
+
+    let screen_view_enabled = {
+        let guard = match state.inner.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.settings.llm.screen_view_enabled
+    };
+    if !screen_view_enabled {
+        return Err("尚未在设置中开启「允许宠物查看屏幕」".to_string());
+    }
+
+    let target = app.get_webview_window("main").unwrap_or(window);
+    screen_capture::capture_screen(&target).map_err(|err| err.to_message())
 }
 
 /// 启动后台鼠标热区与游戏兼容轮询，解决 Windows WebView2 开启穿透后无法收到 mouseenter 的问题
@@ -1505,6 +1541,7 @@ fn start_cursor_hit_test_loop(app: AppHandle) {
                 let safe_scale = if scale > 0.0 { scale } else { 1.0 };
                 let local_x = (cursor.x - f64::from(win_pos.x)) / safe_scale;
                 let local_y = (cursor.y - f64::from(win_pos.y)) / safe_scale;
+                // 前端热区以视口逻辑像素上报，这里与窗口位置同基准换算后判定命中
                 !is_point_in_rects(local_x, local_y, &rects)
             } else {
                 false
@@ -1840,7 +1877,8 @@ pub fn run() {
             step_pet_walk,
             reset_pet_position,
             toggle_pet_visibility,
-            get_pet_visibility
+            get_pet_visibility,
+            capture_pet_screen
         ])
         .run(tauri::generate_context!())
         .expect("运行 Desktop Pet 时发生错误");

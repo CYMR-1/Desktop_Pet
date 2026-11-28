@@ -1,6 +1,6 @@
 [package]
 name = "desktop-pet"
-version = "0.4.2"
+version = "0.5.0"
 description = "基于 Tauri 2 的 Windows 轻量级桌面宠物应用"
 authors = ["CYMR-1"]
 edition = "2021"
@@ -17,11 +17,22 @@ tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-autostart = "2"
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-single-instance = "2"
-reqwest = { version = "0.13", features = ["json"] }
+# TLS 后端固定使用 Windows 原生 Schannel（native-tls）：
+# reqwest 0.13 默认的 rustls 会连带编译 aws-lc-rs / aws-lc-sys（大量 C 源码 + NASM），
+# 本项目仅面向 Windows，改用系统原生 TLS 可完全免除 C 工具链依赖、显著缩短构建时间并减小产物体积。
+reqwest = { version = "0.13", default-features = false, features = [
+  "json",
+  "charset",
+  "http2",
+  "system-proxy",
+  "native-tls",
+] }
 tokio = { version = "1", features = ["sync", "time"] }
 url = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# 仅启用 PNG 编解码，用于「查看屏幕」截图编码（复用 tauri 已依赖的同版本 crate，不新增编译单元）
+image = { version = "0.25", default-features = false, features = ["png"] }
 
 [profile.release]
 opt-level = "s"

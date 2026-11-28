@@ -21,6 +21,11 @@ const MAX_NON_STREAM_BODY_BYTES: usize = 256 * 1024;
 const MAX_ERROR_BODY_BYTES: usize = 32 * 1024;
 const BUBBLE_SUMMARY_MAX_CHARS: usize = 60;
 const ERROR_MESSAGE_MAX_CHARS: usize = 200;
+/// 单条消息允许携带的最大图片数量（「查看屏幕」一次只带一张）
+const MAX_IMAGES_PER_MESSAGE: usize = 1;
+/// 单张图片 base64 载荷的字节上限（约 6 MB，对应 4K PNG 编码后的保守上限）
+const MAX_IMAGE_BASE64_BYTES: usize = 6 * 1024 * 1024;
+const ALLOWED_IMAGE_MIME: &str = "image/png";
 
 const CONNECT_TIMEOUT_SECS: u64 = 15;
 const STREAM_READ_TIMEOUT_SECS: u64 = 90;
@@ -36,6 +41,17 @@ const MAX_EARLY_CANCELS: usize = 64;
 pub struct ChatRequestMessage {
     pub role: String,
     pub content: String,
+    /// 可选的图片负载（仅最后一条用户消息携带，用于「查看屏幕」多模态问答）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ChatImagePayload>,
+}
+
+/// 多模态消息中的图片负载（base64 PNG，不含 data URI 前缀）
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatImagePayload {
+    pub mime_type: String,
+    pub data_base64: String,
 }
 
 /// 流式输出增量事件载荷（事件名：`pet:chat-delta`，定向发送到 `chat` 窗口）
@@ -666,7 +682,22 @@ async fn read_body_limited_cancellable(
     }
 }
 
+/// 携带屏幕截图时的补充系统指令：约束模型只基于当前画面作答并保持角色口吻
+pub const SCREEN_VIEW_INSTRUCTION: &str = "本轮对话附带了一张用户当前显示器的实时截图。请以角色口吻，先简明描述画面中与用户问题最相关的信息，再给出结论或建议；画面中看不清的内容要如实说明，不要臆测画面之外的细节，也不要复述与本轮问题无关的隐私信息。";
+
+/// 在原始人设后追加「查看屏幕」补充指令（人设为空时仅返回补充指令）
+pub fn compose_screen_view_system_prompt(base_prompt: &str) -> String {
+    let trimmed = base_prompt.trim();
+    if trimmed.is_empty() {
+        return SCREEN_VIEW_INSTRUCTION.to_string();
+    }
+    format!("{trimmed}\n\n{SCREEN_VIEW_INSTRUCTION}")
+}
+
 /// 构造请求消息数组，限制历史最多 20 条且总输入字节不超过 64 KB
+///
+/// 多模态说明：仅当消息携带合法 PNG 图片时转换为 OpenAI 兼容的 `content` 数组
+/// （`text` + `image_url`），图片字节不占用 64 KB 文本预算，而受独立字节上限约束。
 fn build_chat_payload_messages(
     system_prompt: &str,
     history: &[ChatRequestMessage],
@@ -708,12 +739,90 @@ fn build_chat_payload_messages(
         }));
     }
     for msg in selected_rev.into_iter().rev() {
-        payload.push(json!({
-            "role": msg.role.trim(),
+        payload.push(build_single_message_value(msg)?);
+    }
+    Ok(payload)
+}
+
+/// 构建单条请求消息；携带图片时采用 OpenAI 兼容的多段内容数组
+fn build_single_message_value(msg: &ChatRequestMessage) -> Result<Value, String> {
+    let role = msg.role.trim();
+    if msg.images.is_empty() {
+        return Ok(json!({
+            "role": role,
             "content": msg.content,
         }));
     }
-    Ok(payload)
+
+    // 图片只能由用户消息携带，避免助手消息伪造视觉输入
+    if role != "user" {
+        return Err("仅用户消息可以携带图片".to_string());
+    }
+    if msg.images.len() > MAX_IMAGES_PER_MESSAGE {
+        return Err(format!(
+            "单条消息最多携带 {MAX_IMAGES_PER_MESSAGE} 张图片"
+        ));
+    }
+
+    let mut parts: Vec<Value> = Vec::with_capacity(msg.images.len() + 1);
+    let trimmed_content = msg.content.trim();
+    if !trimmed_content.is_empty() {
+        parts.push(json!({
+            "type": "text",
+            "text": trimmed_content,
+        }));
+    }
+    for image in &msg.images {
+        let mime = image.mime_type.trim().to_ascii_lowercase();
+        if mime != ALLOWED_IMAGE_MIME {
+            return Err(format!("不支持的图片类型：{mime}"));
+        }
+        let data = image.data_base64.trim();
+        if data.is_empty() {
+            return Err("图片内容为空".to_string());
+        }
+        if data.len() > MAX_IMAGE_BASE64_BYTES {
+            return Err(format!(
+                "单张图片超出 {} MB 上限，请降低分辨率后重试",
+                MAX_IMAGE_BASE64_BYTES / (1024 * 1024)
+            ));
+        }
+        if !is_plain_base64(data) {
+            return Err("图片数据不是合法的 base64 编码".to_string());
+        }
+        parts.push(json!({
+            "type": "image_url",
+            "image_url": { "url": format!("data:{mime};base64,{data}") },
+        }));
+    }
+
+    Ok(json!({
+        "role": role,
+        "content": parts,
+    }))
+}
+
+/// 严格校验 base64 字符集（仅允许标准字母表、`+`、`/` 与结尾填充 `=`）
+fn is_plain_base64(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    let mut padding = 0;
+    for &byte in bytes {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'+' | b'/' => {
+                if padding > 0 {
+                    return false;
+                }
+            }
+            b'=' => {
+                padding += 1;
+                if padding > 2 {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+    !bytes.is_empty()
 }
 
 /// 发起流式或非流式 AI 对话请求，实时通过 `pet:chat-delta` 定向推送到发起窗口（`chat` 或 `main`）
@@ -758,10 +867,18 @@ pub async fn send_llm_chat(
         return Err("请先在设置中填写模型名称（Model）".to_string());
     }
     let api_key = settings.llm.api_key.trim().to_string();
-    let system_prompt = if settings.llm.system_prompt.trim().is_empty() {
+    let base_system_prompt = if settings.llm.system_prompt.trim().is_empty() {
         catalog::default_system_prompt_for_pet(&settings.pet_id).to_string()
     } else {
         settings.llm.system_prompt.trim().to_string()
+    };
+
+    // 仅当本轮请求确实携带图片时补充「查看屏幕」引导语，普通文字对话保持人设原样
+    let carries_image = messages.iter().any(|msg| !msg.images.is_empty());
+    let system_prompt = if carries_image {
+        compose_screen_view_system_prompt(&base_system_prompt)
+    } else {
+        base_system_prompt
     };
 
     let payload_messages = build_chat_payload_messages(&system_prompt, &messages)?;
@@ -1310,10 +1427,11 @@ pub async fn test_llm_connection(
 #[cfg(test)]
 mod tests {
     use super::{
-        build_chat_payload_messages, extract_non_stream_content, normalize_chat_completions_url,
+        build_chat_payload_messages, build_single_message_value, compose_screen_view_system_prompt,
+        extract_non_stream_content, is_plain_base64, normalize_chat_completions_url,
         sanitize_error_message, should_emit_reply_bubble, summarize_reply_for_bubble,
-        ChatRequestMessage, LlmChatState, RegisterTokenResult, SseEventOutcome, SseFrameDecoder,
-        MAX_EARLY_CANCELS, MAX_INPUT_BYTES,
+        ChatImagePayload, ChatRequestMessage, LlmChatState, RegisterTokenResult, SseEventOutcome,
+        SseFrameDecoder, MAX_EARLY_CANCELS, MAX_INPUT_BYTES, SCREEN_VIEW_INSTRUCTION,
     };
     use serde_json::json;
 
@@ -1381,6 +1499,16 @@ mod tests {
     }
 
     #[test]
+    fn compose_screen_view_system_prompt_appends_instruction_conditionally() {
+        let with_persona = compose_screen_view_system_prompt("你是往生堂堂主胡桃。");
+        assert!(with_persona.starts_with("你是往生堂堂主胡桃。"));
+        assert!(with_persona.contains(SCREEN_VIEW_INSTRUCTION));
+
+        let empty_persona = compose_screen_view_system_prompt("   ");
+        assert_eq!(empty_persona, SCREEN_VIEW_INSTRUCTION);
+    }
+
+    #[test]
     fn build_chat_payload_messages_respects_count_and_byte_budget() {
         let huge = "a".repeat(MAX_INPUT_BYTES + 10);
         let err = build_chat_payload_messages(
@@ -1388,6 +1516,7 @@ mod tests {
             &[ChatRequestMessage {
                 role: "user".to_string(),
                 content: huge,
+                images: Vec::new(),
             }],
         );
         assert!(err.is_err());
@@ -1397,24 +1526,99 @@ mod tests {
             ChatRequestMessage {
                 role: "user".to_string(),
                 content: medium.clone(),
+                images: Vec::new(),
             },
             ChatRequestMessage {
                 role: "assistant".to_string(),
                 content: medium.clone(),
+                images: Vec::new(),
             },
             ChatRequestMessage {
                 role: "user".to_string(),
                 content: medium.clone(),
+                images: Vec::new(),
             },
             ChatRequestMessage {
                 role: "user".to_string(),
                 content: "最新问题".to_string(),
+                images: Vec::new(),
             },
         ];
         let payload = build_chat_payload_messages("系统人设", &msgs).expect("预算内应裁剪成功");
         // system + 最多 3 条（第 4 条若超 64 KB 会被裁剪）
         assert!(payload.len() >= 2 && payload.len() <= 5);
         assert_eq!(payload.last().unwrap()["content"], "最新问题");
+    }
+
+    #[test]
+    fn multimodal_message_builds_text_and_image_parts_and_validates_payload() {
+        let ok_message = ChatRequestMessage {
+            role: "user".to_string(),
+            content: "看看我的屏幕上是什么".to_string(),
+            images: vec![ChatImagePayload {
+                mime_type: "image/png".to_string(),
+                data_base64: "iVBORw0KGgo=".to_string(),
+            }],
+        };
+        let value = build_single_message_value(&ok_message).expect("合法图片应构建成功");
+        let parts = value["content"].as_array().expect("图片消息 content 应为数组");
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0]["type"], "text");
+        assert_eq!(parts[0]["text"], "看看我的屏幕上是什么");
+        assert_eq!(parts[1]["type"], "image_url");
+        assert_eq!(
+            parts[1]["image_url"]["url"],
+            "data:image/png;base64,iVBORw0KGgo="
+        );
+
+        // 仅图片、无文本时只保留图片段
+        let image_only = ChatRequestMessage {
+            role: "user".to_string(),
+            content: "   ".to_string(),
+            images: ok_message.images.clone(),
+        };
+        let value = build_single_message_value(&image_only).expect("纯图片消息应构建成功");
+        assert_eq!(value["content"].as_array().unwrap().len(), 1);
+
+        // 非用户消息不允许携带图片
+        let assistant_with_image = ChatRequestMessage {
+            role: "assistant".to_string(),
+            content: "好的".to_string(),
+            images: ok_message.images.clone(),
+        };
+        assert!(build_single_message_value(&assistant_with_image).is_err());
+
+        // 非 PNG mime 与非法 base64 一律拒绝
+        assert!(build_single_message_value(&ChatRequestMessage {
+            role: "user".to_string(),
+            content: "看图".to_string(),
+            images: vec![ChatImagePayload {
+                mime_type: "image/jpeg".to_string(),
+                data_base64: "iVBORw0KGgo=".to_string(),
+            }],
+        })
+        .is_err());
+        assert!(build_single_message_value(&ChatRequestMessage {
+            role: "user".to_string(),
+            content: "看图".to_string(),
+            images: vec![ChatImagePayload {
+                mime_type: "image/png".to_string(),
+                data_base64: "not base64!!".to_string(),
+            }],
+        })
+        .is_err());
+    }
+
+    #[test]
+    fn plain_base64_validator_accepts_standard_alphabet_only() {
+        assert!(is_plain_base64("iVBORw0KGgo="));
+        assert!(is_plain_base64("Zm9vYmFy"));
+        assert!(is_plain_base64("Zg=="));
+        assert!(!is_plain_base64(""));
+        assert!(!is_plain_base64("data:image/png;base64,AAAA"));
+        assert!(!is_plain_base64("abc def"));
+        assert!(!is_plain_base64("Zg==="));
+        assert!(!is_plain_base64("Zg=A"));
     }
 
     #[test]
