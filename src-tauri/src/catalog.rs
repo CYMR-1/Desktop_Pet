@@ -183,18 +183,25 @@ mod tests {
         assert_eq!(default_pet_id(), "hutao");
         assert!(is_valid_pet_id("hutao"));
         assert!(is_valid_pet_id("odette"));
+        assert!(is_valid_pet_id("aemeath"));
         assert!(!is_valid_pet_id("unknown"));
 
         let hutao = find_pet("hutao").expect("目录中应包含胡桃");
         assert_eq!(hutao.name, "胡桃");
         assert_eq!(hutao.category_id, "genshin");
         assert!(!hutao.theme.accent.is_empty());
+
+        let aemeath = find_pet("aemeath").expect("目录中应包含爱弥斯");
+        assert_eq!(aemeath.name, "爱弥斯");
+        assert_eq!(aemeath.category_id, "wuwa");
+        assert!(!aemeath.theme.accent.is_empty());
     }
 
     #[test]
     fn resolve_pet_id_falls_back_to_default_for_invalid_ids() {
         assert_eq!(resolve_pet_id("hutao"), "hutao");
         assert_eq!(resolve_pet_id("odette"), "odette");
+        assert_eq!(resolve_pet_id("aemeath"), "aemeath");
         assert_eq!(resolve_pet_id("unknown"), default_pet_id());
         assert_eq!(resolve_pet_id(""), default_pet_id());
     }
@@ -203,6 +210,7 @@ mod tests {
     fn tray_tooltip_matches_catalog_pet_names() {
         assert_eq!(tray_tooltip_for_pet("hutao"), "Desktop Pet · 胡桃");
         assert_eq!(tray_tooltip_for_pet("odette"), "Desktop Pet · 奥黛塔");
+        assert_eq!(tray_tooltip_for_pet("aemeath"), "Desktop Pet · 爱弥斯");
         assert_eq!(tray_tooltip_for_pet("unknown"), "Desktop Pet · 胡桃");
     }
 
@@ -224,6 +232,15 @@ mod tests {
         let pet_ids: Vec<&str> = genshin_group.1.iter().map(|p| p.id.as_str()).collect();
         assert!(pet_ids.contains(&"hutao"));
         assert!(pet_ids.contains(&"odette"));
+
+        // 验证「鸣潮」分类下包含爱弥斯
+        let wuwa_group = groups
+            .iter()
+            .find(|(cat, _)| cat.id == "wuwa")
+            .expect("目录中应包含 wuwa 分类");
+        assert_eq!(wuwa_group.0.name, "鸣潮");
+        let wuwa_pet_ids: Vec<&str> = wuwa_group.1.iter().map(|p| p.id.as_str()).collect();
+        assert!(wuwa_pet_ids.contains(&"aemeath"));
     }
 
     #[test]
@@ -233,9 +250,13 @@ mod tests {
 
         let hutao_prompt = default_system_prompt_for_pet("hutao");
         let odette_prompt = default_system_prompt_for_pet("odette");
+        let aemeath_prompt = default_system_prompt_for_pet("aemeath");
         assert!(!hutao_prompt.trim().is_empty());
         assert!(!odette_prompt.trim().is_empty());
+        assert!(!aemeath_prompt.trim().is_empty());
+        assert!(aemeath_prompt.contains("爱弥斯"));
         assert_ne!(hutao_prompt, odette_prompt);
+        assert_ne!(aemeath_prompt, hutao_prompt);
 
         assert_eq!(default_system_prompt_for_pet("unknown"), default_prompt);
         assert_eq!(default_system_prompt_for_pet(""), default_prompt);

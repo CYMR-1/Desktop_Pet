@@ -15,7 +15,8 @@
 - **前端核心与界面分层**：
   - `src/core/types.ts`：定义 `PetProfile`、`PetCategory`、`PetAssetBundle`、`PetRendererKind`、`PetState`、`SettingsSection`、`ShortcutSettings`、`ShortcutStatusItem`、`ChatMessage`、`ChatDeltaEvent`、`LlmTestResult` 等共享类型契约，并从 `petCatalog.json` 动态读取默认角色与官方人设作为 `DEFAULT_APP_SETTINGS` 初始值。
   - `src/core/assetUrl.ts`：对外提供 `resolvePetAssetUrl`，在桌面端走 `petasset` 协议读取外置 `resources/`，在 Vite 预览阶段走 `/__pet_assets__/`。
-  - `src/core/pets/`：按角色拆分贴图路径配置与台词包（如 `hutao.ts`、`odette.ts`），并在 `index.ts` 中汇总导出 `PET_ASSET_BUNDLES`。
+  - `src/assets/pets/`：按角色 ID 存放正式透明 PNG / GIF 美术资源（已内置 `hutao/`、`odette/`、`aemeath/`），发布时外置到 `resources/pets/`。
+  - `src/core/pets/`：按角色拆分贴图路径配置与台词包（已内置 `hutao.ts`、`odette.ts`、`aemeath.ts`），并在 `index.ts` 中汇总导出 `PET_ASSET_BUNDLES`。
   - `src/core/petRegistry.ts`：对外提供 `PET_CATEGORIES`、`PET_LIST`、`PET_REGISTRY`、`getPetProfile`、`getPetCategory`、`getPetsByCategory`、`getCategoryCounts`、`searchPets` 等查询与校验能力。
   - `src/core/features.ts`：集中维护设置窗口一级导航 `SETTINGS_NAV_ITEMS`、平台能力清单 `FEATURE_MODULES` 与 `isValidSettingsSection`。
   - `src/core/usePetStateMachine.ts`：独立于 UI 与渲染层的行为状态机 Hook（提供 `sayLine` 支持外部台词气泡联动）。
@@ -55,7 +56,7 @@ src/assets/pets/example_pet/
 
 ### 第 2 步：在 `src/core/petCatalog.json` 注册角色元信息
 
-打开 `src/core/petCatalog.json`，在 `pets` 数组中追加一条角色配置；如需新增作品系列分类，可先在 `categories` 中补充对应分类项（预置分类为 `genshin` 原神、`hsr` 崩坏：星穹铁道、`zzz` 绝区零、`other` 其他）：
+打开 `src/core/petCatalog.json`，在 `pets` 数组中追加一条角色配置；如需新增作品系列分类，可先在 `categories` 中补充对应分类项（预置分类为 `genshin` 原神、`hsr` 崩坏：星穹铁道、`zzz` 绝区零、`wuwa` 鸣潮、`other` 其他；已内置角色为 `hutao` 胡桃、`odette` 奥黛塔、`aemeath` 爱弥斯）：
 
 ```json
 {
@@ -89,7 +90,7 @@ src/assets/pets/example_pet/
 
 ### 第 3 步：创建角色资源包并在 `src/core/pets/index.ts` 注册
 
-1. 新建 `src/core/pets/example_pet.ts`，通过 `resolvePetAssetUrl` 指定外置贴图相对路径并导出符合 `PetAssetBundle` 类型的对象（参考 `src/core/pets/hutao.ts` 与 `src/core/pets/odette.ts`）：
+1. 新建 `src/core/pets/example_pet.ts`，通过 `resolvePetAssetUrl` 指定外置贴图相对路径并导出符合 `PetAssetBundle` 类型的对象（参考 `src/core/pets/hutao.ts`、`src/core/pets/odette.ts` 与 `src/core/pets/aemeath.ts`）：
 
 ```ts
 import { resolvePetAssetUrl } from "../assetUrl";

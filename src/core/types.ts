@@ -1,13 +1,13 @@
 import rawCatalog from "./petCatalog.json";
 
 /** 内置宠物唯一标识 */
-export type BuiltinPetId = "hutao" | "odette";
+export type BuiltinPetId = "hutao" | "odette" | "aemeath";
 
 /** 宠物唯一标识（支持后续目录与自定义角色扩展） */
 export type PetId = string;
 
 /** 宠物所属系列/分类标识 */
-export type PetCategoryId = "genshin" | "hsr" | "zzz" | "other" | (string & {});
+export type PetCategoryId = "genshin" | "hsr" | "zzz" | "wuwa" | "other" | (string & {});
 
 /** 宠物渲染器类型（预留序列帧与 Live2D 扩展） */
 export type PetRendererKind = "image" | "spritesheet" | "live2d";

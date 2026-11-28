@@ -1,4 +1,5 @@
 import type { PetAssetBundle } from "../types";
+import { AEMEATH_ASSET_BUNDLE } from "./aemeath";
 import { HUTAO_ASSET_BUNDLE } from "./hutao";
 import { ODETTE_ASSET_BUNDLE } from "./odette";
 
@@ -6,4 +7,5 @@ import { ODETTE_ASSET_BUNDLE } from "./odette";
 export const PET_ASSET_BUNDLES: Record<string, PetAssetBundle> = {
   hutao: HUTAO_ASSET_BUNDLE,
   odette: ODETTE_ASSET_BUNDLE,
+  aemeath: AEMEATH_ASSET_BUNDLE,
 };

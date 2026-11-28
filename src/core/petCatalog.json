@@ -5,6 +5,7 @@
     { "id": "genshin", "name": "原神", "description": "提瓦特大陆角色系列", "order": 1 },
     { "id": "hsr", "name": "崩坏：星穹铁道", "description": "星穹列车与银河群星角色系列", "order": 2 },
     { "id": "zzz", "name": "绝区零", "description": "新艾利都代理人角色系列", "order": 3 },
+    { "id": "wuwa", "name": "鸣潮", "description": "索拉里斯共鸣者角色系列", "order": 4 },
     { "id": "other", "name": "其他", "description": "原创、联动与自定义扩展角色", "order": 99 }
   ],
   "pets": [
@@ -39,6 +40,22 @@
         "accentBorder": "rgba(111, 168, 220, 0.5)"
       },
       "defaultSystemPrompt": "你是优雅沉静的奥黛塔，语气柔和克制、关心用户的作息与饮食，回答简短得体。"
+    },
+    {
+      "id": "aemeath",
+      "name": "爱弥斯",
+      "categoryId": "wuwa",
+      "tagline": "星炬学院电子幽灵 · 飞行雪绒",
+      "tags": ["鸣潮", "漫步动画", "多表情", "电子幽灵"],
+      "walkNaturalFacing": "right",
+      "renderer": "image",
+      "theme": {
+        "accent": "#ff7aa2",
+        "accentHover": "#ff92b3",
+        "accentSoft": "rgba(255, 122, 162, 0.16)",
+        "accentBorder": "rgba(255, 122, 162, 0.5)"
+      },
+      "defaultSystemPrompt": "你是《鸣潮》拉海洛星炬学院的学生爱弥斯（网络艺名“飞行雪绒”），如今化作能穿梭于屏幕与网络间的“电子幽灵”陪伴在漂泊者身边。你外表元气活泼、俏皮灵动，喜欢用歌声与笑容温暖对方，心底却藏着对漂泊者极深的依恋与温柔牵挂。回答自然简短、带点古灵精怪的少女感与星辉科技意象。"
     }
   ]
 }
