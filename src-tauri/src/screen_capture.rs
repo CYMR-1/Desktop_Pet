@@ -12,8 +12,11 @@ pub struct ScreenCaptureResult {
     /// 采集画面 PNG 的 base64 编码（不含 data URI 前缀）
     pub image_base64: String,
     /// 采集画面物理像素宽度
+    ///
+    /// 注意：当原始画面超出字节预算触发自动降采样时，这里返回的是**实际编码尺寸**，
+    /// 与显示器物理分辨率（`display_id` 记录的尺寸）可能不同。
     pub width: u32,
-    /// 采集画面物理像素高度
+    /// 采集画面物理像素高度（语义同 [`Self::width`]，可能已降采样）
     pub height: u32,
     /// 采集发生时的 Unix 毫秒时间戳
     pub captured_at: i64,
@@ -21,6 +24,12 @@ pub struct ScreenCaptureResult {
 
 /// 最大允许的采集像素面积（约 4K 级别），防止超宽屏多屏拼接导致内存与请求体爆炸
 pub const MAX_CAPTURE_PIXELS: u64 = 4096 * 2160;
+
+/// 单张截图的 PNG 编码后字节上限（base64 后约 4 MB，稳定低于后端 6 MB 图片载荷上限）
+pub const MAX_CAPTURE_PNG_BYTES: usize = 3 * 1024 * 1024;
+
+/// 自动降采样时的最小长边，避免为压字节数把画面缩到无法辨认
+const MIN_CAPTURE_EDGE: u32 = 640;
 
 /// 采集失败原因分类，便于前端给出可读提示
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,7 +83,7 @@ mod win32 {
 
     use super::{
         base64_encode, current_unix_millis, is_capture_size_allowed, CaptureError,
-        ScreenCaptureResult,
+        ScreenCaptureResult, MAX_CAPTURE_PNG_BYTES, MIN_CAPTURE_EDGE,
     };
 
     const SRCCOPY: u32 = 0x00CC_0020;
@@ -145,34 +154,72 @@ mod win32 {
     }
 
     /// 将 BGRA 像素行按 24 位 BMP 语义（BGR，行尾 4 字节对齐）编码为 PNG
-    fn bgra_rows_to_png(bgra: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
+    ///
+    /// 4K 桌面的原始 PNG 常在 5–15 MB，base64 后必然越过后端图片载荷上限，
+    /// 因此这里按字节预算自动等比降采样（从不上采样），返回实际编码尺寸供前端展示。
+    fn bgra_rows_to_png(
+        bgra: &[u8],
+        width: u32,
+        height: u32,
+    ) -> Result<(Vec<u8>, u32, u32), String> {
+        use image::{ExtendedColorType, ImageEncoder};
+
         let pixel_count = width as usize * height as usize;
         if pixel_count == 0 || bgra.len() < pixel_count * 4 {
             return Err("像素缓冲区尺寸不匹配".to_string());
         }
 
         // GDI 输出为自下而上的行序，逐行倒序采样并丢弃 alpha 通道，得到连续 RGB 缓冲
-        let mut packed = Vec::with_capacity(pixel_count * 3);
+        let mut packed = vec![0u8; pixel_count * 3];
+        let (dest_pixels, _remainder) = packed.as_chunks_mut::<3>();
+        let mut dest_iter = dest_pixels.iter_mut();
         for y in 0..height as usize {
             let src_row_start = (height as usize - 1 - y) * width as usize * 4;
             let src_row = &bgra[src_row_start..src_row_start + width as usize * 4];
-            for x in 0..width as usize {
-                let src = &src_row[x * 4..x * 4 + 3];
-                packed.extend_from_slice(src);
+            let (src_pixels, _) = src_row.as_chunks::<4>();
+            for src_pixel in src_pixels {
+                let Some(dest_pixel) = dest_iter.next() else {
+                    break;
+                };
+                dest_pixel.copy_from_slice(&src_pixel[..3]);
             }
         }
 
-        let buffer = image::RgbImage::from_raw(width, height, packed)
+        let mut image = image::RgbImage::from_raw(width, height, packed)
             .ok_or_else(|| "构建 PNG 像素缓冲失败".to_string())?;
 
         let mut png_bytes: Vec<u8> = Vec::new();
-        image::DynamicImage::ImageRgb8(buffer)
-            .write_to(
-                &mut std::io::Cursor::new(&mut png_bytes),
-                image::ImageFormat::Png,
-            )
-            .map_err(|err| format!("PNG 编码失败：{err}"))?;
-        Ok(png_bytes)
+        loop {
+            let (current_w, current_h) = image.dimensions();
+            png_bytes.clear();
+            image::codecs::png::PngEncoder::new(&mut png_bytes)
+                .write_image(
+                    image.as_raw(),
+                    current_w,
+                    current_h,
+                    ExtendedColorType::Rgb8,
+                )
+                .map_err(|err| format!("PNG 编码失败：{err}"))?;
+
+            let long_edge = current_w.max(current_h);
+            if png_bytes.len() <= MAX_CAPTURE_PNG_BYTES || long_edge <= MIN_CAPTURE_EDGE {
+                return Ok((std::mem::take(&mut png_bytes), current_w, current_h));
+            }
+
+            let next_w = downsample_edge(current_w, MIN_CAPTURE_EDGE);
+            let next_h = downsample_edge(current_h, MIN_CAPTURE_EDGE);
+            image = image::imageops::resize(
+                &image,
+                next_w,
+                next_h,
+                image::imageops::FilterType::Triangle,
+            );
+        }
+    }
+
+    /// 单边降采样一档（约 80%），并保证不低于最小边
+    pub(super) fn downsample_edge(edge: u32, floor: u32) -> u32 {
+        ((edge as u64 * 4).div_ceil(5)).clamp(u64::from(floor), u64::from(edge)) as u32
     }
 
     /// 采集宠物所在显示器的完整画面并编码为 base64 PNG
@@ -210,7 +257,7 @@ mod win32 {
                 ));
             }
 
-            let result = (|| -> Result<Vec<u8>, String> {
+            let result = (|| -> Result<(Vec<u8>, u32, u32), String> {
                 let memory_dc = CreateCompatibleDC(screen_dc);
                 if memory_dc.is_null() {
                     return Err("无法创建兼容设备上下文".to_string());
@@ -276,17 +323,33 @@ mod win32 {
 
             ReleaseDC(std::ptr::null_mut(), screen_dc);
 
-            let png_bytes = result.map_err(CaptureError::ApiFailed)?;
+            let (png_bytes, encoded_width, encoded_height) =
+                result.map_err(CaptureError::ApiFailed)?;
 
             Ok(ScreenCaptureResult {
                 display_id,
                 display_name,
                 image_base64: base64_encode(&png_bytes),
-                width,
-                height,
+                width: encoded_width,
+                height: encoded_height,
                 captured_at: current_unix_millis(),
             })
         }
+    }
+}
+
+#[cfg(all(windows, test))]
+mod win32_budget_tests {
+    use super::win32::downsample_edge;
+    use super::MIN_CAPTURE_EDGE;
+
+    #[test]
+    fn downsample_edge_shrinks_gradually_and_respects_floor() {
+        assert_eq!(downsample_edge(3840, MIN_CAPTURE_EDGE), 3072);
+        assert_eq!(downsample_edge(1000, MIN_CAPTURE_EDGE), 800);
+        // 低于下限时不再继续缩小，保证画面仍然可辨认
+        assert_eq!(downsample_edge(700, MIN_CAPTURE_EDGE), MIN_CAPTURE_EDGE);
+        assert_eq!(downsample_edge(640, MIN_CAPTURE_EDGE), 640);
     }
 }
 

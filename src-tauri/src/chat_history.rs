@@ -11,6 +11,12 @@ use crate::ensure_window_label;
 
 /// 单角色本地聊天记录最大保留条数
 pub const MAX_CHAT_HISTORY_MESSAGES: usize = 60;
+/// 单条消息内容的最大字节数（与后端单次回复上限 128 KB 对齐，避免长回复落盘时被静默截尾）
+pub const MAX_CHAT_MESSAGE_BYTES: usize = 128 * 1024;
+/// 单角色聊天记录文件的内容预算（超出时优先保留最新消息）
+pub const MAX_CHAT_HISTORY_BYTES: usize = 1024 * 1024;
+/// 读取前允许的最大磁盘文件长度，超过即视为异常文件并转存备份
+const MAX_CHAT_HISTORY_FILE_BYTES: u64 = 8 * 1024 * 1024;
 const CHAT_HISTORY_DIR_NAME: &str = "chat_history";
 
 static CHAT_TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -52,6 +58,17 @@ pub fn sanitize_pet_id(pet_id: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
+fn truncate_to_bytes(value: &str, max_bytes: usize) -> String {
+    if value.len() <= max_bytes {
+        return value.to_string();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    value[..end].to_string()
+}
+
 fn sanitize_messages(messages: &[ChatMessage]) -> Vec<ChatMessage> {
     let valid: Vec<ChatMessage> = messages
         .iter()
@@ -59,14 +76,28 @@ fn sanitize_messages(messages: &[ChatMessage]) -> Vec<ChatMessage> {
             let role = msg.role.trim();
             (role == "user" || role == "assistant") && !msg.id.trim().is_empty()
         })
-        .cloned()
+        .map(|msg| ChatMessage {
+            id: msg.id.clone(),
+            role: msg.role.trim().to_string(),
+            content: truncate_to_bytes(&msg.content, MAX_CHAT_MESSAGE_BYTES),
+            created_at: msg.created_at,
+        })
         .collect();
 
-    if valid.len() > MAX_CHAT_HISTORY_MESSAGES {
-        valid[valid.len() - MAX_CHAT_HISTORY_MESSAGES..].to_vec()
-    } else {
-        valid
+    let start = valid.len().saturating_sub(MAX_CHAT_HISTORY_MESSAGES);
+    let mut kept: Vec<ChatMessage> = Vec::with_capacity(valid.len() - start);
+    let mut total_bytes = 0usize;
+    // 从最新一条向前累积，保证裁剪时优先丢弃最旧的上下文
+    for msg in valid[start..].iter().rev() {
+        let extra = msg.id.len().saturating_add(msg.content.len());
+        if !kept.is_empty() && total_bytes.saturating_add(extra) > MAX_CHAT_HISTORY_BYTES {
+            break;
+        }
+        total_bytes = total_bytes.saturating_add(extra);
+        kept.push(msg.clone());
     }
+    kept.reverse();
+    kept
 }
 
 /// 解析指定角色的本机聊天记录文件路径（位于 `<app_config_dir>/chat_history/<pet_id>.json`）
@@ -87,6 +118,14 @@ pub fn load_chat_history_from_path(path: &Path) -> Vec<ChatMessage> {
         return Vec::new();
     }
 
+    // 超大文件直接按损坏处理：避免一次性把异常大小的内容读进内存
+    if let Ok(meta) = fs::metadata(path) {
+        if meta.len() > MAX_CHAT_HISTORY_FILE_BYTES {
+            backup_corrupt_file(path);
+            return Vec::new();
+        }
+    }
+
     let Ok(raw) = fs::read_to_string(path) else {
         return Vec::new();
     };
@@ -94,15 +133,22 @@ pub fn load_chat_history_from_path(path: &Path) -> Vec<ChatMessage> {
     match serde_json::from_str::<Vec<ChatMessage>>(&raw) {
         Ok(list) => sanitize_messages(&list),
         Err(_) => {
-            if let Some(file_name) = path.file_name().and_then(|n| n.to_str()) {
-                let corrupt_path = path.with_file_name(format!("{file_name}.corrupt"));
-                let _ = fs::remove_file(&corrupt_path);
-                if fs::rename(path, &corrupt_path).is_err() {
-                    let _ = fs::copy(path, &corrupt_path);
-                }
-            }
+            backup_corrupt_file(path);
             Vec::new()
         }
+    }
+}
+
+/// 将损坏的聊天记录文件移动（失败则复制）为 `.corrupt` 备份，避免反复解析失败
+fn backup_corrupt_file(path: &Path) {
+    let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
+        return;
+    };
+    let corrupt_path = path.with_file_name(format!("{file_name}.corrupt"));
+    let _ = fs::remove_file(&corrupt_path);
+    if fs::rename(path, &corrupt_path).is_err() {
+        let _ = fs::copy(path, &corrupt_path);
+        let _ = fs::remove_file(path);
     }
 }
 
@@ -158,41 +204,55 @@ pub fn clear_chat_history_at_path(path: &Path) -> Result<(), String> {
 }
 
 /// 读取指定角色的本机持久化聊天记录
+///
+/// 读取需与写入共用同一把文件锁，放到阻塞线程池执行，避免写入方 fsync 时阻塞 IPC 主线程。
 #[tauri::command]
-pub fn get_chat_history(
+pub async fn get_chat_history(
     pet_id: String,
     window: WebviewWindow,
     app: AppHandle,
-    state: State<'_, ChatHistoryState>,
 ) -> Result<Vec<ChatMessage>, String> {
     ensure_window_label(&window, &["main", "chat", "settings"])?;
     let path = resolve_chat_history_path(&app, &pet_id)?;
-    let _guard = match state.lock.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    Ok(load_chat_history_from_path(&path))
-}
 
-/// 保存指定角色的聊天记录到本地文件，并向所有窗口广播同步事件
-#[tauri::command]
-pub fn save_chat_history(
-    pet_id: String,
-    messages: Vec<ChatMessage>,
-    window: WebviewWindow,
-    app: AppHandle,
-    state: State<'_, ChatHistoryState>,
-) -> Result<Vec<ChatMessage>, String> {
-    ensure_window_label(&window, &["main", "chat", "settings"])?;
-    let safe_id = sanitize_pet_id(&pet_id)?;
-    let path = resolve_chat_history_path(&app, &safe_id)?;
-    let saved = {
+    let app_for_read = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app_for_read.state::<ChatHistoryState>();
         let _guard = match state.lock.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        save_chat_history_to_path(&path, &messages)?
-    };
+        load_chat_history_from_path(&path)
+    })
+    .await
+    .map_err(|err| err.to_string())
+}
+
+/// 保存指定角色的聊天记录到本地文件，并向所有窗口广播同步事件
+///
+/// 落盘包含 `sync_all`，必须放到阻塞线程池执行，避免阻塞 IPC 主线程。
+#[tauri::command]
+pub async fn save_chat_history(
+    pet_id: String,
+    messages: Vec<ChatMessage>,
+    window: WebviewWindow,
+    app: AppHandle,
+) -> Result<Vec<ChatMessage>, String> {
+    ensure_window_label(&window, &["main", "chat", "settings"])?;
+    let safe_id = sanitize_pet_id(&pet_id)?;
+    let path = resolve_chat_history_path(&app, &safe_id)?;
+
+    let app_for_write = app.clone();
+    let saved = tauri::async_runtime::spawn_blocking(move || {
+        let state = app_for_write.state::<ChatHistoryState>();
+        let _guard = match state.lock.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        save_chat_history_to_path(&path, &messages)
+    })
+    .await
+    .map_err(|err| err.to_string())??;
 
     let _ = app.emit(
         "pet:chat-history-changed",
@@ -248,10 +308,14 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        std::env::temp_dir().join(format!(
-            "desktop-pet-chat-history-{tag}-{}-{stamp}",
-            std::process::id()
-        ))
+        // 写入 crate 的 target 目录而非系统临时目录：避免受限环境/杀软对 %TEMP% 的写入拦截导致测试假失败
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("test-tmp")
+            .join(format!(
+                "desktop-pet-chat-history-{tag}-{}-{stamp}",
+                std::process::id()
+            ))
     }
 
     #[test]

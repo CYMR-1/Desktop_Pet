@@ -4,13 +4,14 @@ pub mod chat_history;
 pub mod game_compat;
 pub mod llm;
 pub mod screen_capture;
+pub mod secret;
 pub mod settings;
 pub mod shortcuts;
 pub mod window_math;
 
 use std::fs;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::Serialize;
@@ -68,7 +69,8 @@ pub struct WalkStepResult {
 
 #[derive(Default)]
 struct PetWindowInner {
-    rects: Vec<InteractiveRect>,
+    /// 以 `Arc` 持有，热区轮询线程每 tick 只做一次引用计数克隆，避免 60ms 频率下的堆分配
+    rects: Arc<Vec<InteractiveRect>>,
     passthrough_locked: bool,
     dragging: bool,
     menu_open: bool,
@@ -97,7 +99,7 @@ impl PetWindowState {
         Self {
             write_lock: Mutex::new(()),
             inner: Mutex::new(PetWindowInner {
-                rects: Vec::new(),
+                rects: Arc::new(Vec::new()),
                 passthrough_locked,
                 dragging: false,
                 menu_open: false,
@@ -120,7 +122,7 @@ impl PetWindowState {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        guard.rects.clear();
+        guard.rects = Arc::new(Vec::new());
         guard.last_cursor_ignored = None;
         guard.passthrough_locked
     }
@@ -866,7 +868,7 @@ fn update_interactive_rects(
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     };
-    guard.rects = rects;
+    guard.rects = Arc::new(rects);
     Ok(())
 }
 
@@ -1409,14 +1411,50 @@ fn get_pet_visibility(window: WebviewWindow, app: AppHandle) -> Result<bool, Str
         .unwrap_or(false))
 }
 
-/// 采集宠物所在显示器的当前画面并返回 base64 PNG（仅允许 `main` 窗口，且必须在设置中开启「查看屏幕」）
+/// 查询鼠标左键当前是否仍处于按下状态
+///
+/// 原生窗口拖拽期间前端可能长时间收不到 `moved` 事件（用户在拖拽中停顿），
+/// 仅靠「静默超时」判定拖拽结束会把落位夹紧与位置记忆提前触发，因此以真实按键状态兜底。
 #[tauri::command]
-fn capture_pet_screen(
+fn is_primary_mouse_button_down(window: WebviewWindow) -> Result<bool, String> {
+    ensure_window_label(&window, &["main"])?;
+    Ok(primary_mouse_button_pressed())
+}
+
+/// 读取鼠标左键的物理按下状态（Windows 下查询异步按键状态最高位）
+fn primary_mouse_button_pressed() -> bool {
+    #[cfg(windows)]
+    {
+        // SAFETY: GetAsyncKeyState 只读取当前按键状态，无指针参数与生命周期约束
+        let state = unsafe { win32_input::GetAsyncKeyState(win32_input::VK_LBUTTON) };
+        (state as u16 & 0x8000) != 0
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+#[cfg(windows)]
+mod win32_input {
+    /// 鼠标左键虚拟键码
+    pub const VK_LBUTTON: i32 = 0x01;
+
+    #[link(name = "user32")]
+    extern "system" {
+        pub fn GetAsyncKeyState(v_key: i32) -> i16;
+    }
+}
+
+/// 采集宠物所在显示器的当前画面并返回 base64 PNG（允许 `main` 与 `chat` 窗口，且必须在设置中开启「查看屏幕」）
+#[tauri::command]
+async fn capture_pet_screen(
     window: WebviewWindow,
     app: AppHandle,
     state: State<'_, PetWindowState>,
 ) -> Result<screen_capture::ScreenCaptureResult, String> {
-    ensure_window_label(&window, &["main"])?;
+    // 桌面气泡（main）与独立 AI 对话窗口（chat）都会发起「查看屏幕」，两者必须同时放行
+    ensure_window_label(&window, &["main", "chat"])?;
 
     let screen_view_enabled = {
         let guard = match state.inner.lock() {
@@ -1430,7 +1468,12 @@ fn capture_pet_screen(
     }
 
     let target = app.get_webview_window("main").unwrap_or(window);
-    screen_capture::capture_screen(&target).map_err(|err| err.to_message())
+    // GDI 采集 + PNG 编码为重量级同步操作，必须移出 IPC 主线程，避免整窗冻结
+    tauri::async_runtime::spawn_blocking(move || {
+        screen_capture::capture_screen(&target).map_err(|err| err.to_message())
+    })
+    .await
+    .map_err(|err| err.to_string())?
 }
 
 /// 启动后台鼠标热区与游戏兼容轮询，解决 Windows WebView2 开启穿透后无法收到 mouseenter 的问题
@@ -1500,13 +1543,7 @@ fn start_cursor_hit_test_loop(app: AppHandle) {
                 continue;
             }
 
-            let (
-                rects,
-                passthrough_locked,
-                dragging,
-                last_ignored,
-                game_compat_passthrough,
-            ) = {
+            let (rects, passthrough_locked, dragging, last_ignored, game_compat_passthrough) = {
                 let guard = match state.inner.lock() {
                     Ok(guard) => guard,
                     Err(poisoned) => poisoned.into_inner(),
@@ -1516,7 +1553,7 @@ fn start_cursor_hit_test_loop(app: AppHandle) {
                     && (guard.settings.game_compat_behavior == "passthrough"
                         || guard.settings.game_compat_behavior == "overlay");
                 (
-                    guard.rects.clone(),
+                    Arc::clone(&guard.rects),
                     guard.passthrough_locked,
                     guard.dragging,
                     guard.last_cursor_ignored,
@@ -1542,7 +1579,7 @@ fn start_cursor_hit_test_loop(app: AppHandle) {
                 let local_x = (cursor.x - f64::from(win_pos.x)) / safe_scale;
                 let local_y = (cursor.y - f64::from(win_pos.y)) / safe_scale;
                 // 前端热区以视口逻辑像素上报，这里与窗口位置同基准换算后判定命中
-                !is_point_in_rects(local_x, local_y, &rects)
+                !is_point_in_rects(local_x, local_y, rects.as_slice())
             } else {
                 false
             };
@@ -1878,6 +1915,7 @@ pub fn run() {
             reset_pet_position,
             toggle_pet_visibility,
             get_pet_visibility,
+            is_primary_mouse_button_down,
             capture_pet_screen
         ])
         .run(tauri::generate_context!())
@@ -1893,6 +1931,7 @@ mod tests {
     use crate::catalog;
     use crate::settings::AppSettings;
     use crate::window_math::InteractiveRect;
+    use std::sync::Arc;
 
     #[test]
     fn normalize_settings_section_accepts_known_sections_and_rejects_invalid() {
@@ -1976,12 +2015,12 @@ mod tests {
         );
         {
             let mut guard = state.inner.lock().unwrap();
-            guard.rects.push(InteractiveRect {
+            guard.rects = Arc::new(vec![InteractiveRect {
                 x: 40.0,
                 y: 120.0,
                 width: 180.0,
                 height: 200.0,
-            });
+            }]);
             guard.last_cursor_ignored = Some(true);
         }
 

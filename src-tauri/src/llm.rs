@@ -1178,16 +1178,27 @@ async fn execute_chat_request(
                     }
                     SseEventOutcome::Delta(delta) => {
                         if full_reply.len().saturating_add(delta.len()) > MAX_STREAM_REPLY_BYTES {
-                            let msg = "模型单次回复超出 128 KB 上限，已截断停止".to_string();
+                            // 超出上限时按「已收到的正文」正常收尾，避免把用户已看到的回复整段丢弃；
+                            // 结束事件必须同时发给对话窗口与桌面气泡两条通道，否则镜像态无法复位
+                            let notice = "模型单次回复超出 128 KB 上限，已截断".to_string();
                             emit_chat_delta(
                                 app,
                                 target_window,
                                 request_id,
                                 String::new(),
                                 true,
-                                Some(msg.clone()),
+                                Some(notice.clone()),
                             );
-                            return Err(msg);
+                            mirror_delta_to_bubble(
+                                app,
+                                target_window,
+                                pet_id,
+                                request_id,
+                                String::new(),
+                                true,
+                                Some(notice),
+                            );
+                            return Ok(full_reply);
                         }
                         full_reply.push_str(&delta);
                         emit_chat_delta(app, target_window, request_id, delta.clone(), false, None);
@@ -1232,16 +1243,27 @@ async fn execute_chat_request(
                     }
                     SseEventOutcome::Delta(delta) => {
                         if full_reply.len().saturating_add(delta.len()) > MAX_STREAM_REPLY_BYTES {
-                            let msg = "模型单次回复超出 128 KB 上限，已截断停止".to_string();
+                            // 超出上限时按「已收到的正文」正常收尾，避免把用户已看到的回复整段丢弃；
+                            // 结束事件必须同时发给对话窗口与桌面气泡两条通道，否则镜像态无法复位
+                            let notice = "模型单次回复超出 128 KB 上限，已截断".to_string();
                             emit_chat_delta(
                                 app,
                                 target_window,
                                 request_id,
                                 String::new(),
                                 true,
-                                Some(msg.clone()),
+                                Some(notice.clone()),
                             );
-                            return Err(msg);
+                            mirror_delta_to_bubble(
+                                app,
+                                target_window,
+                                pet_id,
+                                request_id,
+                                String::new(),
+                                true,
+                                Some(notice),
+                            );
+                            return Ok(full_reply);
                         }
                         full_reply.push_str(&delta);
                         emit_chat_delta(app, target_window, request_id, delta.clone(), false, None);
@@ -1251,16 +1273,20 @@ async fn execute_chat_request(
             }
 
             if !stream_terminated && !decoder.saw_done && !decoder.saw_finish_reason {
-                let msg = "流式响应未正常结束，连接提前中断".to_string();
-                emit_chat_delta(
-                    app,
-                    target_window,
-                    request_id,
-                    String::new(),
-                    true,
-                    Some(msg.clone()),
-                );
-                return Err(msg);
+                // 大量 OpenAI 兼容网关在正文发完后直接断开连接，既不发送 `[DONE]` 也不带 finish_reason。
+                // 只要已经收到正文就按正常结束处理，避免把完整回复整段丢弃；仅在空回复时才报错。
+                if full_reply.trim().is_empty() {
+                    let msg = "流式响应未正常结束，连接提前中断".to_string();
+                    emit_chat_delta(
+                        app,
+                        target_window,
+                        request_id,
+                        String::new(),
+                        true,
+                        Some(msg.clone()),
+                    );
+                    return Err(msg);
+                }
             }
         }
     } else {
@@ -1349,7 +1375,7 @@ async fn execute_chat_request(
             if !content.is_empty() {
                 full_reply.push_str(&content);
                 emit_chat_delta(app, target_window, request_id, content.clone(), false, None);
-            mirror_delta_to_bubble(app, target_window, pet_id, request_id, content, false, None);
+                mirror_delta_to_bubble(app, target_window, pet_id, request_id, content, false, None);
             }
         }
     }

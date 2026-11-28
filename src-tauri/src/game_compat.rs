@@ -92,6 +92,34 @@ mod win32 {
         dw_flags: u32,
     }
 
+    /// overlay 保活重新置顶的最小间隔：与其它 topmost 窗口互刷 z-order 会造成双方闪烁
+    const TOPMOST_REASSERT_MIN_INTERVAL_MS: u64 = 1_500;
+
+    /// 上次重新置顶的时间戳（进程启动后的毫秒数），0 表示尚未置顶过
+    static LAST_TOPMOST_REASSERT_MS: std::sync::atomic::AtomicU64 =
+        std::sync::atomic::AtomicU64::new(0);
+    static PROCESS_START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+    /// 计算进程启动至今的毫秒数
+    fn millis_since_start() -> u64 {
+        PROCESS_START
+            .get_or_init(std::time::Instant::now)
+            .elapsed()
+            .as_millis() as u64
+    }
+
+    /// 判断本轮是否允许真正执行重新置顶（按最小间隔节流）
+    fn topmost_reassert_allowed() -> bool {
+        use std::sync::atomic::Ordering;
+        let now = millis_since_start();
+        let last = LAST_TOPMOST_REASSERT_MS.load(Ordering::Relaxed);
+        if last != 0 && now.saturating_sub(last) < TOPMOST_REASSERT_MIN_INTERVAL_MS {
+            return false;
+        }
+        LAST_TOPMOST_REASSERT_MS.store(now, Ordering::Relaxed);
+        true
+    }
+
     #[link(name = "shell32")]
     extern "system" {
         fn SHQueryUserNotificationState(pquns: *mut i32) -> i32;
@@ -287,6 +315,10 @@ mod win32 {
                     return;
                 }
                 cur = prev;
+            }
+
+            if !topmost_reassert_allowed() {
+                return;
             }
 
             SetWindowPos(
