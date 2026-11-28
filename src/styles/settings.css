@@ -910,6 +910,10 @@ html[data-window="settings"] .settings-segmented {
   gap: 3px;
 }
 
+html[data-window="settings"] .settings-segmented.is-disabled {
+  opacity: 0.68;
+}
+
 html[data-window="settings"] .settings-segment-btn {
   height: 26px;
   padding: 0 11px;

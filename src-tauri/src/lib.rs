@@ -1,5 +1,7 @@
 pub mod assets;
 pub mod catalog;
+pub mod chat_history;
+pub mod game_compat;
 pub mod llm;
 pub mod settings;
 pub mod shortcuts;
@@ -70,6 +72,8 @@ struct PetWindowInner {
     menu_open: bool,
     bubble_chat_open: bool,
     last_cursor_ignored: Option<bool>,
+    game_fullscreen_active: bool,
+    hidden_by_game_compat: bool,
     settings: AppSettings,
     revision: u64,
     llm_revision: u64,
@@ -97,6 +101,8 @@ impl PetWindowState {
                 menu_open: false,
                 bubble_chat_open: false,
                 last_cursor_ignored: None,
+                game_fullscreen_active: false,
+                hidden_by_game_compat: false,
                 settings: initial_settings,
                 revision: 0,
                 llm_revision: 0,
@@ -185,11 +191,162 @@ pub fn normalize_settings_section(section: Option<&str>) -> Option<&'static str>
         "general" => Some("general"),
         "pets" => Some("pets"),
         "appearance" => Some("appearance"),
+        "window" => Some("window"),
         "behavior" => Some("behavior"),
         "shortcuts" => Some("shortcuts"),
         "llm" => Some("llm"),
         "about" => Some("about"),
         _ => None,
+    }
+}
+
+/// 根据当前游戏兼容模式与菜单/气泡输入状态刷新主窗口 `WS_EX_NOACTIVATE` 属性
+fn refresh_main_window_no_activate(app: &AppHandle) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let want_no_activate = {
+        let state = app.state::<PetWindowState>();
+        let guard = match state.inner.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.settings.game_compat_mode && !guard.menu_open && !guard.bubble_chat_open
+    };
+    game_compat::set_window_no_activate(&window, want_no_activate);
+}
+
+/// 协调游戏兼容模式状态机：全屏进入/退出、自动隐藏或穿透降层及广播状态事件
+fn reconcile_game_compat_state(
+    app: &AppHandle,
+    window: &WebviewWindow,
+    fullscreen_detected: bool,
+) {
+    let is_visible = window.is_visible().unwrap_or(false);
+    let state = app.state::<PetWindowState>();
+
+    let (
+        next_active,
+        behavior,
+        want_no_activate,
+        do_blur_menu,
+        do_shrink_bubble,
+        scale,
+        do_hide,
+        do_show,
+        do_set_always_on_top,
+        do_force_passthrough,
+        emit_changed,
+    ) = {
+        let mut guard = match state.inner.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+
+        let compat_mode = guard.settings.game_compat_mode;
+        let behavior = guard.settings.game_compat_behavior.clone();
+        let always_on_top = guard.settings.always_on_top;
+        let passthrough_locked = guard.settings.passthrough_locked;
+        let scale = guard.settings.scale;
+        let prev_active = guard.game_fullscreen_active;
+        let prev_hidden = guard.hidden_by_game_compat;
+        let next_active = compat_mode && fullscreen_detected;
+
+        let mut do_blur_menu = false;
+        let mut do_shrink_bubble = false;
+        let mut do_hide = false;
+        let mut do_show = false;
+        let mut do_set_always_on_top: Option<bool> = None;
+        let mut do_force_passthrough: Option<bool> = None;
+
+        if next_active {
+            if behavior == "hide" {
+                if prev_active {
+                    do_set_always_on_top = Some(always_on_top);
+                }
+                if guard.menu_open {
+                    guard.menu_open = false;
+                    do_blur_menu = true;
+                }
+                if guard.bubble_chat_open {
+                    guard.bubble_chat_open = false;
+                    do_shrink_bubble = true;
+                }
+                if is_visible {
+                    guard.hidden_by_game_compat = true;
+                    do_hide = true;
+                }
+            } else {
+                if prev_hidden {
+                    guard.hidden_by_game_compat = false;
+                    do_show = true;
+                }
+                do_set_always_on_top = Some(false);
+                do_force_passthrough = Some(true);
+            }
+        } else {
+            if prev_hidden {
+                guard.hidden_by_game_compat = false;
+                do_show = true;
+            }
+            if prev_active {
+                do_set_always_on_top = Some(always_on_top);
+                guard.last_cursor_ignored = None;
+                do_force_passthrough = Some(passthrough_locked);
+            }
+        }
+
+        let want_no_activate = compat_mode && !guard.menu_open && !guard.bubble_chat_open;
+        let emit_changed = prev_active != next_active;
+        guard.game_fullscreen_active = next_active;
+
+        (
+            next_active,
+            behavior,
+            want_no_activate,
+            do_blur_menu,
+            do_shrink_bubble,
+            scale,
+            do_hide,
+            do_show,
+            do_set_always_on_top,
+            do_force_passthrough,
+            emit_changed,
+        )
+    };
+
+    game_compat::set_window_no_activate(window, want_no_activate);
+
+    if do_blur_menu {
+        let _ = app.emit("pet:window-blurred", ());
+    }
+    if do_shrink_bubble {
+        apply_main_window_scale(window, scale, false);
+    }
+    if let Some(aot) = do_set_always_on_top {
+        let _ = window.set_always_on_top(aot);
+    }
+    if do_hide {
+        let _ = window.hide();
+    }
+    if do_show {
+        game_compat::set_window_no_activate(window, want_no_activate);
+        let _ = window.show();
+        let _ = clamp_window_position_inner(window);
+    }
+    if let Some(ignored) = do_force_passthrough {
+        if window.set_ignore_cursor_events(ignored).is_ok() {
+            state.set_last_cursor_ignored(Some(ignored));
+        }
+    }
+    if emit_changed {
+        let _ = app.emit(
+            "pet:game-compat-changed",
+            game_compat::GameCompatChangedEvent {
+                active: next_active,
+                behavior,
+            },
+        );
     }
 }
 
@@ -359,9 +516,11 @@ where
 
     let llm_changed = sanitized.llm != prev_settings.llm;
     let shortcuts_changed = sanitized.shortcuts != prev_settings.shortcuts;
+    let game_compat_changed = sanitized.game_compat_mode != prev_settings.game_compat_mode
+        || sanitized.game_compat_behavior != prev_settings.game_compat_behavior;
     let prev_scale = prev_settings.scale;
 
-    let (bubble_chat_open, public_settings) = {
+    let (bubble_chat_open, game_fullscreen_active, public_settings) = {
         let mut guard = match state.inner.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
@@ -372,7 +531,11 @@ where
         }
         guard.settings = sanitized.clone();
         guard.passthrough_locked = sanitized.passthrough_locked;
-        (guard.bubble_chat_open, sanitized.to_public(guard.revision))
+        (
+            guard.bubble_chat_open,
+            guard.game_fullscreen_active,
+            sanitized.to_public(guard.revision),
+        )
     };
 
     if let Some(tray_state) = app.try_state::<TrayMenuState>() {
@@ -399,9 +562,24 @@ where
     }
 
     if let Some(window) = app.get_webview_window("main") {
-        let _ = window.set_always_on_top(sanitized.always_on_top);
+        let compat_passthrough_active = game_fullscreen_active
+            && sanitized.game_compat_mode
+            && sanitized.game_compat_behavior == "passthrough";
+        if !compat_passthrough_active {
+            let _ = window.set_always_on_top(sanitized.always_on_top);
+        }
         if (prev_scale - sanitized.scale).abs() > f64::EPSILON {
             apply_main_window_scale(&window, sanitized.scale, bubble_chat_open);
+        }
+        if game_compat_changed {
+            let detected = if sanitized.game_compat_mode {
+                game_compat::detect_fullscreen_game()
+            } else {
+                false
+            };
+            reconcile_game_compat_state(app, &window, detected);
+        } else {
+            refresh_main_window_no_activate(app);
         }
     }
 
@@ -682,6 +860,7 @@ fn set_dragging_state(
 fn set_context_menu_open(
     open: bool,
     window: WebviewWindow,
+    app: AppHandle,
     state: State<'_, PetWindowState>,
 ) -> Result<(), String> {
     ensure_window_label(&window, &["main"])?;
@@ -693,6 +872,7 @@ fn set_context_menu_open(
         guard.menu_open = open;
     }
 
+    refresh_main_window_no_activate(&app);
     if open {
         let _ = window.set_focus();
     }
@@ -704,6 +884,7 @@ fn set_context_menu_open(
 fn set_bubble_chat_open(
     open: bool,
     window: WebviewWindow,
+    app: AppHandle,
     state: State<'_, PetWindowState>,
 ) -> Result<(), String> {
     ensure_window_label(&window, &["main"])?;
@@ -717,6 +898,7 @@ fn set_bubble_chat_open(
         (changed, guard.settings.scale, guard.passthrough_locked)
     };
 
+    refresh_main_window_no_activate(&app);
     if changed {
         apply_main_window_scale(&window, scale, open);
     }
@@ -1145,13 +1327,27 @@ pub(crate) fn toggle_main_window_visibility(app: &AppHandle) -> bool {
     let Some(window) = app.get_webview_window("main") else {
         return false;
     };
+
+    let want_no_activate = {
+        let state = app.state::<PetWindowState>();
+        let mut guard = match state.inner.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.hidden_by_game_compat = false;
+        guard.settings.game_compat_mode && !guard.menu_open && !guard.bubble_chat_open
+    };
+
     let next_visible = if window.is_visible().unwrap_or(true) {
         let _ = window.hide();
         false
     } else {
+        game_compat::set_window_no_activate(&window, want_no_activate);
         let _ = window.show();
         let _ = clamp_window_position_inner(&window);
-        let _ = window.set_focus();
+        if !want_no_activate {
+            let _ = window.set_focus();
+        }
         true
     };
     let _ = app.emit("pet:visibility-changed", next_visible);
@@ -1175,9 +1371,11 @@ fn get_pet_visibility(window: WebviewWindow, app: AppHandle) -> Result<bool, Str
         .unwrap_or(false))
 }
 
-/// 启动后台鼠标热区轮询，解决 Windows WebView2 开启穿透后无法收到 mouseenter 的问题
+/// 启动后台鼠标热区与游戏兼容轮询，解决 Windows WebView2 开启穿透后无法收到 mouseenter 的问题
 fn start_cursor_hit_test_loop(app: AppHandle) {
     std::thread::spawn(move || {
+        let mut loop_tick: u32 = 0;
+
         loop {
             std::thread::sleep(Duration::from_millis(60));
 
@@ -1194,25 +1392,62 @@ fn start_cursor_hit_test_loop(app: AppHandle) {
                 break;
             };
 
+            let state = app.state::<PetWindowState>();
+
+            // 约每 900ms 检测一次全屏游戏兼容状态（含隐藏状态恢复，必须在 is_visible 检查前执行）
+            if loop_tick.is_multiple_of(15) {
+                let (compat_mode, game_fullscreen_active, hidden_by_game_compat) = {
+                    let guard = match state.inner.lock() {
+                        Ok(guard) => guard,
+                        Err(poisoned) => poisoned.into_inner(),
+                    };
+                    (
+                        guard.settings.game_compat_mode,
+                        guard.game_fullscreen_active,
+                        guard.hidden_by_game_compat,
+                    )
+                };
+                if compat_mode || game_fullscreen_active || hidden_by_game_compat {
+                    let detected = if compat_mode {
+                        game_compat::detect_fullscreen_game()
+                    } else {
+                        false
+                    };
+                    reconcile_game_compat_state(&app, &window, detected);
+                }
+            }
+            loop_tick = loop_tick.wrapping_add(1);
+
             if !window.is_visible().unwrap_or(false) {
                 continue;
             }
 
-            let state = app.state::<PetWindowState>();
-            let (rects, passthrough_locked, dragging, last_ignored) = {
+            let (
+                rects,
+                passthrough_locked,
+                dragging,
+                last_ignored,
+                game_compat_passthrough,
+            ) = {
                 let guard = match state.inner.lock() {
                     Ok(guard) => guard,
                     Err(poisoned) => poisoned.into_inner(),
                 };
+                let compat_passthrough = guard.game_fullscreen_active
+                    && guard.settings.game_compat_mode
+                    && guard.settings.game_compat_behavior == "passthrough";
                 (
                     guard.rects.clone(),
                     guard.passthrough_locked,
                     guard.dragging,
                     guard.last_cursor_ignored,
+                    compat_passthrough,
                 )
             };
 
-            let should_ignore = if dragging {
+            let should_ignore = if game_compat_passthrough {
+                true
+            } else if dragging {
                 false
             } else if passthrough_locked {
                 true
@@ -1452,6 +1687,7 @@ pub fn run() {
         )
         .manage(llm::LlmChatState::default())
         .manage(shortcuts::ShortcutRuntimeState::default())
+        .manage(chat_history::ChatHistoryState::default())
         .setup(|app| {
             // 优先初始化外置宠物目录，确保后续默认配置与人设读取使用外置目录数据
             catalog::init_catalog_from_app(app.handle());
@@ -1493,12 +1729,14 @@ pub fn run() {
                         if should_emit {
                             let _ = app_for_main_events.emit("pet:window-blurred", ());
                         }
+                        refresh_main_window_no_activate(&app_for_main_events);
                     }
                     _ => {}
                 });
 
                 let _ = window.set_always_on_top(initial_settings.always_on_top);
                 apply_main_window_scale(&window, initial_settings.scale, false);
+                refresh_main_window_no_activate(app.handle());
 
                 let restored = if initial_settings.remember_position {
                     if let (Some(x), Some(y)) = (initial_settings.last_x, initial_settings.last_y) {
@@ -1544,6 +1782,9 @@ pub fn run() {
             llm::send_llm_chat,
             llm::cancel_llm_chat,
             llm::test_llm_connection,
+            chat_history::get_chat_history,
+            chat_history::save_chat_history,
+            chat_history::clear_chat_history,
             shortcuts::get_shortcut_statuses,
             shortcuts::set_shortcuts_paused,
             exit_app,
@@ -1580,6 +1821,7 @@ mod tests {
             normalize_settings_section(Some("appearance")),
             Some("appearance")
         );
+        assert_eq!(normalize_settings_section(Some("window")), Some("window"));
         assert_eq!(
             normalize_settings_section(Some("behavior")),
             Some("behavior")

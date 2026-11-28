@@ -34,6 +34,11 @@ export const SETTINGS_NAV_ITEMS: SettingsNavItem[] = [
     subtitle: "调节当前角色的桌面缩放尺寸、透明度与朝向表现",
   },
   {
+    id: "window",
+    label: "窗口",
+    subtitle: "管理窗口置顶、鼠标穿透、游戏兼容模式与防抢焦点策略",
+  },
+  {
     id: "behavior",
     label: "行为与互动",
     subtitle: "配置桌面自主漫步、台词气泡停留时长、自动打盹与触碰反馈",

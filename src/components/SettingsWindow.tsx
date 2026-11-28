@@ -5,6 +5,7 @@ import {
   DEFAULT_APP_SETTINGS,
   type AppSettings,
   type AppSettingsPatch,
+  type GameCompatBehavior,
   type PublicLlmSettings,
   type SettingsSection,
   type ShortcutActionId,
@@ -59,6 +60,11 @@ const WALK_SPEED_OPTIONS: { value: WalkSpeed; label: string }[] = [
   { value: "slow", label: "慢速" },
   { value: "normal", label: "适中" },
   { value: "fast", label: "轻快" },
+];
+
+const GAME_COMPAT_BEHAVIOR_OPTIONS: { value: GameCompatBehavior; label: string }[] = [
+  { value: "hide", label: "自动隐藏宠物（推荐）" },
+  { value: "passthrough", label: "取消置顶并全穿透" },
 ];
 
 interface ShortcutItemMeta {
@@ -303,7 +309,7 @@ function SectionIcon({ section }: { section: SettingsSection }) {
           <circle cx="13.05" cy="8.15" r="0.95" fill="currentColor" />
         </svg>
       );
-    case "behavior":
+    case "window":
       return (
         <svg className="settings-nav-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
           <rect
@@ -318,6 +324,18 @@ function SectionIcon({ section }: { section: SettingsSection }) {
           <path d="M3 7.5h14" stroke="currentColor" strokeWidth="1.5" />
           <circle cx="5.5" cy="5.75" r="0.7" fill="currentColor" />
           <circle cx="7.8" cy="5.75" r="0.7" fill="currentColor" />
+        </svg>
+      );
+    case "behavior":
+      return (
+        <svg className="settings-nav-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+          <path
+            d="M3.25 10.5h2.9l1.6-4.4 2.75 7.8 2-3.4h4.25"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
         </svg>
       );
     case "shortcuts":
@@ -1509,7 +1527,7 @@ export function SettingsWindow() {
           </div>
         )}
 
-        {activeSection === "behavior" && (
+        {activeSection === "window" && (
           <div className="settings-section">
             <div className="settings-row">
               <div className="settings-row-info">
@@ -1538,7 +1556,7 @@ export function SettingsWindow() {
               <div className="settings-row-info">
                 <div className="settings-label">锁定鼠标穿透</div>
                 <div className="settings-desc">
-                  开启后鼠标点击将直接穿透宠物本体，需通过右下角系统托盘菜单关闭锁定
+                  开启后鼠标点击将直接穿透宠物本体，需通过右下角系统托盘菜单或快捷键关闭锁定
                 </div>
               </div>
               <div className="settings-row-control">
@@ -1558,6 +1576,76 @@ export function SettingsWindow() {
                 </button>
               </div>
             </div>
+
+            <div className="settings-row">
+              <div className="settings-row-info">
+                <div className="settings-label">游戏兼容模式</div>
+                <div className="settings-desc">
+                  启用后桌面宠物启用防抢焦点机制（WS_EX_NOACTIVATE），检测到全屏或无边框全屏游戏时自动保护并暂停桌面自主漫步，避免遮挡画面、干扰鼠标点击或造成掉帧
+                </div>
+              </div>
+              <div className="settings-row-control">
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={settings.gameCompatMode}
+                  aria-label="游戏兼容模式"
+                  className={`settings-switch ${settings.gameCompatMode ? "is-checked" : ""}`}
+                  onClick={() =>
+                    updateNonLlmSettings((prev) => ({
+                      gameCompatMode: !prev.gameCompatMode,
+                    }))
+                  }
+                >
+                  <span className="settings-switch-thumb" />
+                </button>
+              </div>
+            </div>
+
+            <div className="settings-row">
+              <div className="settings-row-info">
+                <div className="settings-label">全屏游戏触发策略</div>
+                <div className="settings-desc">
+                  {settings.gameCompatMode
+                    ? "当检测到其他全屏或无边框全屏应用处于前台时，按所选方式自动退让并在退出后恢复"
+                    : "需先开启上方「游戏兼容模式」才会生效；推荐「自动隐藏宠物」以减少渲染叠加开销"}
+                </div>
+              </div>
+              <div className="settings-row-control">
+                <div
+                  className={`settings-segmented ${!settings.gameCompatMode ? "is-disabled" : ""}`}
+                  role="radiogroup"
+                  aria-label="全屏游戏触发策略"
+                >
+                  {GAME_COMPAT_BEHAVIOR_OPTIONS.map((option) => {
+                    const active = settings.gameCompatBehavior === option.value;
+                    return (
+                      <button
+                        key={option.value}
+                        type="button"
+                        role="radio"
+                        aria-checked={active}
+                        className={`settings-segment-btn ${active ? "is-active" : ""}`}
+                        disabled={!settings.gameCompatMode}
+                        onClick={() => {
+                          if (active) {
+                            return;
+                          }
+                          updateNonLlmSettings({ gameCompatBehavior: option.value });
+                        }}
+                      >
+                        {option.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {activeSection === "behavior" && (
+          <div className="settings-section">
 
             <div className="settings-row">
               <div className="settings-row-info">
@@ -2050,14 +2138,16 @@ export function SettingsWindow() {
                   打开目录
                 </button>
               </div>
-              <div className="settings-desc">所有个性化配置与密钥均仅保存在此本机路径下</div>
+              <div className="settings-desc">
+                配置文件 settings.json 与按角色隔离的聊天记录目录 chat_history/ 均保存在同一用户本机目录，点击「打开目录」即可直达查看
+              </div>
             </div>
 
             <div className="settings-row">
               <div className="settings-row-info">
                 <div className="settings-label">恢复默认设置</div>
                 <div className="settings-desc">
-                  将常规、外观、行为、快捷键与 AI 配置全部重置为初始默认值
+                  将常规、外观、窗口、行为、快捷键与 AI 配置全部重置为初始默认值
                 </div>
               </div>
               <div className="settings-row-control">

@@ -7,7 +7,6 @@ interface SpeechBubbleProps {
   petName: string;
   llmConfigured: boolean;
   llmEnabled: boolean;
-  lastUserText: string;
   replyText: string;
   streaming: boolean;
   errorText: string | null;
@@ -22,7 +21,7 @@ interface SpeechBubbleProps {
   onRetry: () => void;
 }
 
-/** 宠物互动台词气泡组件（支持普通台词展示与桌面气泡直接聊天双模式） */
+/** 宠物互动台词气泡组件（普通态与聊天态统一采用深色半透明圆角胶囊风格） */
 export const SpeechBubble = forwardRef<HTMLDivElement, SpeechBubbleProps>(
   function SpeechBubble(
     {
@@ -32,7 +31,6 @@ export const SpeechBubble = forwardRef<HTMLDivElement, SpeechBubbleProps>(
       petName,
       llmConfigured,
       llmEnabled,
-      lastUserText,
       replyText,
       streaming,
       errorText,
@@ -68,7 +66,7 @@ export const SpeechBubble = forwardRef<HTMLDivElement, SpeechBubbleProps>(
         return;
       }
       replyScrollRef.current.scrollTop = replyScrollRef.current.scrollHeight;
-    }, [chatOpen, lastUserText, replyText, streaming, errorText]);
+    }, [chatOpen, replyText, streaming, errorText]);
 
     if (!chatOpen) {
       if (!text) {
@@ -88,7 +86,7 @@ export const SpeechBubble = forwardRef<HTMLDivElement, SpeechBubbleProps>(
           <span className="speech-bubble-text">{text}</span>
           <button
             type="button"
-            className="speech-bubble-reply-trigger"
+            className="speech-bubble-circle-btn speech-bubble-reply-trigger"
             title="在气泡中发消息"
             aria-label="在气泡中发消息"
             onPointerDown={(event) => event.stopPropagation()}
@@ -123,97 +121,68 @@ export const SpeechBubble = forwardRef<HTMLDivElement, SpeechBubbleProps>(
     return (
       <div
         ref={ref}
-        className="speech-bubble is-chat-open"
+        className="speech-bubble-stack"
         role="dialog"
         aria-label={`${petName} 气泡聊天`}
         onPointerDown={(event) => event.stopPropagation()}
         onContextMenu={(event) => event.stopPropagation()}
       >
-        <div className="speech-bubble-chat-header">
-          <span className="speech-bubble-chat-title">
-            <span
-              className={`speech-bubble-chat-dot ${streaming ? "is-streaming" : ""}`}
-              aria-hidden="true"
-            />
-            <span>{petName} · 气泡聊天</span>
-          </span>
-          <div className="speech-bubble-chat-actions">
-            <button
-              type="button"
-              className="speech-bubble-icon-btn"
-              title="展开完整对话窗口"
-              aria-label="展开完整对话窗口"
-              onClick={onExpandChatWindow}
-            >
-              ↗
-            </button>
-            <button
-              type="button"
-              className="speech-bubble-icon-btn"
-              title="关闭气泡聊天"
-              aria-label="关闭气泡聊天"
-              onClick={onCloseChatBubble}
-            >
-              ×
-            </button>
+        <div className="speech-bubble speech-bubble-reply-capsule">
+          <div ref={replyScrollRef} className="speech-bubble-reply" aria-live="polite">
+            {!llmConfigured ? (
+              <div className="speech-bubble-inline-action">
+                <span className="speech-bubble-muted">
+                  {!llmEnabled
+                    ? "尚未开启 AI 对话，请先前往设置启用。"
+                    : "尚未填写 Base URL 或模型名称。"}
+                </span>
+                <button
+                  type="button"
+                  className="speech-bubble-pill-btn"
+                  onClick={onOpenAiSettings}
+                >
+                  AI 设置
+                </button>
+              </div>
+            ) : errorText ? (
+              <div className="speech-bubble-inline-action" role="alert">
+                <span className="speech-bubble-error-text">{errorText}</span>
+                <button
+                  type="button"
+                  className="speech-bubble-pill-btn is-danger"
+                  onClick={onRetry}
+                >
+                  重试
+                </button>
+              </div>
+            ) : streaming ? (
+              <div className="speech-bubble-reply-body">
+                {replyText || "正在思考"}
+                <span className="speech-bubble-cursor" aria-hidden="true" />
+              </div>
+            ) : replyText ? (
+              <div className="speech-bubble-reply-body">{replyText}</div>
+            ) : text ? (
+              <div className="speech-bubble-reply-body is-muted">{text}</div>
+            ) : (
+              <div className="speech-bubble-reply-body is-muted">
+                对 {petName} 说点什么…
+              </div>
+            )}
           </div>
+
+          <button
+            type="button"
+            className="speech-bubble-circle-btn"
+            title="展开完整对话窗口"
+            aria-label="展开完整对话窗口"
+            onClick={onExpandChatWindow}
+          >
+            ↗
+          </button>
         </div>
 
-        <div ref={replyScrollRef} className="speech-bubble-reply" aria-live="polite">
-          {!llmConfigured ? (
-            <div className="speech-bubble-setup">
-              <p className="speech-bubble-setup-text">
-                {!llmEnabled
-                  ? "AI 对话尚未开启，请先前往设置启用并填写接口参数。"
-                  : "尚未填写完整的 Base URL 或模型名称。"}
-              </p>
-              <button
-                type="button"
-                className="speech-bubble-action-btn"
-                onClick={onOpenAiSettings}
-              >
-                前往 AI 设置
-              </button>
-            </div>
-          ) : (
-            <>
-              {lastUserText && (
-                <div className="speech-bubble-user-preview" title={lastUserText}>
-                  我：{lastUserText}
-                </div>
-              )}
-              {errorText ? (
-                <div className="speech-bubble-error" role="alert">
-                  <span className="speech-bubble-error-text">{errorText}</span>
-                  {lastUserText && (
-                    <button
-                      type="button"
-                      className="speech-bubble-retry-btn"
-                      onClick={onRetry}
-                    >
-                      重试
-                    </button>
-                  )}
-                </div>
-              ) : streaming ? (
-                <div className="speech-bubble-reply-body">
-                  {replyText || "正在思考"}
-                  <span className="speech-bubble-cursor" aria-hidden="true" />
-                </div>
-              ) : replyText ? (
-                <div className="speech-bubble-reply-body">{replyText}</div>
-              ) : text ? (
-                <div className="speech-bubble-reply-body is-muted">{text}</div>
-              ) : (
-                <div className="speech-bubble-reply-body is-muted">
-                  和 {petName} 直接聊两句吧～
-                </div>
-              )}
-            </>
-          )}
-        </div>
-
-        <div className="speech-bubble-composer">
+        <div className="speech-bubble-input-capsule">
           <input
             ref={inputRef}
             type="text"
@@ -221,27 +190,52 @@ export const SpeechBubble = forwardRef<HTMLDivElement, SpeechBubbleProps>(
             value={inputValue}
             onChange={(event) => onInputChange(event.target.value)}
             onKeyDown={handleInputKeyDown}
-            placeholder={llmConfigured ? `对 ${petName} 说点什么…` : "请先前往 AI 设置"}
+            placeholder={llmConfigured ? `对 ${petName} 说点什么…` : "请先配置 AI"}
             disabled={!llmConfigured || streaming}
           />
-          {streaming ? (
+          <div className="speech-bubble-capsule-actions">
+            {streaming ? (
+              <button
+                type="button"
+                className="speech-bubble-circle-btn is-stop"
+                title="停止生成"
+                aria-label="停止生成"
+                onClick={onCancel}
+              >
+                <svg width="10" height="10" viewBox="0 0 10 10" fill="currentColor" aria-hidden="true">
+                  <rect x="2" y="2" width="6" height="6" rx="1" />
+                </svg>
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="speech-bubble-circle-btn is-send"
+                title="发送"
+                aria-label="发送"
+                disabled={!canSend}
+                onClick={onSend}
+              >
+                <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path
+                    d="M8 12.5V3.5M8 3.5L4 7.5M8 3.5L12 7.5"
+                    stroke="currentColor"
+                    strokeWidth="1.8"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+              </button>
+            )}
             <button
               type="button"
-              className="speech-bubble-send-btn is-stop"
-              onClick={onCancel}
+              className="speech-bubble-circle-btn"
+              title="关闭"
+              aria-label="关闭气泡聊天"
+              onClick={onCloseChatBubble}
             >
-              停止
+              ×
             </button>
-          ) : (
-            <button
-              type="button"
-              className="speech-bubble-send-btn"
-              disabled={!canSend}
-              onClick={onSend}
-            >
-              发送
-            </button>
-          )}
+          </div>
         </div>
       </div>
     );

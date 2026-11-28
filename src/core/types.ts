@@ -14,10 +14,20 @@ export type SettingsSection =
   | "general"
   | "pets"
   | "appearance"
+  | "window"
   | "behavior"
   | "shortcuts"
   | "llm"
   | "about";
+
+/** 全屏/无边框游戏兼容模式触发策略 */
+export type GameCompatBehavior = "hide" | "passthrough";
+
+/** 游戏兼容模式运行态变化事件载荷 */
+export interface GameCompatChangedEvent {
+  active: boolean;
+  behavior: GameCompatBehavior;
+}
 
 /** 全局快捷键动作唯一标识 */
 export type ShortcutActionId =
@@ -61,6 +71,12 @@ export interface ChatMessage {
   role: ChatRole;
   content: string;
   createdAt: number;
+}
+
+/** 跨窗口 AI 对话历史变更事件载荷 */
+export interface ChatHistoryChangedEvent {
+  petId: PetId;
+  messages: ChatMessage[];
 }
 
 /** 发送给后端大模型接口的消息体 */
@@ -182,6 +198,8 @@ export interface AppSettings {
   opacity: number;
   alwaysOnTop: boolean;
   passthroughLocked: boolean;
+  gameCompatMode: boolean;
+  gameCompatBehavior: GameCompatBehavior;
   showSpeechBubble: boolean;
   idleSleepSeconds: number;
   autoStart: boolean;
@@ -206,6 +224,8 @@ export interface AppSettingsPatch {
   opacity?: number;
   alwaysOnTop?: boolean;
   passthroughLocked?: boolean;
+  gameCompatMode?: boolean;
+  gameCompatBehavior?: GameCompatBehavior;
   showSpeechBubble?: boolean;
   idleSleepSeconds?: number;
   autoStart?: boolean;
@@ -257,6 +277,8 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   opacity: 1,
   alwaysOnTop: true,
   passthroughLocked: false,
+  gameCompatMode: false,
+  gameCompatBehavior: "hide",
   showSpeechBubble: true,
   idleSleepSeconds: 45,
   autoStart: false,

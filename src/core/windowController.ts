@@ -9,8 +9,12 @@ import {
   type AppSettings,
   type AppSettingsPatch,
   type ChatDeltaEvent,
+  type ChatHistoryChangedEvent,
+  type ChatMessage,
   type ChatReplyBubbleEvent,
   type ChatRequestMessage,
+  type GameCompatBehavior,
+  type GameCompatChangedEvent,
   type InteractiveRect,
   type LlmSettingsUpdate,
   type LlmTestResult,
@@ -51,6 +55,10 @@ function sanitizePreviewLlmSettings(
   };
 }
 
+function sanitizePreviewGameCompatBehavior(raw: unknown): GameCompatBehavior {
+  return raw === "passthrough" ? "passthrough" : "hide";
+}
+
 function readLocalPreviewSettings(): AppSettings {
   if (typeof window === "undefined") {
     return DEFAULT_APP_SETTINGS;
@@ -68,6 +76,10 @@ function readLocalPreviewSettings(): AppSettings {
         typeof parsed.revision === "number" && Number.isFinite(parsed.revision)
           ? Math.max(0, Math.floor(parsed.revision))
           : 0,
+      gameCompatMode: Boolean(
+        parsed.gameCompatMode ?? DEFAULT_APP_SETTINGS.gameCompatMode
+      ),
+      gameCompatBehavior: sanitizePreviewGameCompatBehavior(parsed.gameCompatBehavior),
       shortcuts: {
         ...DEFAULT_APP_SETTINGS.shortcuts,
         ...(parsed.shortcuts ?? {}),
@@ -90,6 +102,8 @@ function writeLocalPreviewSettings(settings: AppSettings): void {
   try {
     const sanitized: AppSettings = {
       ...settings,
+      gameCompatMode: Boolean(settings.gameCompatMode),
+      gameCompatBehavior: sanitizePreviewGameCompatBehavior(settings.gameCompatBehavior),
       llm: sanitizePreviewLlmSettings(settings.llm),
     };
     window.localStorage.setItem(LOCAL_PREVIEW_STORAGE_KEY, JSON.stringify(sanitized));
@@ -548,6 +562,57 @@ export async function subscribeChatReplyBubble(
   }
   return listen<ChatReplyBubbleEvent>("pet:chat-reply-bubble", (event) => {
     onReply(event.payload);
+  });
+}
+
+/** 从本机配置目录读取指定角色的 AI 会话历史 */
+export async function getChatHistoryRemote(petId: PetId): Promise<ChatMessage[]> {
+  if (!isTauriRuntime()) {
+    return [];
+  }
+  return invoke<ChatMessage[]>("get_chat_history", { petId });
+}
+
+/** 将指定角色的 AI 会话历史原子保存至本机配置目录并广播同步 */
+export async function saveChatHistoryRemote(
+  petId: PetId,
+  messages: ChatMessage[]
+): Promise<ChatMessage[]> {
+  if (!isTauriRuntime()) {
+    return messages;
+  }
+  return invoke<ChatMessage[]>("save_chat_history", { petId, messages });
+}
+
+/** 清空本机配置目录中指定角色的 AI 会话历史 */
+export async function clearChatHistoryRemote(petId: PetId): Promise<void> {
+  if (!isTauriRuntime()) {
+    return;
+  }
+  await invoke("clear_chat_history", { petId });
+}
+
+/** 订阅跨窗口 AI 会话历史变更事件 */
+export async function subscribeChatHistoryChanged(
+  onChange: (event: ChatHistoryChangedEvent) => void
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  return listen<ChatHistoryChangedEvent>("pet:chat-history-changed", (event) => {
+    onChange(event.payload);
+  });
+}
+
+/** 订阅 Windows 游戏兼容模式全屏检测状态变化事件 */
+export async function subscribeGameCompatChanged(
+  onChange: (event: GameCompatChangedEvent) => void
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  return listen<GameCompatChangedEvent>("pet:game-compat-changed", (event) => {
+    onChange(event.payload);
   });
 }
 

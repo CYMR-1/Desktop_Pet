@@ -102,6 +102,8 @@ pub struct AppSettings {
     pub walk_speed: String,
     pub bubble_duration_seconds: u32,
     pub enable_angry_reaction: bool,
+    pub game_compat_mode: bool,
+    pub game_compat_behavior: String,
     pub shortcuts: ShortcutSettings,
     pub llm: LlmSettings,
 }
@@ -130,6 +132,8 @@ pub struct PublicAppSettings {
     pub walk_speed: String,
     pub bubble_duration_seconds: u32,
     pub enable_angry_reaction: bool,
+    pub game_compat_mode: bool,
+    pub game_compat_behavior: String,
     pub shortcuts: ShortcutSettings,
     pub llm: PublicLlmSettings,
 }
@@ -154,6 +158,8 @@ pub struct AppSettingsPatch {
     pub walk_speed: Option<String>,
     pub bubble_duration_seconds: Option<u32>,
     pub enable_angry_reaction: Option<bool>,
+    pub game_compat_mode: Option<bool>,
+    pub game_compat_behavior: Option<String>,
     pub shortcuts: Option<ShortcutSettings>,
 }
 
@@ -195,6 +201,8 @@ impl Default for AppSettings {
             walk_speed: "normal".to_string(),
             bubble_duration_seconds: 3,
             enable_angry_reaction: true,
+            game_compat_mode: false,
+            game_compat_behavior: "hide".to_string(),
             shortcuts: ShortcutSettings::default(),
             llm: LlmSettings::default(),
         }
@@ -224,6 +232,9 @@ impl AppSettings {
             self.walk_speed = "normal".to_string();
         }
         self.bubble_duration_seconds = self.bubble_duration_seconds.clamp(1, 10);
+        if self.game_compat_behavior != "hide" && self.game_compat_behavior != "passthrough" {
+            self.game_compat_behavior = "hide".to_string();
+        }
 
         self.shortcuts.bindings.toggle_visibility =
             self.shortcuts.bindings.toggle_visibility.trim().to_string();
@@ -278,6 +289,8 @@ impl AppSettings {
             walk_speed: self.walk_speed.clone(),
             bubble_duration_seconds: self.bubble_duration_seconds,
             enable_angry_reaction: self.enable_angry_reaction,
+            game_compat_mode: self.game_compat_mode,
+            game_compat_behavior: self.game_compat_behavior.clone(),
             shortcuts: self.shortcuts.clone(),
             llm: PublicLlmSettings {
                 enabled: self.llm.enabled,
@@ -352,6 +365,12 @@ impl AppSettings {
         }
         if let Some(enable_angry_reaction) = patch.enable_angry_reaction {
             self.enable_angry_reaction = enable_angry_reaction;
+        }
+        if let Some(game_compat_mode) = patch.game_compat_mode {
+            self.game_compat_mode = game_compat_mode;
+        }
+        if let Some(game_compat_behavior) = patch.game_compat_behavior {
+            self.game_compat_behavior = game_compat_behavior;
         }
         if let Some(shortcuts) = patch.shortcuts {
             self.shortcuts = shortcuts;
@@ -519,6 +538,8 @@ mod tests {
             walk_speed: "turbo".to_string(),
             bubble_duration_seconds: 99,
             enable_angry_reaction: false,
+            game_compat_mode: true,
+            game_compat_behavior: "invalid_mode".to_string(),
             shortcuts: ShortcutSettings {
                 enabled: false,
                 bindings: ShortcutBindings {
@@ -547,6 +568,8 @@ mod tests {
         assert_eq!(sanitized.idle_sleep_seconds, 600);
         assert_eq!(sanitized.walk_speed, "normal");
         assert_eq!(sanitized.bubble_duration_seconds, 10);
+        assert!(sanitized.game_compat_mode);
+        assert_eq!(sanitized.game_compat_behavior, "hide");
         assert_eq!(sanitized.shortcuts.bindings.toggle_visibility, "Alt+Shift+H");
         assert_eq!(sanitized.shortcuts.bindings.toggle_passthrough, "Alt+Shift+P");
         assert_eq!(sanitized.shortcuts.bindings.toggle_always_on_top, "");
@@ -628,11 +651,15 @@ mod tests {
         let patched = base.apply_patch(AppSettingsPatch {
             scale: Some(1.5),
             pet_id: Some("odette".to_string()),
+            game_compat_mode: Some(true),
+            game_compat_behavior: Some("passthrough".to_string()),
             ..AppSettingsPatch::default()
         });
 
         assert!((patched.scale - 1.5).abs() < f64::EPSILON);
         assert!((patched.opacity - 0.9).abs() < f64::EPSILON);
+        assert!(patched.game_compat_mode);
+        assert_eq!(patched.game_compat_behavior, "passthrough");
         assert_eq!(patched.last_x, Some(320));
         assert_eq!(patched.last_y, Some(480));
         assert_eq!(patched.llm.api_key, "sk-keep-me");

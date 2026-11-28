@@ -1,6 +1,14 @@
-import type { ChatMessage, PetId } from "./types";
+import type { UnlistenFn } from "@tauri-apps/api/event";
+import type { ChatHistoryChangedEvent, ChatMessage, PetId } from "./types";
+import {
+  clearChatHistoryRemote,
+  getChatHistoryRemote,
+  isTauriRuntime,
+  saveChatHistoryRemote,
+  subscribeChatHistoryChanged,
+} from "./windowController";
 
-/** 按角色隔离的 AI 对话历史 localStorage 键名前缀 */
+/** 按角色隔离的 AI 对话历史旧版 localStorage 键名前缀（用于迁移与浏览器预览兜底） */
 export const CHAT_HISTORY_KEY_PREFIX = "desktop-pet.chat-history.";
 
 /** 每个角色本地保留的最大对话条数 */
@@ -22,8 +30,32 @@ export function createMessageId(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-/** 读取指定角色的本地对话历史（自动过滤非法条目并限制最近 60 条） */
-export function loadChatHistory(petId: PetId): ChatMessage[] {
+function parseChatMessages(raw: unknown): ChatMessage[] {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  const validMessages: ChatMessage[] = [];
+  for (const item of raw) {
+    if (
+      item &&
+      typeof item === "object" &&
+      typeof item.id === "string" &&
+      (item.role === "user" || item.role === "assistant") &&
+      typeof item.content === "string" &&
+      typeof item.createdAt === "number"
+    ) {
+      validMessages.push({
+        id: item.id,
+        role: item.role,
+        content: item.content,
+        createdAt: item.createdAt,
+      });
+    }
+  }
+  return validMessages.slice(-MAX_CHAT_HISTORY);
+}
+
+function readLegacyLocalStorageHistory(petId: PetId): ChatMessage[] {
   if (typeof window === "undefined") {
     return [];
   }
@@ -32,45 +64,117 @@ export function loadChatHistory(petId: PetId): ChatMessage[] {
     if (!raw) {
       return [];
     }
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) {
-      return [];
-    }
-    const validMessages: ChatMessage[] = [];
-    for (const item of parsed) {
-      if (
-        item &&
-        typeof item === "object" &&
-        typeof item.id === "string" &&
-        (item.role === "user" || item.role === "assistant") &&
-        typeof item.content === "string" &&
-        typeof item.createdAt === "number"
-      ) {
-        validMessages.push({
-          id: item.id,
-          role: item.role,
-          content: item.content,
-          createdAt: item.createdAt,
-        });
-      }
-    }
-    return validMessages.slice(-MAX_CHAT_HISTORY);
+    return parseChatMessages(JSON.parse(raw));
   } catch {
     return [];
   }
 }
 
-/** 保存指定角色的本地对话历史（仅保留最近 60 条） */
-export function saveChatHistory(petId: PetId, messages: ChatMessage[]): void {
+function removeLegacyLocalStorageHistory(petId: PetId): void {
   if (typeof window === "undefined") {
     return;
   }
   try {
-    const trimmed = messages.slice(-MAX_CHAT_HISTORY);
-    window.localStorage.setItem(getHistoryStorageKey(petId), JSON.stringify(trimmed));
+    window.localStorage.removeItem(getHistoryStorageKey(petId));
   } catch {
-    // 忽略本地存储空间受限异常
+    // 忽略本地存储清理异常
   }
+}
+
+function writePreviewLocalStorageHistory(petId: PetId, messages: ChatMessage[]): ChatMessage[] {
+  const trimmed = messages.slice(-MAX_CHAT_HISTORY);
+  if (typeof window !== "undefined") {
+    try {
+      window.localStorage.setItem(getHistoryStorageKey(petId), JSON.stringify(trimmed));
+    } catch {
+      // 忽略浏览器预览存储空间受限异常
+    }
+  }
+  return trimmed;
+}
+
+/**
+ * 读取指定角色的本地对话历史（最多 60 条）：
+ * - Tauri 桌面端从用户本机 `%APPDATA%` 目录 `chat_history/` 读取；
+ * - 若本机文件为空且检测到旧版 localStorage 缓存，则自动一次性迁移并清理旧键；
+ * - 浏览器预览模式降级读写 localStorage。
+ */
+export async function loadChatHistory(petId: PetId): Promise<ChatMessage[]> {
+  if (!isTauriRuntime()) {
+    return readLegacyLocalStorageHistory(petId);
+  }
+
+  const remote = parseChatMessages(await getChatHistoryRemote(petId));
+  if (remote.length > 0) {
+    return remote;
+  }
+
+  const legacy = readLegacyLocalStorageHistory(petId);
+  if (legacy.length > 0) {
+    const migrated = parseChatMessages(await saveChatHistoryRemote(petId, legacy));
+    removeLegacyLocalStorageHistory(petId);
+    return migrated;
+  }
+
+  return [];
+}
+
+/** 保存指定角色的本地对话历史（仅保留最近 60 条，桌面端自动原子写盘并跨窗口广播） */
+export async function saveChatHistory(
+  petId: PetId,
+  messages: ChatMessage[]
+): Promise<ChatMessage[]> {
+  const trimmed = messages.slice(-MAX_CHAT_HISTORY);
+  if (!isTauriRuntime()) {
+    return writePreviewLocalStorageHistory(petId, trimmed);
+  }
+  return parseChatMessages(await saveChatHistoryRemote(petId, trimmed));
+}
+
+/** 清空指定角色的本地对话历史 */
+export async function clearChatHistory(petId: PetId): Promise<void> {
+  removeLegacyLocalStorageHistory(petId);
+  if (!isTauriRuntime()) {
+    return;
+  }
+  await clearChatHistoryRemote(petId);
+}
+
+/** 订阅跨窗口 AI 会话历史变更（桌面端监听后端广播，浏览器预览监听 storage 事件） */
+export async function subscribeChatHistory(
+  onChange: (event: ChatHistoryChangedEvent) => void
+): Promise<UnlistenFn> {
+  if (isTauriRuntime()) {
+    return subscribeChatHistoryChanged((event) => {
+      onChange({
+        petId: event.petId,
+        messages: parseChatMessages(event.messages),
+      });
+    });
+  }
+
+  if (typeof window === "undefined") {
+    return () => {};
+  }
+
+  const handleStorage = (event: StorageEvent) => {
+    if (!event.key || !event.key.startsWith(CHAT_HISTORY_KEY_PREFIX)) {
+      return;
+    }
+    const petId = event.key.slice(CHAT_HISTORY_KEY_PREFIX.length);
+    if (!petId) {
+      return;
+    }
+    onChange({
+      petId,
+      messages: readLegacyLocalStorageHistory(petId),
+    });
+  };
+
+  window.addEventListener("storage", handleStorage);
+  return () => {
+    window.removeEventListener("storage", handleStorage);
+  };
 }
 
 /** 将未知异常规范化为中文可读错误提示 */

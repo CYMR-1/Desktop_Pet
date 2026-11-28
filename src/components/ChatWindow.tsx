@@ -8,13 +8,13 @@ import {
   type KeyboardEvent,
 } from "react";
 import {
-  MAX_CHAT_HISTORY,
   MAX_CONTEXT_MESSAGES,
+  clearChatHistory,
   createMessageId,
-  getHistoryStorageKey,
   loadChatHistory,
   normalizeChatErrorText,
   saveChatHistory,
+  subscribeChatHistory,
 } from "../core/chatHistory";
 import { getPetProfile } from "../core/petRegistry";
 import {
@@ -56,9 +56,7 @@ interface ActiveChatRequest {
 /** 独立 AI 对话窗口：支持流式响应、按角色隔离历史与主宠物气泡联动 */
 export function ChatWindow() {
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_APP_SETTINGS);
-  const [messages, setMessages] = useState<ChatMessage[]>(() =>
-    loadChatHistory(DEFAULT_APP_SETTINGS.petId)
-  );
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [inputText, setInputText] = useState("");
   const [isStreaming, setIsStreaming] = useState(false);
   const [streamingText, setStreamingText] = useState("");
@@ -68,6 +66,7 @@ export function ChatWindow() {
   const latestRevisionRef = useRef<number>(0);
   const draftByPetRef = useRef<Record<PetId, string>>({});
   const messagesRef = useRef<ChatMessage[]>(messages);
+  const sendingLockRef = useRef<boolean>(false);
   const streamingTextRef = useRef<string>("");
   const deltaFlushRafRef = useRef<number | null>(null);
   const activeRequestRef = useRef<ActiveChatRequest | null>(null);
@@ -133,15 +132,22 @@ export function ChatWindow() {
           void cancelLlmChat(staleRequestId);
         }
         cancelPendingDeltaFlush();
-        currentPetIdRef.current = nextSettings.petId;
+        const nextPetId = nextSettings.petId;
+        currentPetIdRef.current = nextPetId;
         streamingTextRef.current = "";
         setStreamingText("");
         setIsStreaming(false);
         setErrorText(null);
-        setInputText(draftByPetRef.current[nextSettings.petId] ?? "");
-        const nextHistory = loadChatHistory(nextSettings.petId);
-        messagesRef.current = nextHistory;
-        setMessages(nextHistory);
+        setInputText(draftByPetRef.current[nextPetId] ?? "");
+        messagesRef.current = [];
+        setMessages([]);
+        void loadChatHistory(nextPetId).then((nextHistory) => {
+          if (currentPetIdRef.current !== nextPetId) {
+            return;
+          }
+          messagesRef.current = nextHistory;
+          setMessages(nextHistory);
+        });
       }
     },
     [cancelPendingDeltaFlush]
@@ -155,16 +161,21 @@ export function ChatWindow() {
     let disposed = false;
     let unlistenSettings: () => void = () => {};
     let unlistenDelta: () => void = () => {};
+    let unlistenHistory: () => void = () => {};
 
-    void getSettings().then((payload) => {
+    void getSettings().then(async (payload) => {
       if (disposed || payload.settings.revision < latestRevisionRef.current) {
         return;
       }
       latestRevisionRef.current = payload.settings.revision;
-      currentPetIdRef.current = payload.settings.petId;
+      const targetPetId = payload.settings.petId;
+      currentPetIdRef.current = targetPetId;
       setSettings(payload.settings);
-      setInputText(draftByPetRef.current[payload.settings.petId] ?? "");
-      const loaded = loadChatHistory(payload.settings.petId);
+      setInputText(draftByPetRef.current[targetPetId] ?? "");
+      const loaded = await loadChatHistory(targetPetId);
+      if (disposed || currentPetIdRef.current !== targetPetId) {
+        return;
+      }
       messagesRef.current = loaded;
       setMessages(loaded);
     });
@@ -204,25 +215,29 @@ export function ChatWindow() {
       }
     });
 
-    const handleStorage = (event: StorageEvent) => {
+    void subscribeChatHistory((event) => {
       if (
         disposed ||
         activeRequestRef.current !== null ||
-        event.key !== getHistoryStorageKey(currentPetIdRef.current)
+        event.petId !== currentPetIdRef.current
       ) {
         return;
       }
-      const synced = loadChatHistory(currentPetIdRef.current);
-      messagesRef.current = synced;
-      setMessages(synced);
-    };
-    window.addEventListener("storage", handleStorage);
+      messagesRef.current = event.messages;
+      setMessages(event.messages);
+    }).then((unlisten) => {
+      if (disposed) {
+        unlisten();
+      } else {
+        unlistenHistory = unlisten;
+      }
+    });
 
     return () => {
       disposed = true;
-      window.removeEventListener("storage", handleStorage);
       unlistenSettings();
       unlistenDelta();
+      unlistenHistory();
       cancelPendingDeltaFlush();
       if (activeRequestRef.current) {
         const activeId = activeRequestRef.current.requestId;
@@ -284,11 +299,12 @@ export function ChatWindow() {
           content: resolvedContent,
           createdAt: Date.now(),
         };
-        setMessages((prev) => {
-          const next = [...prev, assistantMessage].slice(-MAX_CHAT_HISTORY);
-          saveChatHistory(targetPetId, next);
-          return next;
-        });
+        const latestHistory = await loadChatHistory(targetPetId);
+        const saved = await saveChatHistory(targetPetId, [...latestHistory, assistantMessage]);
+        if (currentPetIdRef.current === targetPetId) {
+          messagesRef.current = saved;
+          setMessages(saved);
+        }
       } else if (!wasCancelled && requestContext.streamError) {
         setErrorText(requestContext.streamError);
       }
@@ -313,11 +329,12 @@ export function ChatWindow() {
             content: partialContent,
             createdAt: Date.now(),
           };
-          setMessages((prev) => {
-            const next = [...prev, partialMessage].slice(-MAX_CHAT_HISTORY);
-            saveChatHistory(targetPetId, next);
-            return next;
-          });
+          const latestHistory = await loadChatHistory(targetPetId);
+          const saved = await saveChatHistory(targetPetId, [...latestHistory, partialMessage]);
+          if (currentPetIdRef.current === targetPetId) {
+            messagesRef.current = saved;
+            setMessages(saved);
+          }
         }
         return;
       }
@@ -327,25 +344,36 @@ export function ChatWindow() {
   }, [cancelPendingDeltaFlush]);
 
   const handleSendText = useCallback(
-    (rawContent: string) => {
+    async (rawContent: string) => {
       const content = rawContent.trim();
-      if (!content || isStreaming || !isLlmReady) {
+      if (!content || isStreaming || sendingLockRef.current || !isLlmReady) {
         return;
       }
+      sendingLockRef.current = true;
       const targetPetId = currentPetIdRef.current;
-      const userMessage: ChatMessage = {
-        id: createMessageId(),
-        role: "user",
-        content,
-        createdAt: Date.now(),
-      };
-      const nextHistory = [...messagesRef.current, userMessage].slice(-MAX_CHAT_HISTORY);
-      messagesRef.current = nextHistory;
-      setMessages(nextHistory);
-      saveChatHistory(targetPetId, nextHistory);
-      draftByPetRef.current[targetPetId] = "";
-      setInputText("");
-      void executeChatRequest(targetPetId, nextHistory);
+      try {
+        const baseHistory = await loadChatHistory(targetPetId);
+        if (currentPetIdRef.current !== targetPetId) {
+          return;
+        }
+        const userMessage: ChatMessage = {
+          id: createMessageId(),
+          role: "user",
+          content,
+          createdAt: Date.now(),
+        };
+        const saved = await saveChatHistory(targetPetId, [...baseHistory, userMessage]);
+        if (currentPetIdRef.current !== targetPetId) {
+          return;
+        }
+        messagesRef.current = saved;
+        setMessages(saved);
+        draftByPetRef.current[targetPetId] = "";
+        setInputText("");
+        void executeChatRequest(targetPetId, saved);
+      } finally {
+        sendingLockRef.current = false;
+      }
     },
     [executeChatRequest, isLlmReady, isStreaming]
   );
@@ -375,26 +403,29 @@ export function ChatWindow() {
     // 若最后一条不是用户消息，提取最近一条用户提问作为新一轮续聊
     const lastUserMessage = [...currentHistory].reverse().find((item) => item.role === "user");
     if (lastUserMessage) {
-      handleSendText(lastUserMessage.content);
+      void handleSendText(lastUserMessage.content);
     }
   }, [executeChatRequest, handleSendText, isLlmReady, isStreaming]);
 
-  const handleClearHistory = useCallback(() => {
+  const handleClearHistory = useCallback(async () => {
     if (isStreaming) {
       return;
     }
     const targetPetId = currentPetIdRef.current;
+    await clearChatHistory(targetPetId);
+    if (currentPetIdRef.current !== targetPetId) {
+      return;
+    }
     messagesRef.current = [];
     setMessages([]);
     setErrorText(null);
-    saveChatHistory(targetPetId, []);
     textareaRef.current?.focus();
   }, [isStreaming]);
 
   const handleComposerKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();
-      handleSendText(inputText);
+      void handleSendText(inputText);
     }
   };
 
