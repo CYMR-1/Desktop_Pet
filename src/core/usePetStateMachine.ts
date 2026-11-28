@@ -36,12 +36,15 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
   const sleepTimerRef = useRef<number | null>(null);
   const isDraggingRef = useRef(false);
   const petIdRef = useRef<PetId>(resolvedInitialPetId);
+  /** 当前行为状态的实时镜像，供定时器回调读取最新值（避免闭包过期） */
+  const stateRef = useRef<PetState>(state);
   const showBubbleEnabledRef = useRef<boolean>(showSpeechBubble);
   const bubbleDurationMsRef = useRef<number>(bubbleDurationSeconds * 1000);
   const idleSleepSecondsRef = useRef<number>(idleSleepSeconds);
   const enableAngryRef = useRef<boolean>(enableAngryReaction);
 
   petIdRef.current = petId;
+  stateRef.current = state;
   showBubbleEnabledRef.current = showSpeechBubble;
   bubbleDurationMsRef.current = Math.max(1000, bubbleDurationSeconds * 1000);
   idleSleepSecondsRef.current = idleSleepSeconds;
@@ -83,6 +86,12 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
     sleepTimerRef.current = window.setTimeout(() => {
       sleepTimerRef.current = null;
       if (isDraggingRef.current) {
+        return;
+      }
+      // 自主漫步期间的闲置计时到期不应直接切换为睡眠：漫步本身不代表用户操作，
+      // 但若正处在 walk 状态，先重新排期，等漫步结束回到 idle 后再自然入睡。
+      if (stateRef.current === "walk") {
+        scheduleSleep();
         return;
       }
       // 进入睡眠前清理残留的临时表情复位定时器，避免后续被切回待机

@@ -33,6 +33,23 @@ export { resolvePetAssetUrl };
 
 const LOCAL_PREVIEW_STORAGE_KEY = "desktop-pet.preview-settings";
 
+/**
+ * 注册一次性事件监听并吞掉注册失败
+ *
+ * `listen` 在窗口尚未就绪或权限异常时会 reject，而订阅方都是 `void subscribeX().then(...)`，
+ * 一旦失败就会产生未处理的 Promise 拒绝并让该通道永久静默失效。这里统一降级为空解绑函数。
+ */
+async function safeListen<T>(
+  event: string,
+  handler: (event: { payload: T }) => void
+): Promise<UnlistenFn> {
+  try {
+    return await listen<T>(event, handler);
+  } catch {
+    return () => {};
+  }
+}
+
 /** 判断当前是否运行在 Tauri 2 桌面容器环境中 */
 export function isTauriRuntime(): boolean {
   return isTauriRuntimeEnv();
@@ -194,7 +211,7 @@ export async function togglePetVisibility(): Promise<boolean> {
 }
 
 /**
- * 采集宠物当前所在显示器画面（仅主窗口可调用）
+ * 采集宠物当前所在显示器画面（主窗口与独立对话窗口均可调用）
  * 返回 base64 编码的 PNG 与画面尺寸，用于驱动 AI「查看屏幕」多模态问答
  */
 export async function capturePetScreen(): Promise<ScreenCaptureResult> {
@@ -202,6 +219,23 @@ export async function capturePetScreen(): Promise<ScreenCaptureResult> {
     throw new Error("当前处于浏览器预览模式，无法查看屏幕");
   }
   return invoke<ScreenCaptureResult>("capture_pet_screen");
+}
+
+/**
+ * 查询鼠标左键是否仍处于按下状态
+ *
+ * 原生窗口拖拽期间若用户停顿，前端收不到 `moved` 事件，仅靠静默超时会误判拖拽已结束，
+ * 因此落位判定前需要查询真实按键状态；查询失败按「已松开」处理，保持原有行为。
+ */
+export async function isPrimaryMouseButtonDown(): Promise<boolean> {
+  if (!isTauriRuntime()) {
+    return false;
+  }
+  try {
+    return await invoke<boolean>("is_primary_mouse_button_down");
+  } catch {
+    return false;
+  }
 }
 
 /** 查询主宠物窗口当前是否可见 */
@@ -509,7 +543,7 @@ export async function subscribeSettingsChanged(
   if (!isTauriRuntime()) {
     return () => {};
   }
-  return listen<AppSettings>("pet:settings-changed", (event) => {
+  return safeListen<AppSettings>("pet:settings-changed", (event) => {
     onChange(event.payload);
   });
 }
@@ -521,7 +555,7 @@ export async function subscribePetVisibilityChanged(
   if (!isTauriRuntime()) {
     return () => {};
   }
-  return listen<boolean>("pet:visibility-changed", (event) => {
+  return safeListen<boolean>("pet:visibility-changed", (event) => {
     onChange(Boolean(event.payload));
   });
 }
@@ -533,7 +567,7 @@ export async function subscribeSettingsNavigate(
   if (!isTauriRuntime()) {
     return () => {};
   }
-  return listen<string>("pet:settings-navigate", (event) => {
+  return safeListen<string>("pet:settings-navigate", (event) => {
     if (isValidSettingsSection(event.payload)) {
       onNavigate(event.payload);
     }
@@ -545,7 +579,7 @@ export async function subscribeWindowBlurred(onBlur: () => void): Promise<Unlist
   if (!isTauriRuntime()) {
     return () => {};
   }
-  return listen("pet:window-blurred", () => {
+  return safeListen("pet:window-blurred", () => {
     onBlur();
   });
 }
@@ -555,7 +589,7 @@ export async function subscribeMainWindowResized(onResized: () => void): Promise
   if (!isTauriRuntime()) {
     return () => {};
   }
-  return listen("pet:main-window-resized", () => {
+  return safeListen("pet:main-window-resized", () => {
     onResized();
   });
 }
@@ -567,7 +601,7 @@ export async function subscribeChatDelta(
   if (!isTauriRuntime()) {
     return () => {};
   }
-  return listen<ChatDeltaEvent>("pet:chat-delta", (event) => {
+  return safeListen<ChatDeltaEvent>("pet:chat-delta", (event) => {
     onDelta(event.payload);
   });
 }
@@ -579,7 +613,7 @@ export async function subscribeChatReplyBubble(
   if (!isTauriRuntime()) {
     return () => {};
   }
-  return listen<ChatReplyBubbleEvent>("pet:chat-reply-bubble", (event) => {
+  return safeListen<ChatReplyBubbleEvent>("pet:chat-reply-bubble", (event) => {
     onReply(event.payload);
   });
 }
@@ -594,7 +628,7 @@ export async function subscribeChatBubbleStream(
   if (!isTauriRuntime()) {
     return () => {};
   }
-  return listen<ChatBubbleStreamEvent>("pet:chat-bubble-stream", (event) => {
+  return safeListen<ChatBubbleStreamEvent>("pet:chat-bubble-stream", (event) => {
     onStream(event.payload);
   });
 }
@@ -633,7 +667,7 @@ export async function subscribeChatHistoryChanged(
   if (!isTauriRuntime()) {
     return () => {};
   }
-  return listen<ChatHistoryChangedEvent>("pet:chat-history-changed", (event) => {
+  return safeListen<ChatHistoryChangedEvent>("pet:chat-history-changed", (event) => {
     onChange(event.payload);
   });
 }
@@ -645,7 +679,7 @@ export async function subscribeGameCompatChanged(
   if (!isTauriRuntime()) {
     return () => {};
   }
-  return listen<GameCompatChangedEvent>("pet:game-compat-changed", (event) => {
+  return safeListen<GameCompatChangedEvent>("pet:game-compat-changed", (event) => {
     onChange(event.payload);
   });
 }
@@ -662,17 +696,17 @@ export async function subscribeTrayEvents(handlers: TrayEventHandlers): Promise<
     return () => {};
   }
 
-  const unlistenSwitch = await listen<string>("pet:switch", (event) => {
+  const unlistenSwitch = await safeListen<string>("pet:switch", (event) => {
     if (isValidPetId(event.payload)) {
       handlers.onSwitchPet(event.payload);
     }
   });
 
-  const unlistenPassthrough = await listen<boolean>("pet:passthrough-changed", (event) => {
+  const unlistenPassthrough = await safeListen<boolean>("pet:passthrough-changed", (event) => {
     handlers.onPassthroughChanged(Boolean(event.payload));
   });
 
-  const unlistenAlwaysOnTop = await listen<boolean>("pet:always-on-top-changed", (event) => {
+  const unlistenAlwaysOnTop = await safeListen<boolean>("pet:always-on-top-changed", (event) => {
     handlers.onAlwaysOnTopChanged(Boolean(event.payload));
   });
 

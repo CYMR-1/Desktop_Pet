@@ -29,6 +29,7 @@ import {
   clampWindowPosition,
   exitApp,
   getSettings,
+  isPrimaryMouseButtonDown,
   isTauriRuntime,
   openChatWindow,
   openSettingsWindow,
@@ -60,6 +61,8 @@ import {
 
 const DRAG_THRESHOLD_PX = 5;
 const DRAG_SETTLE_DEBOUNCE_MS = 180;
+/** 自主漫步落点记忆的最小间隔，避免每次漫步结束都原子写一次配置 */
+const WALK_POSITION_PERSIST_INTERVAL_MS = 30_000;
 const HIT_AREA_PADDING_PX = 2;
 
 const WALK_STEP_CONFIG: Record<WalkSpeed, { stepPx: number; intervalMs: number }> = {
@@ -200,10 +203,16 @@ export function App() {
   const screenFrameCacheRef = useRef<ScreenFrameCache | null>(null);
   /** 独立对话窗口的流式镜像是否正在进行（期间不允许历史同步覆盖实时文本） */
   const mirrorStreamActiveRef = useRef(false);
+  /** 热区上报的帧合并句柄，避免同一帧重复 invoke */
+  const rectSyncRafRef = useRef<number | null>(null);
+  /** 上次漫步落点落盘时间戳（节流用） */
+  const lastWalkPersistAtRef = useRef<number>(0);
   const isDraggingRef = useRef(false);
   /** 拖拽落位夹紧进行中：期间忽略系统 moved 事件，避免与边界夹紧互相改写坐标造成贴边闪烁 */
   const settlingRef = useRef(false);
   const settleTimerRef = useRef<number | null>(null);
+  /** 拖拽落位判定重排回调（供按键状态查询完成后重新计时，避免与 scheduleDragSettle 形成循环依赖） */
+  const dragSettleRescheduleRef = useRef<() => void>(() => {});
   const walkDirectionRef = useRef<-1 | 1>(-1);
   const lastEdgeBounceDirectionRef = useRef<-1 | 1 | null>(null);
   const stopActiveWalkRef = useRef<() => void>(() => {});
@@ -330,7 +339,10 @@ export function App() {
           settlingRef.current = false;
         }, DRAG_SETTLE_DEBOUNCE_MS);
         if (rememberPositionRef.current) {
-          void saveCurrentPetPosition();
+          lastWalkPersistAtRef.current = Date.now();
+          void saveCurrentPetPosition().catch(() => {
+            // 位置记忆失败不影响落位，下次拖拽或漫步会再次尝试
+          });
         }
       });
   }, [endDrag]);
@@ -340,21 +352,45 @@ export function App() {
       window.clearTimeout(settleTimerRef.current);
     }
     settleTimerRef.current = window.setTimeout(() => {
-      finishDrag();
+      settleTimerRef.current = null;
+      // 原生拖拽中用户可能长时间停顿（超过静默阈值），此时再查询真实按键状态：
+      // 左键仍按下说明拖拽尚未结束，继续等待 moved 事件，避免提前夹紧与记忆中间落点。
+      void isPrimaryMouseButtonDown().then((pressed) => {
+        if (!isDraggingRef.current) {
+          return;
+        }
+        if (pressed) {
+          dragSettleRescheduleRef.current();
+          return;
+        }
+        finishDrag();
+      });
     }, DRAG_SETTLE_DEBOUNCE_MS);
   }, [finishDrag]);
 
+  dragSettleRescheduleRef.current = scheduleDragSettle;
+
   /** 收集所有可见交互元件坐标并上报 Rust 后端控制穿透 */
   const syncInteractiveRects = useCallback(() => {
-    const rects = [
-      toInteractiveRect(petRef.current),
-      toInteractiveRect(bubbleRef.current),
-      toInteractiveRect(menuRef.current),
-      // 收起层覆盖整窗：仅在气泡聊天展开时存在，用于承接「点空白处关闭」的点击
-      toInteractiveRect(dismissLayerRef.current),
-    ].filter((rect): rect is InteractiveRect => rect !== null);
+    // 同一帧内多次触发只上报一次：流式输出时气泡高度会逐 chunk 变化，
+    // 若每次变化都直接 invoke 会产生大量冗余 IPC 并拖慢渲染。
+    if (rectSyncRafRef.current !== null) {
+      return;
+    }
+    rectSyncRafRef.current = window.requestAnimationFrame(() => {
+      rectSyncRafRef.current = null;
+      const rects = [
+        toInteractiveRect(petRef.current),
+        toInteractiveRect(bubbleRef.current),
+        toInteractiveRect(menuRef.current),
+        // 收起层覆盖整窗：仅在气泡聊天展开时存在，用于承接「点空白处关闭」的点击
+        toInteractiveRect(dismissLayerRef.current),
+      ].filter((rect): rect is InteractiveRect => rect !== null);
 
-    void updateInteractiveRects(rects);
+      void updateInteractiveRects(rects).catch(() => {
+        // 热区上报失败仅影响穿透判定，下一帧会再次上报，无需打扰用户
+      });
+    });
   }, []);
 
   /**
@@ -385,23 +421,10 @@ export function App() {
   }, [bubbleChatOpen, cancelActiveBubbleRequest]);
 
   useEffect(() => {
-    const rafId = window.requestAnimationFrame(syncInteractiveRects);
-    return () => window.cancelAnimationFrame(rafId);
-  }, [
-    syncInteractiveRects,
-    bubbleText,
-    bubbleChatOpen,
-    bubbleLastUserText,
-    bubbleReplyText,
-    bubbleStreaming,
-    bubbleErrorText,
-    menuState.open,
-    menuState.x,
-    menuState.y,
-    petId,
-    state,
-    scale,
-  ]);
+    syncInteractiveRects();
+    // 结构性变化（气泡/菜单出现与消失、角色与状态切换）后立即重算热区；
+    // 文本增量引起的尺寸变化由下方的 ResizeObserver 负责，避免流式期间反复重建观察器。
+  }, [syncInteractiveRects, bubbleText, bubbleChatOpen, menuState.open, menuState.x, menuState.y, petId, state, scale]);
 
   useEffect(() => {
     const observer = new ResizeObserver(() => {
@@ -429,16 +452,7 @@ export function App() {
       observer.disconnect();
       window.removeEventListener("resize", syncInteractiveRects);
     };
-  }, [
-    syncInteractiveRects,
-    bubbleText,
-    bubbleChatOpen,
-    bubbleReplyText,
-    bubbleStreaming,
-    bubbleErrorText,
-    menuState.open,
-    scale,
-  ]);
+  }, [syncInteractiveRects, bubbleText, bubbleChatOpen, menuState.open]);
 
   useEffect(() => {
     let disposed = false;
@@ -624,24 +638,28 @@ export function App() {
         setBubbleErrorText(null);
       }
       if (event.error) {
+        mirrorStreamActiveRef.current = false;
         setBubbleErrorText(event.error);
         setBubbleStreaming(false);
         return;
       }
       if (event.delta) {
+        // 标记镜像进行中：期间的历史落盘广播可能先于最后一段增量到达，需保留实时文本
+        mirrorStreamActiveRef.current = true;
         // 后端每次只推送增量片段，这里持续累加以还原完整回复
         const accumulated = bubbleStreamingTextRef.current + event.delta;
         bubbleStreamingTextRef.current = accumulated;
         setBubbleReplyText(accumulated);
         setBubbleStreaming(!event.done);
+        if (event.done) {
+          mirrorStreamActiveRef.current = false;
+        }
         return;
       }
       if (event.done) {
         // 结束时不丢弃已累积的文本，仅解除流式态
         setBubbleStreaming(false);
         mirrorStreamActiveRef.current = false;
-      } else {
-        mirrorStreamActiveRef.current = true;
       }
     }).then((unlisten) => {
       if (disposed) {
@@ -668,13 +686,17 @@ export function App() {
     if (isTauriRuntime()) {
       void listen("pet:request-reset-position", () => {
         void resetPetPosition();
-      }).then((unlisten) => {
-        if (disposed) {
-          unlisten();
-        } else {
-          unlistenResetPosition = unlisten;
-        }
-      });
+      })
+        .then((unlisten) => {
+          if (disposed) {
+            unlisten();
+          } else {
+            unlistenResetPosition = unlisten;
+          }
+        })
+        .catch(() => {
+          // 注册失败仅影响这条兼容通道，其余订阅不受影响
+        });
     }
 
     return () => {
@@ -691,6 +713,10 @@ export function App() {
       unlistenMainResized();
       cancelActiveBubbleRequest();
       void setBubbleChatOpenRemote(false);
+      if (rectSyncRafRef.current !== null) {
+        window.cancelAnimationFrame(rectSyncRafRef.current);
+        rectSyncRafRef.current = null;
+      }
       if (settleTimerRef.current !== null) {
         window.clearTimeout(settleTimerRef.current);
       }
@@ -777,6 +803,21 @@ export function App() {
     let stepTimer: number | null = null;
     let stepping = false;
 
+    // 漫步落点记忆做节流：一次漫步只移动几十像素，没必要每次都原子落盘（写放大）
+    const persistWalkedPosition = () => {
+      if (!rememberPositionRef.current) {
+        return;
+      }
+      const now = Date.now();
+      if (now - lastWalkPersistAtRef.current < WALK_POSITION_PERSIST_INTERVAL_MS) {
+        return;
+      }
+      lastWalkPersistAtRef.current = now;
+      void saveCurrentPetPosition().catch(() => {
+        // 位置落盘失败不影响漫步，下一次节流窗口内会再尝试
+      });
+    };
+
     const clearActiveWalkTimers = () => {
       if (walkStopTimer !== null) {
         window.clearTimeout(walkStopTimer);
@@ -821,6 +862,7 @@ export function App() {
         setWalking(true, Math.random() < 0.35);
 
         const speedCfg = WALK_STEP_CONFIG[walkSpeed];
+        let stepFailures = 0;
         stepTimer = window.setInterval(() => {
           if (cancelled || stepping || isDraggingRef.current || stateRef.current !== "walk") {
             return;
@@ -828,6 +870,7 @@ export function App() {
           stepping = true;
           void stepPetWalk(walkDirectionRef.current, speedCfg.stepPx)
             .then((result) => {
+              stepFailures = 0;
               if (cancelled || stateRef.current !== "walk") {
                 return;
               }
@@ -838,6 +881,14 @@ export function App() {
                 setWalkDirection(bouncedDir);
               }
             })
+            .catch(() => {
+              // 后端不可用（窗口销毁/退出中）时不要每秒刷出一串未处理拒绝，连续失败即中止本轮漫步
+              stepFailures += 1;
+              if (stepFailures >= 3) {
+                stepFailures = 0;
+                stopActiveWalkRef.current();
+              }
+            })
             .finally(() => {
               stepping = false;
             });
@@ -846,9 +897,7 @@ export function App() {
         const durationMs = 3000 + Math.floor(Math.random() * 2800);
         walkStopTimer = window.setTimeout(() => {
           walkStopTimer = null;
-          if (rememberPositionRef.current) {
-            void saveCurrentPetPosition();
-          }
+          // persistWalkedPosition 由 stopActiveWalk 统一处理，避免重复落盘
           stopActiveWalkRef.current();
         }, durationMs);
       }, waitMs);
@@ -859,6 +908,8 @@ export function App() {
       clearActiveWalkTimers();
       setWalkDirection(null);
       setWalking(false);
+      // 被打断（拖拽/菜单/入睡）时也要记住当前落点，否则退出后位置会回退到更早一次落盘
+      persistWalkedPosition();
       if (!cancelled && !isDraggingRef.current && stateRef.current !== "sleep") {
         scheduleNextWalk();
       }
@@ -1160,24 +1211,43 @@ export function App() {
         bubbleStreamingTextRef.current = "";
 
         if (resolvedContent) {
+          // 先回显已收到的完整回复，再落盘：落盘失败（磁盘满/权限）绝不能让用户看到空白
+          if (currentPetIdRef.current === targetPetId) {
+            setBubbleReplyText(resolvedContent);
+            bubbleReplyReceivedRef.current = true;
+            sayLine(resolvedContent, "happy");
+          }
           const assistantMessage: ChatMessage = {
             id: createMessageId(),
             role: "assistant",
             content: resolvedContent,
             createdAt: Date.now(),
           };
-          const latestHistory = await loadChatHistory(targetPetId);
-          await saveChatHistory(targetPetId, [...latestHistory, assistantMessage]);
-          if (currentPetIdRef.current === targetPetId) {
-            setBubbleReplyText(resolvedContent);
-            bubbleReplyReceivedRef.current = true;
-            sayLine(resolvedContent, "happy");
+          try {
+            const latestHistory = await loadChatHistory(targetPetId);
+            await saveChatHistory(targetPetId, [...latestHistory, assistantMessage]);
+          } catch (error: unknown) {
+            // 落盘失败只影响历史记录，不影响本轮回复展示
+            if (currentPetIdRef.current === targetPetId) {
+              setBubbleErrorText(
+                `回复已显示，但未能写入本地聊天记录：${normalizeChatErrorText(error)}`
+              );
+            }
+          }
+          // 正文已完整但后端给出了提示（例如回复超长被截断），仍需让用户看到
+          if (requestContext.streamError) {
+            setBubbleErrorText(requestContext.streamError);
           }
         } else if (!wasCancelled && requestContext.streamError) {
           setBubbleErrorText(requestContext.streamError);
         }
       } catch (error: unknown) {
-        if (activeBubbleReqRef.current?.requestId !== requestId) {
+        // 成功分支已把 ref 置空，此时 ref 为空说明失败来自本请求自身（落盘等后续步骤），
+        // 只有被更新的请求接管时才需要静默返回。
+        if (
+          activeBubbleReqRef.current !== null &&
+          activeBubbleReqRef.current.requestId !== requestId
+        ) {
           return;
         }
         cancelBubbleDeltaFlush();
@@ -1190,17 +1260,21 @@ export function App() {
 
         if (wasCancelled) {
           if (partialContent) {
+            if (currentPetIdRef.current === targetPetId) {
+              setBubbleReplyText(partialContent);
+              bubbleReplyReceivedRef.current = true;
+            }
             const partialMessage: ChatMessage = {
               id: createMessageId(),
               role: "assistant",
               content: partialContent,
               createdAt: Date.now(),
             };
-            const latestHistory = await loadChatHistory(targetPetId);
-            await saveChatHistory(targetPetId, [...latestHistory, partialMessage]);
-            if (currentPetIdRef.current === targetPetId) {
-              setBubbleReplyText(partialContent);
-              bubbleReplyReceivedRef.current = true;
+            try {
+              const latestHistory = await loadChatHistory(targetPetId);
+              await saveChatHistory(targetPetId, [...latestHistory, partialMessage]);
+            } catch {
+              // 中断后的半截回复仅作参考，落盘失败不再追加提示
             }
           }
           return;

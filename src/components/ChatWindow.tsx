@@ -330,17 +330,38 @@ export function ChatWindow() {
           content: resolvedContent,
           createdAt: Date.now(),
         };
-        const latestHistory = await loadChatHistory(targetPetId);
-        const saved = await saveChatHistory(targetPetId, [...latestHistory, assistantMessage]);
+        // 先回显已收到的完整回复，再落盘：落盘失败不应让整轮回复凭空消失
         if (currentPetIdRef.current === targetPetId) {
-          messagesRef.current = saved;
-          setMessages(saved);
+          const optimistic = [...messagesRef.current, assistantMessage];
+          messagesRef.current = optimistic;
+          setMessages(optimistic);
+        }
+        try {
+          const latestHistory = await loadChatHistory(targetPetId);
+          const saved = await saveChatHistory(targetPetId, [...latestHistory, assistantMessage]);
+          if (currentPetIdRef.current === targetPetId) {
+            messagesRef.current = saved;
+            setMessages(saved);
+          }
+        } catch (error: unknown) {
+          setErrorText(
+            `回复已显示，但未能写入本地聊天记录：${normalizeChatErrorText(error)}`
+          );
+        }
+        // 正文已完整但后端给出了提示（例如回复超长被截断），仍需让用户看到
+        if (requestContext.streamError) {
+          setErrorText(requestContext.streamError);
         }
       } else if (!wasCancelled && requestContext.streamError) {
         setErrorText(requestContext.streamError);
       }
     } catch (error: unknown) {
-      if (activeRequestRef.current?.requestId !== requestId) {
+      // 成功分支已把 ref 置空，此时 ref 为空说明异常来自本请求自身（如后续落盘），
+      // 只有被更新的请求接管时才需要静默返回。
+      if (
+        activeRequestRef.current !== null &&
+        activeRequestRef.current.requestId !== requestId
+      ) {
         return;
       }
       cancelPendingDeltaFlush();
@@ -360,11 +381,20 @@ export function ChatWindow() {
             content: partialContent,
             createdAt: Date.now(),
           };
-          const latestHistory = await loadChatHistory(targetPetId);
-          const saved = await saveChatHistory(targetPetId, [...latestHistory, partialMessage]);
           if (currentPetIdRef.current === targetPetId) {
-            messagesRef.current = saved;
-            setMessages(saved);
+            const optimistic = [...messagesRef.current, partialMessage];
+            messagesRef.current = optimistic;
+            setMessages(optimistic);
+          }
+          try {
+            const latestHistory = await loadChatHistory(targetPetId);
+            const saved = await saveChatHistory(targetPetId, [...latestHistory, partialMessage]);
+            if (currentPetIdRef.current === targetPetId) {
+              messagesRef.current = saved;
+              setMessages(saved);
+            }
+          } catch {
+            // 中断后的半截回复仅作参考，落盘失败不再追加提示
           }
         }
         return;

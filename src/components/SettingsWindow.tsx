@@ -561,15 +561,19 @@ export function SettingsWindow() {
           .catch((error: unknown) => {
             const reason = error instanceof Error ? error.message : String(error);
             showToast(reason || "保存失败，请重试");
-            void getSettings().then((payload) => {
-              if (payload.settings.revision < latestRevisionRef.current) {
-                return;
-              }
-              latestRevisionRef.current = payload.settings.revision;
-              settingsRef.current = payload.settings;
-              setSettings(payload.settings);
-              syncLlmDraftWithIncoming(payload.settings.llm, payload.settings.petId);
-            });
+            void getSettings()
+              .then((payload) => {
+                if (payload.settings.revision < latestRevisionRef.current) {
+                  return;
+                }
+                latestRevisionRef.current = payload.settings.revision;
+                settingsRef.current = payload.settings;
+                setSettings(payload.settings);
+                syncLlmDraftWithIncoming(payload.settings.llm, payload.settings.petId);
+              })
+              .catch(() => {
+                // 回读失败时保持当前界面状态，仅保留上方失败提示
+              });
           });
       }, AUTO_SAVE_DEBOUNCE_MS);
     },
@@ -604,36 +608,50 @@ export function SettingsWindow() {
     let unlistenNavigate: () => void = () => {};
 
     const syncVisibility = () => {
-      void getPetVisibility().then((visible) => {
-        if (!disposed) {
-          setPetVisible(visible);
-        }
-      });
+      void getPetVisibility()
+        .then((visible) => {
+          if (!disposed) {
+            setPetVisible(visible);
+          }
+        })
+        .catch(() => {
+          // 读取可见状态失败时保持上一次状态，不影响其余设置
+        });
     };
 
     // 初始化读取完整配置、宠物可见状态、异常提示与元信息
-    void getSettings().then((payload) => {
-      if (disposed) {
-        return;
-      }
-      if (payload.loadWarning) {
-        setLoadWarning(payload.loadWarning);
-      }
-      if (payload.settings.revision >= latestRevisionRef.current) {
-        latestRevisionRef.current = payload.settings.revision;
-        const effectiveLlm = toLlmFormDraft(payload.settings.llm, payload.settings.petId);
-        settingsRef.current = payload.settings;
-        setSettings(payload.settings);
-        savedLlmRef.current = effectiveLlm;
-        setLlmDraft(effectiveLlm);
-        setApiKeyDraft("");
-        setClearApiKey(false);
-        setShowApiKey(false);
-        setLlmDirtyFields(new Set());
-      }
-      setAppVersion(payload.appVersion);
-      setConfigPath(payload.configPath);
-    });
+    void getSettings()
+      .then((payload) => {
+        if (disposed) {
+          return;
+        }
+        if (payload.loadWarning) {
+          setLoadWarning(payload.loadWarning);
+        }
+        if (payload.settings.revision >= latestRevisionRef.current) {
+          latestRevisionRef.current = payload.settings.revision;
+          const effectiveLlm = toLlmFormDraft(payload.settings.llm, payload.settings.petId);
+          settingsRef.current = payload.settings;
+          setSettings(payload.settings);
+          savedLlmRef.current = effectiveLlm;
+          setLlmDraft(effectiveLlm);
+          setApiKeyDraft("");
+          setClearApiKey(false);
+          setShowApiKey(false);
+          setLlmDirtyFields(new Set());
+        }
+        setAppVersion(payload.appVersion);
+        setConfigPath(payload.configPath);
+      })
+      .catch((error: unknown) => {
+        if (disposed) {
+          return;
+        }
+        const reason = error instanceof Error ? error.message : String(error);
+        setLoadWarning(
+          `读取本机配置失败，界面当前展示的是默认值：${reason || "未知错误"}`
+        );
+      });
     syncVisibility();
 
     // 订阅配置广播：忽略旧版本号广播，且仅同步未处于编辑态的 AI 表单字段
