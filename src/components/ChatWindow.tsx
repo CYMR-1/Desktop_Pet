@@ -41,11 +41,50 @@ const QUICK_STARTER_PROMPTS = [
   "给我一个今天的小目标或暖心提醒吧。",
 ];
 
-function formatMessageTime(timestamp: number): string {
+/**
+ * 按「相对当前系统时间」的日期层级格式化消息时间：
+ * - 当日：`hh:mm`
+ * - 昨天：`昨天 hh:mm`
+ * - 今年更早：`m月d日 hh:mm`
+ * - 跨年更早：`y年m月d日 hh:mm`
+ *
+ * @param timestamp 消息创建时间的 Unix 毫秒时间戳
+ * @param now       用于比较的「当前时间」，默认取系统时间（便于测试注入固定值）
+ */
+export function formatMessageTime(timestamp: number, now: number = Date.now()): string {
   const date = new Date(timestamp);
+  if (Number.isNaN(date.getTime())) {
+    return "";
+  }
+
   const hours = String(date.getHours()).padStart(2, "0");
   const minutes = String(date.getMinutes()).padStart(2, "0");
-  return `${hours}:${minutes}`;
+  const clock = `${hours}:${minutes}`;
+
+  const today = new Date(now);
+  // 统一裁剪到「当天零点」再比较，避免直接用毫秒差除以 24h 时受夏令时/闰秒影响
+  const startOfToday = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime();
+  const startOfYesterday = new Date(
+    today.getFullYear(),
+    today.getMonth(),
+    today.getDate() - 1
+  ).getTime();
+  const startOfMessageDay = new Date(
+    date.getFullYear(),
+    date.getMonth(),
+    date.getDate()
+  ).getTime();
+
+  if (startOfMessageDay === startOfToday) {
+    return clock;
+  }
+  if (startOfMessageDay === startOfYesterday) {
+    return `昨天 ${clock}`;
+  }
+  if (date.getFullYear() === today.getFullYear()) {
+    return `${date.getMonth() + 1}月${date.getDate()}日 ${clock}`;
+  }
+  return `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日 ${clock}`;
 }
 
 interface ActiveChatRequest {
