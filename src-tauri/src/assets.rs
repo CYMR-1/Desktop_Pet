@@ -219,11 +219,14 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let temp_base = std::env::temp_dir().join(format!(
-            "desktop-pet-assets-test-{}-{}",
-            std::process::id(),
-            stamp
-        ));
+        let temp_base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("test-tmp")
+            .join(format!(
+                "desktop-pet-assets-test-{}-{}",
+                std::process::id(),
+                stamp
+            ));
         let root = temp_base.join("assets");
         let sub = root.join("pets").join("demo");
         fs::create_dir_all(&sub).expect("创建测试目录失败");
