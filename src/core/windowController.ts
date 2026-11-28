@@ -517,6 +517,16 @@ export async function subscribeWindowBlurred(onBlur: () => void): Promise<Unlist
   });
 }
 
+/** 订阅主窗口尺寸调整完成事件（用于缩扩后按新视口重算交互热区） */
+export async function subscribeMainWindowResized(onResized: () => void): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  return listen("pet:main-window-resized", () => {
+    onResized();
+  });
+}
+
 /** 订阅来自 Rust 后端的 AI 对话流式增量事件 */
 export async function subscribeChatDelta(
   onDelta: (event: ChatDeltaEvent) => void

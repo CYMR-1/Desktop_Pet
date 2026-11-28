@@ -69,6 +69,7 @@ struct PetWindowInner {
     dragging: bool,
     menu_open: bool,
     bubble_chat_open: bool,
+    last_cursor_ignored: Option<bool>,
     settings: AppSettings,
     revision: u64,
     llm_revision: u64,
@@ -95,6 +96,7 @@ impl PetWindowState {
                 dragging: false,
                 menu_open: false,
                 bubble_chat_open: false,
+                last_cursor_ignored: None,
                 settings: initial_settings,
                 revision: 0,
                 llm_revision: 0,
@@ -102,6 +104,26 @@ impl PetWindowState {
                 pending_settings_section: None,
             }),
         }
+    }
+
+    /// 窗口尺寸变更后清空过期热区并重置穿透缓存，返回当前是否锁定鼠标穿透
+    pub fn invalidate_rects_on_resize(&self) -> bool {
+        let mut guard = match self.inner.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.rects.clear();
+        guard.last_cursor_ignored = None;
+        guard.passthrough_locked
+    }
+
+    /// 更新最近一次生效的鼠标穿透状态缓存
+    pub fn set_last_cursor_ignored(&self, ignored: Option<bool>) {
+        let mut guard = match self.inner.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.last_cursor_ignored = ignored;
     }
 
     /// 获取当前内存配置的只读快照
@@ -298,6 +320,13 @@ fn apply_main_window_scale(window: &WebviewWindow, scale: f64, bubble_chat_open:
         }
     }
     let _ = clamp_window_position_inner(window);
+
+    let state = window.state::<PetWindowState>();
+    let passthrough_locked = state.invalidate_rects_on_resize();
+    if !passthrough_locked && window.set_ignore_cursor_events(false).is_ok() {
+        state.set_last_cursor_ignored(Some(false));
+    }
+    let _ = window.emit("pet:main-window-resized", ());
 }
 
 /// 在单一写入互斥锁保护下更新配置、原子落盘、同步托盘/快捷键并广播脱敏配置
@@ -678,21 +707,23 @@ fn set_bubble_chat_open(
     state: State<'_, PetWindowState>,
 ) -> Result<(), String> {
     ensure_window_label(&window, &["main"])?;
-    let (changed, scale) = {
+    let (changed, scale, passthrough_locked) = {
         let mut guard = match state.inner.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
         let changed = guard.bubble_chat_open != open;
         guard.bubble_chat_open = open;
-        (changed, guard.settings.scale)
+        (changed, guard.settings.scale, guard.passthrough_locked)
     };
 
     if changed {
         apply_main_window_scale(&window, scale, open);
     }
     if open {
-        let _ = window.set_ignore_cursor_events(false);
+        if !changed && !passthrough_locked && window.set_ignore_cursor_events(false).is_ok() {
+            state.set_last_cursor_ignored(Some(false));
+        }
         let _ = window.set_focus();
     }
     Ok(())
@@ -1147,8 +1178,6 @@ fn get_pet_visibility(window: WebviewWindow, app: AppHandle) -> Result<bool, Str
 /// 启动后台鼠标热区轮询，解决 Windows WebView2 开启穿透后无法收到 mouseenter 的问题
 fn start_cursor_hit_test_loop(app: AppHandle) {
     std::thread::spawn(move || {
-        let mut last_ignored: Option<bool> = None;
-
         loop {
             std::thread::sleep(Duration::from_millis(60));
 
@@ -1169,13 +1198,18 @@ fn start_cursor_hit_test_loop(app: AppHandle) {
                 continue;
             }
 
-            let (rects, passthrough_locked, dragging) = {
-                let state = app.state::<PetWindowState>();
+            let state = app.state::<PetWindowState>();
+            let (rects, passthrough_locked, dragging, last_ignored) = {
                 let guard = match state.inner.lock() {
                     Ok(guard) => guard,
                     Err(poisoned) => poisoned.into_inner(),
                 };
-                (guard.rects.clone(), guard.passthrough_locked, guard.dragging)
+                (
+                    guard.rects.clone(),
+                    guard.passthrough_locked,
+                    guard.dragging,
+                    guard.last_cursor_ignored,
+                )
             };
 
             let should_ignore = if dragging {
@@ -1183,7 +1217,7 @@ fn start_cursor_hit_test_loop(app: AppHandle) {
             } else if passthrough_locked {
                 true
             } else if rects.is_empty() {
-                // 启动初期尚未收到前端上报热区时，先保持可交互
+                // 启动初期或窗口尺寸刚变更尚未收到新热区时，保持可交互避免点击丢失
                 false
             } else if let (Ok(cursor), Ok(win_pos), Ok(scale)) = (
                 window.cursor_position(),
@@ -1201,7 +1235,7 @@ fn start_cursor_hit_test_loop(app: AppHandle) {
             if last_ignored != Some(should_ignore)
                 && window.set_ignore_cursor_events(should_ignore).is_ok()
             {
-                last_ignored = Some(should_ignore);
+                state.set_last_cursor_ignored(Some(should_ignore));
             }
         }
     });
@@ -1536,6 +1570,7 @@ mod tests {
     };
     use crate::catalog;
     use crate::settings::AppSettings;
+    use crate::window_math::InteractiveRect;
 
     #[test]
     fn normalize_settings_section_accepts_known_sections_and_rejects_invalid() {
@@ -1605,5 +1640,37 @@ mod tests {
         assert_eq!(compute_main_window_logical_size(0.5, true), (280.0, 440.0));
         assert_eq!(compute_main_window_logical_size(1.5, false), (390.0, 435.0));
         assert_eq!(compute_main_window_logical_size(1.5, true), (390.0, 545.0));
+    }
+
+    #[test]
+    fn invalidate_rects_on_resize_clears_stale_rects_and_resets_cursor_cache() {
+        let state = PetWindowState::new(
+            AppSettings {
+                passthrough_locked: false,
+                ..AppSettings::default()
+            },
+            None,
+        );
+        {
+            let mut guard = state.inner.lock().unwrap();
+            guard.rects.push(InteractiveRect {
+                x: 40.0,
+                y: 120.0,
+                width: 180.0,
+                height: 200.0,
+            });
+            guard.last_cursor_ignored = Some(true);
+        }
+
+        let locked = state.invalidate_rects_on_resize();
+        assert!(!locked);
+        {
+            let guard = state.inner.lock().unwrap();
+            assert!(guard.rects.is_empty());
+            assert_eq!(guard.last_cursor_ignored, None);
+        }
+
+        state.set_last_cursor_ignored(Some(false));
+        assert_eq!(state.inner.lock().unwrap().last_cursor_ignored, Some(false));
     }
 }

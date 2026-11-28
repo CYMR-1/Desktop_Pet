@@ -45,6 +45,7 @@ import {
   stepPetWalk,
   subscribeChatDelta,
   subscribeChatReplyBubble,
+  subscribeMainWindowResized,
   subscribeSettingsChanged,
   subscribeTrayEvents,
   subscribeWindowBlurred,
@@ -344,6 +345,8 @@ export function App() {
       syncInteractiveRects();
     });
 
+    // 监听根视口尺寸变化，避免窗口缩扩时宠物自身宽高未变而漏算坐标
+    observer.observe(document.documentElement);
     if (petRef.current) {
       observer.observe(petRef.current);
     }
@@ -354,7 +357,12 @@ export function App() {
       observer.observe(menuRef.current);
     }
 
-    return () => observer.disconnect();
+    window.addEventListener("resize", syncInteractiveRects);
+
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", syncInteractiveRects);
+    };
   }, [
     syncInteractiveRects,
     bubbleText,
@@ -374,6 +382,7 @@ export function App() {
     let unlistenResetPosition: () => void = () => {};
     let unlistenChatReply: () => void = () => {};
     let unlistenChatDelta: () => void = () => {};
+    let unlistenMainResized: () => void = () => {};
 
     // 启动时读取本地持久化配置
     void getSettings().then((payload) => {
@@ -459,6 +468,19 @@ export function App() {
       }
     });
 
+    // 订阅主窗口尺寸调整完成广播，在下一帧立即按新视口重算热区
+    void subscribeMainWindowResized(() => {
+      if (!disposed) {
+        window.requestAnimationFrame(syncInteractiveRects);
+      }
+    }).then((unlisten) => {
+      if (disposed) {
+        unlisten();
+      } else {
+        unlistenMainResized = unlisten;
+      }
+    });
+
     // 订阅独立对话窗口的回复摘要事件，仅在仍为对应角色时在主宠物气泡同步播报
     void subscribeChatReplyBubble((event) => {
       if (
@@ -513,6 +535,7 @@ export function App() {
       unlistenResetPosition();
       unlistenChatReply();
       unlistenChatDelta();
+      unlistenMainResized();
       cancelActiveBubbleRequest();
       void setBubbleChatOpenRemote(false);
       if (settleTimerRef.current !== null) {
@@ -528,6 +551,7 @@ export function App() {
     scheduleDragSettle,
     switchPet,
     syncBubblePreviewFromHistory,
+    syncInteractiveRects,
   ]);
 
   // 切换角色时取消旧气泡流式请求，并切换到新角色的输入草稿与最近会话摘要
@@ -538,10 +562,40 @@ export function App() {
     syncBubblePreviewFromHistory(petId);
   }, [cancelActiveBubbleRequest, petId, syncBubblePreviewFromHistory]);
 
-  // 同步主窗口气泡聊天展开状态给 Rust 后端以调整窗口尺寸
+  // 同步主窗口气泡聊天展开状态给 Rust 后端，并在窗口缩扩完成后兜底重算交互热区
   useEffect(() => {
-    void setBubbleChatOpenRemote(bubbleChatOpen);
-  }, [bubbleChatOpen]);
+    let cancelled = false;
+    let rafId: number | null = null;
+    let fallbackTimer: number | null = null;
+
+    void setBubbleChatOpenRemote(bubbleChatOpen).finally(() => {
+      if (cancelled) {
+        return;
+      }
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        if (!cancelled) {
+          syncInteractiveRects();
+        }
+      });
+      fallbackTimer = window.setTimeout(() => {
+        fallbackTimer = null;
+        if (!cancelled) {
+          syncInteractiveRects();
+        }
+      }, 80);
+    });
+
+    return () => {
+      cancelled = true;
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+      }
+      if (fallbackTimer !== null) {
+        window.clearTimeout(fallbackTimer);
+      }
+    };
+  }, [bubbleChatOpen, syncInteractiveRects]);
 
   // 桌面自主漫步调度：仅在允许漫步、未锁定位置、未打开菜单/气泡聊天且处于待机/漫步态时生效
   useEffect(() => {
