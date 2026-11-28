@@ -201,7 +201,7 @@ impl Default for AppSettings {
             walk_speed: "normal".to_string(),
             bubble_duration_seconds: 3,
             enable_angry_reaction: true,
-            game_compat_mode: false,
+            game_compat_mode: true,
             game_compat_behavior: "overlay".to_string(),
             shortcuts: ShortcutSettings::default(),
             llm: LlmSettings::default(),
@@ -651,17 +651,19 @@ mod tests {
             ..AppSettings::default()
         };
 
+        assert!(AppSettings::default().game_compat_mode);
+
         let patched = base.apply_patch(AppSettingsPatch {
             scale: Some(1.5),
             pet_id: Some("odette".to_string()),
-            game_compat_mode: Some(true),
+            game_compat_mode: Some(false),
             game_compat_behavior: Some("passthrough".to_string()),
             ..AppSettingsPatch::default()
         });
 
         assert!((patched.scale - 1.5).abs() < f64::EPSILON);
         assert!((patched.opacity - 0.9).abs() < f64::EPSILON);
-        assert!(patched.game_compat_mode);
+        assert!(!patched.game_compat_mode);
         assert_eq!(patched.game_compat_behavior, "passthrough");
         assert_eq!(patched.last_x, Some(320));
         assert_eq!(patched.last_y, Some(480));

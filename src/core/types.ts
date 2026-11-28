@@ -277,7 +277,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   opacity: 1,
   alwaysOnTop: true,
   passthroughLocked: false,
-  gameCompatMode: false,
+  gameCompatMode: true,
   gameCompatBehavior: "overlay",
   showSpeechBubble: true,
   idleSleepSeconds: 45,
