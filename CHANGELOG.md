@@ -2,10 +2,13 @@
 
 本项目遵循[语义化版本规范 (SemVer)](https://semver.org/lang/zh-CN/)。
 
-## [Unreleased]
+## [v0.6.0] - 2026-11-29
 
 ### Changed
 - 对话窗口消息时间改为按系统时间分级的相对显示：当日仅显示 `hh:mm`，前一天显示 `昨天 hh:mm`，同年更早显示 `m月d日 hh:mm`，跨年显示 `y年m月d日 hh:mm`，便于快速区分消息所属日期；比较基准统一裁剪到「当天零点」，避免夏令时/闰秒造成的跨日误判。
+
+### Fixed
+- 修复 `npm run build:portable` 在受限执行策略下无法压缩的问题：`Compress-Archive` 依赖的 `Microsoft.PowerShell.Archive` 模块在子进程（`-NoProfile`）中偶发无法自动加载，且系统执行策略为 `RemoteSigned`/`Restricted` 时会拒绝加载其 `.psm1` 脚本。现改为显式 `Import-Module` 并仅对该一次性子进程附加 `-ExecutionPolicy Bypass`，不修改系统全局设置。
 
 ## [v0.5.1] - 2026-11-29
 
