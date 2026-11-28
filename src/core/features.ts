@@ -39,9 +39,14 @@ export const SETTINGS_NAV_ITEMS: SettingsNavItem[] = [
     subtitle: "配置桌面自主漫步、台词气泡停留时长、自动打盹与触碰反馈",
   },
   {
+    id: "shortcuts",
+    label: "快捷键",
+    subtitle: "自定义全局快捷键，随时唤出宠物、开关穿透或打开 AI 对话",
+  },
+  {
     id: "llm",
     label: "AI 对话",
-    subtitle: "预留大模型接口参数与人设提示词，所有配置仅保存在本机",
+    subtitle: "配置大模型接口参数、测试连通性与管理当前角色人设",
   },
   {
     id: "about",
@@ -69,8 +74,8 @@ export const FEATURE_MODULES: FeatureModuleDescriptor[] = [
   {
     id: "llm-companion",
     name: "AI 大模型对话配置",
-    status: "preview",
-    description: "已开放接口地址、模型名称与角色人设本地持久化，对话交互界面将在后续版本接入。",
+    status: "active",
+    description: "已接入流式 AI 对话独立窗口、接口连通性测试，以及按角色隔离的对话历史与人设管理。",
     settingsSection: "llm",
   },
   {

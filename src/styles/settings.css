@@ -1047,8 +1047,12 @@ html[data-window="settings"] .settings-form-actions {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 12px;
+  gap: 10px;
   padding-top: 16px;
+}
+
+html[data-window="settings"] .settings-form-feedback {
+  padding-top: 10px;
 }
 
 html[data-window="settings"] .settings-draft-hint {
@@ -1057,8 +1061,10 @@ html[data-window="settings"] .settings-draft-hint {
 }
 
 html[data-window="settings"] .settings-status-text {
+  display: inline-block;
   font-size: 12px;
-  line-height: 1.4;
+  line-height: 1.5;
+  word-break: break-word;
 }
 
 html[data-window="settings"] .settings-status-text.is-success {
@@ -1067,6 +1073,176 @@ html[data-window="settings"] .settings-status-text.is-success {
 
 html[data-window="settings"] .settings-status-text.is-error {
   color: #f6a1a7;
+}
+
+/* 全局快捷键配置页 */
+html[data-window="settings"] .shortcut-row {
+  align-items: flex-start;
+}
+
+html[data-window="settings"] .shortcut-row-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+html[data-window="settings"] .shortcut-status-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 19px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: rgba(255, 255, 255, 0.05);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+html[data-window="settings"] .shortcut-status-badge.is-ok {
+  background: rgba(90, 196, 137, 0.14);
+  border-color: rgba(90, 196, 137, 0.4);
+  color: #8ce0b0;
+}
+
+html[data-window="settings"] .shortcut-status-badge.is-error {
+  background: var(--danger-soft);
+  border-color: rgba(224, 93, 103, 0.42);
+  color: #f6b3b8;
+}
+
+html[data-window="settings"] .shortcut-recorder {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+}
+
+html[data-window="settings"] .shortcut-recorder-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+html[data-window="settings"] .shortcut-recorder-trigger {
+  min-width: 196px;
+  min-height: 34px;
+  padding: 4px 11px;
+  border-radius: 7px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-control);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 12.5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+}
+
+html[data-window="settings"] .shortcut-recorder-trigger:hover:not(:disabled) {
+  background: var(--bg-control-hover);
+  border-color: rgba(255, 255, 255, 0.24);
+}
+
+html[data-window="settings"] .shortcut-recorder-trigger:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+html[data-window="settings"] .shortcut-recorder.has-error .shortcut-recorder-trigger {
+  border-color: rgba(224, 93, 103, 0.6);
+}
+
+html[data-window="settings"] .shortcut-recorder.is-recording .shortcut-recorder-trigger {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  animation: shortcut-recording-pulse 1.3s ease-in-out infinite;
+}
+
+@keyframes shortcut-recording-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 var(--accent-soft), 0 0 0 1px var(--accent);
+  }
+  50% {
+    box-shadow: 0 0 0 4px var(--accent-soft), 0 0 0 1px var(--accent);
+  }
+}
+
+html[data-window="settings"] .shortcut-recorder-prompt {
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+html[data-window="settings"] .shortcut-recorder-empty {
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+html[data-window="settings"] .settings-kbd-group {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px;
+}
+
+html[data-window="settings"] .settings-kbd-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+html[data-window="settings"] .settings-kbd-plus {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+html[data-window="settings"] .settings-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px solid var(--border-strong);
+  border-bottom-width: 2px;
+  background: #17181e;
+  color: var(--text-primary);
+  font-family: "Cascadia Mono", Consolas, "Segoe UI", monospace;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+html[data-window="settings"] .shortcut-recorder-hint {
+  max-width: 260px;
+  text-align: right;
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+html[data-window="settings"] .shortcut-recorder-hint.is-error {
+  color: #f6a1a7;
+}
+
+html[data-window="settings"] .shortcut-recorder-hint.is-warn {
+  color: var(--accent);
+}
+
+html[data-window="settings"] .shortcut-footer-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding-top: 16px;
 }
 
 /* 关于与维护页 */
@@ -1147,7 +1323,8 @@ html[data-window="settings"] :is(
   .settings-segment-btn,
   .settings-input,
   .settings-textarea,
-  .settings-btn
+  .settings-btn,
+  .shortcut-recorder-trigger
 ):focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
@@ -1162,6 +1339,18 @@ html[data-window="settings"] :is(
   html[data-window="settings"] .settings-row {
     flex-wrap: wrap;
     gap: 12px;
+  }
+
+  html[data-window="settings"] .shortcut-recorder {
+    align-items: flex-start;
+  }
+
+  html[data-window="settings"] .shortcut-recorder-hint {
+    text-align: left;
+  }
+
+  html[data-window="settings"] .shortcut-footer-actions {
+    flex-wrap: wrap;
   }
 
   html[data-window="settings"] .pet-gallery-card {

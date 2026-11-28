@@ -17,6 +17,7 @@ import {
   exitApp,
   getSettings,
   isTauriRuntime,
+  openChatWindow,
   openSettingsWindow,
   resetPetPosition,
   saveCurrentPetPosition,
@@ -29,6 +30,7 @@ import {
   setPassthroughLocked,
   startWindowDragging,
   stepPetWalk,
+  subscribeChatReplyBubble,
   subscribeSettingsChanged,
   subscribeTrayEvents,
   subscribeWindowBlurred,
@@ -93,6 +95,7 @@ export function App() {
     DEFAULT_APP_SETTINGS.autoWalkEnabled
   );
   const [walkSpeed, setWalkSpeed] = useState<WalkSpeed>(DEFAULT_APP_SETTINGS.walkSpeed);
+  const [llmEnabled, setLlmEnabled] = useState<boolean>(DEFAULT_APP_SETTINGS.llm.enabled);
   const [walkDirection, setWalkDirection] = useState<-1 | 1 | null>(null);
   const [menuState, setMenuState] = useState<{ open: boolean; x: number; y: number }>({
     open: false,
@@ -112,6 +115,7 @@ export function App() {
     endDrag,
     switchPet,
     wakeUp,
+    sayLine,
   } = usePetStateMachine({
     initialPetId: DEFAULT_APP_SETTINGS.petId,
     showSpeechBubble,
@@ -158,6 +162,7 @@ export function App() {
       setFlipHorizontal(nextSettings.flipHorizontal);
       setAutoWalkEnabled(nextSettings.autoWalkEnabled);
       setWalkSpeed(nextSettings.walkSpeed);
+      setLlmEnabled(nextSettings.llm.enabled);
 
       if (nextSettings.passthroughLocked) {
         closeMenu();
@@ -248,6 +253,7 @@ export function App() {
     let unlistenTray: () => void = () => {};
     let unlistenMove: () => void = () => {};
     let unlistenResetPosition: () => void = () => {};
+    let unlistenChatReply: () => void = () => {};
 
     // 启动时读取本地持久化配置
     void getSettings().then((payload) => {
@@ -305,6 +311,20 @@ export function App() {
       }
     });
 
+    // 订阅 AI 回复摘要事件，在主宠物气泡同步播报
+    void subscribeChatReplyBubble((preview) => {
+      if (!disposed && preview.trim()) {
+        stopActiveWalkRef.current();
+        sayLine(preview, "happy");
+      }
+    }).then((unlisten) => {
+      if (disposed) {
+        unlisten();
+      } else {
+        unlistenChatReply = unlisten;
+      }
+    });
+
     // 兼容旧事件通知：主窗口响应重置位置
     if (isTauriRuntime()) {
       void listen("pet:request-reset-position", () => {
@@ -324,11 +344,12 @@ export function App() {
       unlistenTray();
       unlistenMove();
       unlistenResetPosition();
+      unlistenChatReply();
       if (settleTimerRef.current !== null) {
         window.clearTimeout(settleTimerRef.current);
       }
     };
-  }, [applySettings, closeMenu, scheduleDragSettle, switchPet]);
+  }, [applySettings, closeMenu, sayLine, scheduleDragSettle, switchPet]);
 
   // 桌面自主漫步调度：仅在允许漫步、未锁定位置、未打开菜单且处于待机/漫步态时生效
   useEffect(() => {
@@ -634,6 +655,10 @@ export function App() {
     void openSettingsWindow("pets");
   };
 
+  const handleOpenChat = () => {
+    void openChatWindow();
+  };
+
   const handleOpenSettings = () => {
     void openSettingsWindow();
   };
@@ -694,6 +719,7 @@ export function App() {
         passthroughLocked={passthroughLocked}
         lockPosition={lockPosition}
         autoWalkEnabled={autoWalkEnabled}
+        llmEnabled={llmEnabled}
         onSwitchPet={handleSwitchPet}
         onToggleAlwaysOnTop={handleToggleAlwaysOnTop}
         onTogglePassthrough={handleTogglePassthrough}
@@ -702,6 +728,7 @@ export function App() {
         onResetPosition={() => {
           void resetPetPosition();
         }}
+        onOpenChat={handleOpenChat}
         onOpenPetLibrary={handleOpenPetLibrary}
         onOpenSettings={handleOpenSettings}
         onHidePet={handleHidePet}

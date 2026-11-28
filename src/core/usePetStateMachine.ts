@@ -225,6 +225,31 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
     scheduleSleep();
   }, [scheduleSleep]);
 
+  /** 让宠物主动说出指定台词并短暂切入对应表情状态 */
+  const sayLine = useCallback(
+    (text: string, mood: PetState = "happy") => {
+      const normalized = text.trim();
+      if (!normalized) {
+        return;
+      }
+      clearTimer(stateResetTimerRef);
+      if (!isDraggingRef.current) {
+        setState(mood);
+        if (mood !== "idle" && mood !== "sleep") {
+          stateResetTimerRef.current = window.setTimeout(() => {
+            if (!isDraggingRef.current) {
+              setState("idle");
+            }
+            stateResetTimerRef.current = null;
+          }, 2400);
+        }
+      }
+      showBubble(normalized);
+      scheduleSleep();
+    },
+    [scheduleSleep, showBubble]
+  );
+
   return {
     petId,
     profile: getPetProfile(petId),
@@ -237,5 +262,6 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
     endDrag,
     switchPet,
     wakeUp,
+    sayLine,
   };
 }

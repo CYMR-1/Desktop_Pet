@@ -1,3 +1,5 @@
+import rawCatalog from "./petCatalog.json";
+
 /** 内置宠物唯一标识 */
 export type BuiltinPetId = "hutao" | "odette";
 
@@ -16,8 +18,74 @@ export type SettingsSection =
   | "pets"
   | "appearance"
   | "behavior"
+  | "shortcuts"
   | "llm"
   | "about";
+
+/** 全局快捷键动作唯一标识 */
+export type ShortcutActionId =
+  | "toggleVisibility"
+  | "togglePassthrough"
+  | "toggleAlwaysOnTop"
+  | "toggleAutoWalk"
+  | "openChat"
+  | "openSettings";
+
+/** 全局快捷键动作绑定映射 */
+export interface ShortcutBindings {
+  toggleVisibility: string;
+  togglePassthrough: string;
+  toggleAlwaysOnTop: string;
+  toggleAutoWalk: string;
+  openChat: string;
+  openSettings: string;
+}
+
+/** 全局快捷键持久化配置 */
+export interface ShortcutSettings {
+  enabled: boolean;
+  bindings: ShortcutBindings;
+}
+
+/** 单项全局快捷键的运行时注册状态 */
+export interface ShortcutStatusItem {
+  action: ShortcutActionId;
+  accelerator: string;
+  registered: boolean;
+  error: string | null;
+}
+
+/** AI 对话消息角色 */
+export type ChatRole = "user" | "assistant";
+
+/** 本地持久化的单条 AI 对话消息 */
+export interface ChatMessage {
+  id: string;
+  role: ChatRole;
+  content: string;
+  createdAt: number;
+}
+
+/** 发送给后端大模型接口的消息体 */
+export interface ChatRequestMessage {
+  role: ChatRole;
+  content: string;
+}
+
+/** 大模型流式响应增量事件载荷 */
+export interface ChatDeltaEvent {
+  requestId: string;
+  delta: string;
+  done: boolean;
+  error: string | null;
+}
+
+/** 大模型连通性测试结果 */
+export interface LlmTestResult {
+  ok: boolean;
+  latencyMs: number;
+  replyPreview: string;
+}
 
 /** 宠物行为状态（与渲染层解耦，便于后续切换序列帧或 Live2D） */
 export type PetState = "idle" | "walk" | "drag" | "happy" | "sleep" | "angry";
@@ -119,6 +187,7 @@ export interface AppSettings {
   walkSpeed: WalkSpeed;
   bubbleDurationSeconds: number;
   enableAngryReaction: boolean;
+  shortcuts: ShortcutSettings;
   llm: LlmSettings;
 }
 
@@ -129,10 +198,19 @@ export interface SettingsPayload {
   configPath: string;
 }
 
+const defaultCatalogPet =
+  rawCatalog.pets.find((pet) => pet.id === rawCatalog.defaultPetId) ?? rawCatalog.pets[0];
+
+/** 从角色目录动态读取默认角色 ID，避免硬编码角色标识 */
+const DEFAULT_CATALOG_PET_ID: PetId = defaultCatalogPet?.id ?? rawCatalog.defaultPetId;
+
+/** 从角色目录动态读取默认角色官方人设提示词 */
+const DEFAULT_CATALOG_SYSTEM_PROMPT: string = defaultCatalogPet?.defaultSystemPrompt ?? "";
+
 /** 默认应用配置 */
 export const DEFAULT_APP_SETTINGS: AppSettings = {
   schemaVersion: 1,
-  petId: "hutao",
+  petId: DEFAULT_CATALOG_PET_ID,
   scale: 1,
   opacity: 1,
   alwaysOnTop: true,
@@ -150,11 +228,22 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   walkSpeed: "normal",
   bubbleDurationSeconds: 3,
   enableAngryReaction: true,
+  shortcuts: {
+    enabled: true,
+    bindings: {
+      toggleVisibility: "Alt+Shift+H",
+      togglePassthrough: "Alt+Shift+P",
+      toggleAlwaysOnTop: "Alt+Shift+T",
+      toggleAutoWalk: "Alt+Shift+W",
+      openChat: "Alt+Shift+C",
+      openSettings: "Alt+Shift+S",
+    },
+  },
   llm: {
     enabled: false,
     baseUrl: "",
     model: "",
     apiKey: "",
-    systemPrompt: "",
+    systemPrompt: DEFAULT_CATALOG_SYSTEM_PROMPT,
   },
 };

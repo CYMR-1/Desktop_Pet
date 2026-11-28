@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Desktop Pet 主窗口与设置窗口最小权限配置",
-  "windows": ["main", "settings"],
+  "description": "Desktop Pet 主窗口、设置窗口与 AI 对话窗口最小权限配置",
+  "windows": ["main", "settings", "chat"],
   "permissions": [
     "core:default",
     "core:window:allow-start-dragging",

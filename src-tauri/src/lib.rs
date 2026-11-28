@@ -1,6 +1,8 @@
 pub mod assets;
 pub mod catalog;
+pub mod llm;
 pub mod settings;
+pub mod shortcuts;
 pub mod window_math;
 
 use std::fs;
@@ -37,6 +39,8 @@ const MIN_WINDOW_HEIGHT: f64 = 330.0;
 static APP_EXITING: AtomicBool = AtomicBool::new(false);
 /// 全局设置窗口创建互斥标志：防止并发重复创建多个设置窗口
 static SETTINGS_WINDOW_OPENING: AtomicBool = AtomicBool::new(false);
+/// 全局 AI 对话窗口创建互斥标志：防止并发重复创建多个对话窗口
+static CHAT_WINDOW_OPENING: AtomicBool = AtomicBool::new(false);
 
 /// RAII 原子标志复位守卫，确保异常返回时也能释放创建锁
 struct FlagResetGuard(&'static AtomicBool);
@@ -71,6 +75,17 @@ pub struct PetWindowState {
     inner: Mutex<PetWindowInner>,
 }
 
+impl PetWindowState {
+    /// 获取当前内存配置的只读快照
+    pub fn snapshot_settings(&self) -> AppSettings {
+        let guard = match self.inner.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.settings.clone()
+    }
+}
+
 /// 托盘勾选菜单项句柄，用于在前端与托盘之间同步状态
 struct TrayMenuState {
     always_on_top_item: CheckMenuItem<tauri::Wry>,
@@ -87,9 +102,38 @@ pub fn normalize_settings_section(section: Option<&str>) -> Option<&'static str>
         "pets" => Some("pets"),
         "appearance" => Some("appearance"),
         "behavior" => Some("behavior"),
+        "shortcuts" => Some("shortcuts"),
         "llm" => Some("llm"),
         "about" => Some("about"),
         _ => None,
+    }
+}
+
+/// 切换宠物角色时，若当前仍为默认或空人设且未显式修改，则自动切换为新角色官方人设
+pub fn resolve_system_prompt_on_pet_change(
+    prev_pet_id: &str,
+    prev_prompt: &str,
+    next_pet_id: &str,
+    incoming_prompt: &str,
+) -> String {
+    if prev_pet_id == next_pet_id {
+        return if incoming_prompt.trim().is_empty() {
+            catalog::default_system_prompt_for_pet(next_pet_id).to_string()
+        } else {
+            incoming_prompt.to_string()
+        };
+    }
+
+    let prev_trimmed = prev_prompt.trim();
+    let old_default = catalog::default_system_prompt_for_pet(prev_pet_id).trim();
+    let incoming_trimmed = incoming_prompt.trim();
+    let prev_was_default = prev_trimmed.is_empty() || prev_trimmed == old_default;
+    let prompt_not_customized = incoming_trimmed.is_empty() || incoming_trimmed == prev_trimmed;
+
+    if (prev_was_default && prompt_not_customized) || incoming_trimmed.is_empty() {
+        catalog::default_system_prompt_for_pet(next_pet_id).to_string()
+    } else {
+        incoming_prompt.to_string()
     }
 }
 
@@ -171,7 +215,10 @@ fn apply_settings_to_runtime(app: &AppHandle, settings: &AppSettings) {
 }
 
 /// 基于当前内存配置更新指定字段、持久化到磁盘并应用到运行期
-fn update_settings_and_apply<F>(app: &AppHandle, mutator: F) -> Result<AppSettings, String>
+pub(crate) fn update_settings_and_apply<F>(
+    app: &AppHandle,
+    mutator: F,
+) -> Result<AppSettings, String>
 where
     F: FnOnce(&mut AppSettings),
 {
@@ -245,7 +292,7 @@ fn focus_existing_settings_window(
 }
 
 /// 创建或聚焦唯一的设置窗口（必须在非主线程调用，防止 Windows WebView2 死锁）
-fn create_or_focus_settings_window(
+pub(crate) fn create_or_focus_settings_window(
     app: AppHandle,
     section: Option<&'static str>,
 ) -> Result<(), String> {
@@ -289,6 +336,66 @@ fn create_or_focus_settings_window(
     let window = builder.build().map_err(|err| err.to_string())?;
 
     // 点击设置窗口关闭按钮时仅隐藏而非销毁，既消除 WebView2 销毁卡死又能瞬时复用
+    let win_for_close = window.clone();
+    window.on_window_event(move |event| {
+        if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+            if !APP_EXITING.load(Ordering::SeqCst) {
+                api.prevent_close();
+                let _ = win_for_close.hide();
+            }
+        }
+    });
+
+    let _ = window.set_focus();
+    Ok(())
+}
+
+/// 恢复并聚焦已存在的 AI 对话窗口
+fn focus_existing_chat_window(window: &WebviewWindow) -> Result<(), String> {
+    let _ = window.unminimize();
+    window.show().map_err(|err| err.to_string())?;
+    window.set_focus().map_err(|err| err.to_string())?;
+    Ok(())
+}
+
+/// 创建或聚焦唯一的 AI 对话窗口（必须在非主线程调用，防止 Windows WebView2 死锁）
+pub(crate) fn create_or_focus_chat_window(app: AppHandle) -> Result<(), String> {
+    if APP_EXITING.load(Ordering::SeqCst) {
+        return Ok(());
+    }
+
+    if let Some(window) = app.get_webview_window("chat") {
+        return focus_existing_chat_window(&window);
+    }
+
+    if CHAT_WINDOW_OPENING
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Ok(());
+    }
+    let _guard = FlagResetGuard(&CHAT_WINDOW_OPENING);
+
+    // 二次检查，防止并发抢占瞬间已被创建
+    if let Some(window) = app.get_webview_window("chat") {
+        return focus_existing_chat_window(&window);
+    }
+
+    let mut builder =
+        WebviewWindowBuilder::new(&app, "chat", WebviewUrl::App("index.html?window=chat".into()))
+            .title("Desktop Pet · AI 对话")
+            .inner_size(420.0, 580.0)
+            .min_inner_size(340.0, 440.0)
+            .resizable(true)
+            .center();
+
+    if let Some(icon) = app.default_window_icon().cloned() {
+        builder = builder.icon(icon).map_err(|err| err.to_string())?;
+    }
+
+    let window = builder.build().map_err(|err| err.to_string())?;
+
+    // 点击关闭按钮时仅隐藏而非销毁，实现瞬时复用且避免 WebView2 销毁阻塞
     let win_for_close = window.clone();
     window.on_window_event(move |event| {
         if let tauri::WindowEvent::CloseRequested { api, .. } = event {
@@ -394,7 +501,18 @@ fn set_current_pet(
     app: AppHandle,
     _state: State<'_, PetWindowState>,
 ) -> Result<AppSettings, String> {
-    update_settings_and_apply(&app, |s| s.pet_id = pet_id)
+    update_settings_and_apply(&app, |s| {
+        let next_pet_id = catalog::resolve_pet_id(&pet_id).to_string();
+        if s.pet_id != next_pet_id {
+            s.llm.system_prompt = resolve_system_prompt_on_pet_change(
+                &s.pet_id,
+                &s.llm.system_prompt,
+                &next_pet_id,
+                &s.llm.system_prompt,
+            );
+        }
+        s.pet_id = next_pet_id;
+    })
 }
 
 /// 在 Windows 资源管理器中打开配置文件所在目录（若文件已存在则直接选中）
@@ -438,6 +556,22 @@ fn close_settings_window(app: AppHandle) {
     }
 }
 
+/// 异步打开或聚焦唯一的 AI 对话窗口
+#[tauri::command]
+async fn open_chat_window(app: AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || create_or_focus_chat_window(app))
+        .await
+        .map_err(|err| err.to_string())?
+}
+
+/// 隐藏 AI 对话窗口
+#[tauri::command]
+fn close_chat_window(app: AppHandle) {
+    if let Some(window) = app.get_webview_window("chat") {
+        let _ = window.hide();
+    }
+}
+
 /// 安全退出整个应用
 #[tauri::command]
 fn exit_app(app: AppHandle) {
@@ -472,19 +606,31 @@ fn save_settings(
     app: AppHandle,
     state: State<'_, PetWindowState>,
 ) -> Result<AppSettings, String> {
-    let (prev_auto_start, prev_last_x, prev_last_y) = {
+    let (prev_pet_id, prev_system_prompt, prev_auto_start, prev_last_x, prev_last_y) = {
         let guard = match state.inner.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
         (
+            guard.settings.pet_id.clone(),
+            guard.settings.llm.system_prompt.clone(),
             guard.settings.auto_start,
             guard.settings.last_x,
             guard.settings.last_y,
         )
     };
 
+    let incoming_prompt = settings.llm.system_prompt.clone();
     let mut sanitized = settings.sanitized();
+    if prev_pet_id != sanitized.pet_id {
+        sanitized.llm.system_prompt = resolve_system_prompt_on_pet_change(
+            &prev_pet_id,
+            &prev_system_prompt,
+            &sanitized.pet_id,
+            &incoming_prompt,
+        );
+    }
+
     let live_pos = app
         .get_webview_window("main")
         .and_then(|window| window.outer_position().ok())
@@ -501,6 +647,7 @@ fn save_settings(
     sync_autostart_if_needed(&app, prev_auto_start, sanitized.auto_start)?;
     save_settings_to_disk(&app, &sanitized)?;
     apply_settings_to_runtime(&app, &sanitized);
+    shortcuts::sync_shortcuts(&app, &sanitized.shortcuts);
     Ok(sanitized)
 }
 
@@ -518,6 +665,7 @@ fn reset_settings(app: AppHandle, state: State<'_, PetWindowState>) -> Result<Ap
     sync_autostart_if_needed(&app, prev_auto_start, defaults.auto_start)?;
     save_settings_to_disk(&app, &defaults)?;
     apply_settings_to_runtime(&app, &defaults);
+    shortcuts::sync_shortcuts(&app, &defaults.shortcuts);
     let _ = reset_pet_position(app.clone());
     Ok(defaults)
 }
@@ -712,7 +860,7 @@ fn reset_pet_position(app: AppHandle) -> Result<(), String> {
 }
 
 /// 切换主窗口显示或隐藏，并返回切换后的可见状态
-fn toggle_main_window_visibility(app: &AppHandle) -> bool {
+pub(crate) fn toggle_main_window_visibility(app: &AppHandle) -> bool {
     let Some(window) = app.get_webview_window("main") else {
         return false;
     };
@@ -753,7 +901,9 @@ fn start_cursor_hit_test_loop(app: AppHandle) {
             if APP_EXITING.load(Ordering::SeqCst) {
                 break;
             }
-            if SETTINGS_WINDOW_OPENING.load(Ordering::SeqCst) {
+            if SETTINGS_WINDOW_OPENING.load(Ordering::SeqCst)
+                || CHAT_WINDOW_OPENING.load(Ordering::SeqCst)
+            {
                 continue;
             }
 
@@ -806,7 +956,17 @@ fn start_cursor_hit_test_loop(app: AppHandle) {
 /// 托盘切换宠物角色并持久化
 fn handle_tray_switch_pet(app_handle: &AppHandle, pet_id: &str) {
     let resolved_id = catalog::resolve_pet_id(pet_id);
-    let _ = update_settings_and_apply(app_handle, |s| s.pet_id = resolved_id.to_string());
+    let _ = update_settings_and_apply(app_handle, |s| {
+        if s.pet_id != resolved_id {
+            s.llm.system_prompt = resolve_system_prompt_on_pet_change(
+                &s.pet_id,
+                &s.llm.system_prompt,
+                resolved_id,
+                &s.llm.system_prompt,
+            );
+        }
+        s.pet_id = resolved_id.to_string();
+    });
     let _ = app_handle.emit("pet:switch", resolved_id);
 }
 
@@ -856,6 +1016,7 @@ fn setup_tray(app: &tauri::App, initial_settings: &AppSettings) -> tauri::Result
 
     let reset_position =
         MenuItem::with_id(app, "reset_position", "重置位置到右下角", true, None::<&str>)?;
+    let open_chat = MenuItem::with_id(app, "open_chat", "AI 对话...", true, None::<&str>)?;
     let open_settings = MenuItem::with_id(app, "open_settings", "设置...", true, None::<&str>)?;
     let quit_item = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
 
@@ -873,6 +1034,7 @@ fn setup_tray(app: &tauri::App, initial_settings: &AppSettings) -> tauri::Result
             &separator_top,
             &switch_pet_submenu,
             &reset_position,
+            &open_chat,
             &open_settings,
             &separator_bottom,
             &quit_item,
@@ -932,6 +1094,13 @@ fn setup_tray(app: &tauri::App, initial_settings: &AppSettings) -> tauri::Result
                 "reset_position" => {
                     let _ = reset_pet_position(app_handle.clone());
                 }
+                "open_chat" => {
+                    // 在异步工作线程创建 AI 对话窗口，避免在托盘菜单事件回调内同步建窗造成死锁
+                    let app_clone = app_handle.clone();
+                    tauri::async_runtime::spawn_blocking(move || {
+                        let _ = create_or_focus_chat_window(app_clone);
+                    });
+                }
                 "open_settings" => {
                     // 在异步工作线程创建设置窗口，避免在托盘菜单事件回调内同步建窗造成死锁
                     let app_clone = app_handle.clone();
@@ -988,7 +1157,16 @@ pub fn run() {
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             None,
         ))
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, shortcut, event| {
+                    shortcuts::handle_shortcut_triggered(app, shortcut, event.state());
+                })
+                .build(),
+        )
         .manage(PetWindowState::default())
+        .manage(llm::LlmChatState::default())
+        .manage(shortcuts::ShortcutRuntimeState::default())
         .setup(|app| {
             catalog::init_catalog_from_app(app.handle());
 
@@ -1008,6 +1186,7 @@ pub fn run() {
             }
 
             setup_tray(app, &initial_settings)?;
+            shortcuts::sync_shortcuts(app.handle(), &initial_settings.shortcuts);
 
             if let Some(window) = app.get_webview_window("main") {
                 let app_for_main_events = app.handle().clone();
@@ -1075,6 +1254,13 @@ pub fn run() {
             open_config_dir,
             open_settings_window,
             close_settings_window,
+            open_chat_window,
+            close_chat_window,
+            llm::send_llm_chat,
+            llm::cancel_llm_chat,
+            llm::test_llm_connection,
+            shortcuts::get_shortcut_statuses,
+            shortcuts::set_shortcuts_paused,
             exit_app,
             get_settings,
             save_settings,
@@ -1092,7 +1278,8 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::normalize_settings_section;
+    use super::{normalize_settings_section, resolve_system_prompt_on_pet_change};
+    use crate::catalog;
 
     #[test]
     fn normalize_settings_section_accepts_known_sections_and_rejects_invalid() {
@@ -1106,6 +1293,10 @@ mod tests {
             normalize_settings_section(Some("behavior")),
             Some("behavior")
         );
+        assert_eq!(
+            normalize_settings_section(Some("shortcuts")),
+            Some("shortcuts")
+        );
         assert_eq!(normalize_settings_section(Some("llm")), Some("llm"));
         assert_eq!(normalize_settings_section(Some("about")), Some("about"));
         assert_eq!(normalize_settings_section(Some(" pets ")), Some("pets"));
@@ -1114,5 +1305,35 @@ mod tests {
         assert_eq!(normalize_settings_section(Some("")), None);
         assert_eq!(normalize_settings_section(Some("unknown")), None);
         assert_eq!(normalize_settings_section(Some("PETS")), None);
+    }
+
+    #[test]
+    fn resolve_system_prompt_on_pet_change_preserves_custom_and_updates_default() {
+        let hutao_default = catalog::default_system_prompt_for_pet("hutao");
+        let odette_default = catalog::default_system_prompt_for_pet("odette");
+
+        // 切换前为旧角色官方人设且未同时修改，自动更新为新角色官方人设
+        assert_eq!(
+            resolve_system_prompt_on_pet_change("hutao", hutao_default, "odette", hutao_default),
+            odette_default
+        );
+
+        // 切换前为空白人设且未同时修改，自动更新为新角色官方人设
+        assert_eq!(
+            resolve_system_prompt_on_pet_change("hutao", "  ", "odette", ""),
+            odette_default
+        );
+
+        // 切换时同时传入自定义人设，保留新自定义人设
+        assert_eq!(
+            resolve_system_prompt_on_pet_change("hutao", hutao_default, "odette", "自定义人设"),
+            "自定义人设"
+        );
+
+        // 切换前已有自定义人设且未修改，保留原有自定义人设
+        assert_eq!(
+            resolve_system_prompt_on_pet_change("hutao", "专属设定", "odette", "专属设定"),
+            "专属设定"
+        );
     }
 }

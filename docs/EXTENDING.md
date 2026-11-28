@@ -12,19 +12,24 @@
   - 统一声明 `catalogVersion`、`defaultPetId`、作品分类 `categories` 与角色元信息 `pets`。
   - **前端**在 `src/core/petRegistry.ts` 中直接导入该 JSON，并与 `src/core/pets/` 下的贴图 URL 映射和台词资源包合并为完整 `PetProfile`；宠物贴图通过 `src/core/assetUrl.ts`（`resolvePetAssetUrl`）在 Tauri 桌面端走 `http://petasset.localhost/` 外置加载，不内联进前端产物与 `.exe`。
   - **Rust 后端**在 `src-tauri/src/catalog.rs` 中通过 `init_catalog_from_app` 于运行期优先读取外置 `resources/petCatalog.json`（开发态回退 `src/core/petCatalog.json`，缺失或损坏时回退编译期内置 JSON），自动驱动配置合法性校验、系统托盘分类子菜单生成与托盘悬浮提示。
-- **前端核心分层**：
-  - `src/core/types.ts`：定义 `PetProfile`、`PetCategory`、`PetAssetBundle`、`PetRendererKind`、`PetState`、`SettingsSection` 等共享类型契约。
+- **前端核心与界面分层**：
+  - `src/core/types.ts`：定义 `PetProfile`、`PetCategory`、`PetAssetBundle`、`PetRendererKind`、`PetState`、`SettingsSection`、`ShortcutSettings`、`ShortcutStatusItem`、`ChatMessage`、`ChatDeltaEvent`、`LlmTestResult` 等共享类型契约，并从 `petCatalog.json` 动态读取默认角色与官方人设作为 `DEFAULT_APP_SETTINGS` 初始值。
   - `src/core/assetUrl.ts`：对外提供 `resolvePetAssetUrl`，在桌面端走 `petasset` 协议读取外置 `resources/`，在 Vite 预览阶段走 `/__pet_assets__/`。
   - `src/core/pets/`：按角色拆分贴图路径配置与台词包（如 `hutao.ts`、`odette.ts`），并在 `index.ts` 中汇总导出 `PET_ASSET_BUNDLES`。
   - `src/core/petRegistry.ts`：对外提供 `PET_CATEGORIES`、`PET_LIST`、`PET_REGISTRY`、`getPetProfile`、`getPetCategory`、`getPetsByCategory`、`getCategoryCounts`、`searchPets` 等查询与校验能力。
   - `src/core/features.ts`：集中维护设置窗口一级导航 `SETTINGS_NAV_ITEMS`、平台能力清单 `FEATURE_MODULES` 与 `isValidSettingsSection`。
-  - `src/core/usePetStateMachine.ts`：独立于 UI 与渲染层的行为状态机 Hook。
+  - `src/core/usePetStateMachine.ts`：独立于 UI 与渲染层的行为状态机 Hook（提供 `sayLine` 支持外部台词气泡联动）。
+  - `src/core/windowController.ts`：封装 Tauri 2 窗口控制、AI 对话与测试命令、全局快捷键状态控制、事件订阅及浏览器预览降级逻辑。
+  - `src/components/ChatWindow.tsx` & `src/styles/chat.css`：独立 AI 对话窗口，支持流式 SSE 实时输出、中断生成、失败重试、按角色隔离的本地会话历史（`desktop-pet.chat-history.<petId>`）及动态角色主题色。
+  - `src/components/ShortcutRecorder.tsx`：基于 `event.code` 的组合键录制控件，支持录制期暂停全局热键、清除与冲突/错误提示。
 - **Rust 后端分层**：
   - `src-tauri/src/assets.rs`：`petasset` 自定义协议处理、URI 解码、路径安全校验与外置资源文件读取。
-  - `src-tauri/src/catalog.rs`：运行期外置目录加载与内置兜底、默认角色回退、按分类分组与托盘提示文本生成。
-  - `src-tauri/src/settings.rs`：配置结构、参数归一化与 `%APPDATA%` 本地磁盘持久化。
+  - `src-tauri/src/catalog.rs`：运行期外置目录加载与内置兜底、默认角色及官方人设回退、按分类分组与托盘提示文本生成。
+  - `src-tauri/src/llm.rs`：OpenAI 兼容接口流式 SSE（跨块 UTF-8 与 `\r\n` 处理）及非流式 JSON 对话请求、取消令牌管理、连通性测试与主宠物气泡摘要广播。
+  - `src-tauri/src/settings.rs`：配置结构（含 `ShortcutSettings`、`LlmSettings`）、参数归一化（含空人设自动补全官方人设）与 `%APPDATA%` 本地磁盘持久化。
+  - `src-tauri/src/shortcuts.rs`：基于 `tauri-plugin-global-shortcut` 的 6 项全局热键同步注册、重复冲突检测、录制期暂停与动作分发。
   - `src-tauri/src/window_math.rs`：鼠标穿透热区命中检测、工作区边界夹紧与漫步步进计算。
-  - `src-tauri/src/lib.rs`：窗口管理、系统托盘装配、热区穿透轮询与 Tauri Commands 注册。
+  - `src-tauri/src/lib.rs`：主窗口 / 设置窗口 / AI 对话窗口异步防死锁建窗与生命周期管理、系统托盘装配、切换角色自动同步未自定义人设、热区穿透轮询与 Commands 注册。
 
 ---
 
@@ -79,8 +84,8 @@ src/assets/pets/example_pet/
 - `tagline` / `tags`：展示于设置窗口「角色库」卡片与顶部「当前陪伴」概览条，其中 `tags`、`name`、`tagline` 与分类名均参与实时关键词搜索（`searchPets`）。
 - `walkNaturalFacing`：`"left"` 或 `"right"`，决定自主漫步时的镜像翻转方向。
 - `renderer`：当前填 `"image"`（后续可扩展 `"spritesheet"` 或 `"live2d"`）。
-- `theme`：角色专属强调色令牌（`accent`、`accentHover`、`accentSoft`、`accentBorder`），切换角色时会自动注入到设置窗口与角色库卡片样式中。
-- `defaultSystemPrompt`：在设置窗口「AI 对话」页点击「填入当前角色默认人设」时填充的默认提示词。
+- `theme`：角色专属强调色令牌（`accent`、`accentHover`、`accentSoft`、`accentBorder`），切换角色时会自动注入到设置窗口、角色库卡片与 AI 对话窗口样式中。
+- `defaultSystemPrompt`：当前角色的官方默认人设；初始化、置空或未自定义人设时切换角色均会自动填入该提示词，在设置窗口「AI 对话」页点击「重置人设」可随时恢复。
 
 ### 第 3 步：创建角色资源包并在 `src/core/pets/index.ts` 注册
 
@@ -169,7 +174,7 @@ export const PET_ASSET_BUNDLES: Record<string, PetAssetBundle> = {
    - 在 `src/components/SettingsWindow.tsx` 的 `SectionIcon` 中补充新分区的 SVG 图标分支，并在主内容区增加 `activeSection === "<new-section>"` 渲染面板；
    - 外部可通过 `openSettingsWindow("<new-section>")`（`src/core/windowController.ts`）唤起或聚焦设置窗口并直达该分区（新建窗口通过 `?window=settings&section=...` 参数初始化，已存在窗口通过 `subscribeSettingsNavigate` 监听 `pet:settings-navigate` 事件实时切换）。
 3. **Rust 后端分区白名单同步（关键）**：
-   - 打开 `src-tauri/src/lib.rs`，同步更新 `normalize_settings_section(section: Option<&str>) -> Option<&'static str>`，将新分区 ID 加入匹配分支（当前接受 `"general" | "pets" | "appearance" | "behavior" | "llm" | "about"`），否则后端会将其视为非法参数并回退为默认打开。
+   - 打开 `src-tauri/src/lib.rs`，同步更新 `normalize_settings_section(section: Option<&str>) -> Option<&'static str>`，将新分区 ID 加入匹配分支（当前接受 `"general" | "pets" | "appearance" | "behavior" | "shortcuts" | "llm" | "about"`），否则后端会将其视为非法参数并回退为默认打开。
 
 ### 4. Rust 后端模块职责与 Tauri 2 权限提醒
 
@@ -178,10 +183,12 @@ export const PET_ASSET_BUNDLES: Record<string, PetAssetBundle> = {
 | 模块文件 | 核心职责 | 关键导出符号 |
 | --- | --- | --- |
 | `src-tauri/src/assets.rs` | `petasset` 协议处理、URI 解码、路径防穿越与外置文件读取 | `decode_uri_path`、`sanitize_relative_asset_path`、`mime_type_for_path`、`resolve_external_file`、`handle_petasset_protocol` |
-| `src-tauri/src/catalog.rs` | 运行期优先读取外置 `resources/petCatalog.json`（内置 JSON 兜底）并缓存 | `PetCatalog`、`PetCatalogEntry`、`PetCategoryEntry`、`PetThemeCatalog`、`init_catalog_from_app`、`pet_catalog`、`default_pet_id`、`is_valid_pet_id`、`resolve_pet_id`、`find_pet`、`tray_tooltip_for_pet`、`pets_grouped_by_category` |
-| `src-tauri/src/settings.rs` | 配置结构定义、参数夹紧归一化、窗口坐标防覆盖与磁盘读写 | `SETTINGS_FILE_NAME`、`LlmSettings`、`AppSettings`、`SettingsPayload`、`resolve_persisted_position`、`resolve_settings_path`、`load_settings_from_disk`、`save_settings_to_disk` |
+| `src-tauri/src/catalog.rs` | 运行期优先读取外置 `resources/petCatalog.json`（内置 JSON 兜底）并缓存 | `PetCatalog`、`PetCatalogEntry`、`PetCategoryEntry`、`PetThemeCatalog`、`init_catalog_from_app`、`pet_catalog`、`default_pet_id`、`is_valid_pet_id`、`resolve_pet_id`、`find_pet`、`default_system_prompt_for_pet`、`tray_tooltip_for_pet`、`pets_grouped_by_category` |
+| `src-tauri/src/llm.rs` | OpenAI 兼容接口流式 SSE / 非流式 JSON 对话、请求取消、连通性测试与气泡摘要广播 | `ChatRequestMessage`、`ChatDeltaEvent`、`LlmTestResult`、`LlmChatState`、`normalize_chat_completions_url`、`summarize_reply_for_bubble`、`send_llm_chat`、`cancel_llm_chat`、`test_llm_connection` |
+| `src-tauri/src/settings.rs` | 配置结构定义、参数夹紧归一化、窗口坐标防覆盖与磁盘读写 | `SETTINGS_FILE_NAME`、`ShortcutBindings`、`ShortcutSettings`、`LlmSettings`、`AppSettings`、`SettingsPayload`、`resolve_persisted_position`、`resolve_settings_path`、`load_settings_from_disk`、`save_settings_to_disk` |
+| `src-tauri/src/shortcuts.rs` | 基于 `tauri-plugin-global-shortcut` 的 6 项全局快捷键注册、冲突检测、暂停与动作分发 | `ShortcutStatusItem`、`ShortcutRuntimeState`、`sync_shortcuts`、`handle_shortcut_triggered`、`get_shortcut_statuses`、`set_shortcuts_paused` |
 | `src-tauri/src/window_math.rs` | 无副作用几何算法：热区命中、多屏工作区夹紧与漫步步进 | `InteractiveRect`、`PhysicalBounds`、`is_point_in_rects`、`clamp_position_to_work_area`、`compute_walk_step` |
-| `src-tauri/src/lib.rs` | 主/设置窗口生命周期、单实例与自启、系统托盘装配、热区穿透轮询与 Commands 注册 | `PetWindowState`、`WalkStepResult`、`normalize_settings_section`、`run` 及全部 `#[tauri::command]` |
+| `src-tauri/src/lib.rs` | 主/设置/对话窗口生命周期、单实例与自启、系统托盘装配、热区穿透轮询与 Commands 注册 | `PetWindowState`、`WalkStepResult`、`normalize_settings_section`、`create_or_focus_chat_window`、`create_or_focus_settings_window`、`toggle_main_window_visibility`、`update_settings_and_apply`、`run` 及全部 `#[tauri::command]` |
 
 #### Tauri 2 规范与权限提醒
 

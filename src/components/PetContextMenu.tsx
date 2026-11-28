@@ -16,12 +16,14 @@ interface PetContextMenuProps {
   passthroughLocked: boolean;
   lockPosition: boolean;
   autoWalkEnabled: boolean;
+  llmEnabled: boolean;
   onSwitchPet: (petId: PetId) => void;
   onToggleAlwaysOnTop: () => void;
   onTogglePassthrough: () => void;
   onToggleLockPosition: () => void;
   onToggleAutoWalk: () => void;
   onResetPosition: () => void;
+  onOpenChat: () => void;
   onOpenPetLibrary: () => void;
   onOpenSettings: () => void;
   onHidePet: () => void;
@@ -33,7 +35,7 @@ interface PetContextMenuProps {
 type MenuView = "main" | "pets";
 
 const MENU_ESTIMATED_WIDTH = 176;
-const MENU_ESTIMATED_HEIGHT = 274;
+const MENU_ESTIMATED_HEIGHT = 304;
 const VIEWPORT_PADDING = 8;
 
 function clampMenuPosition(
@@ -62,12 +64,14 @@ export const PetContextMenu = forwardRef<HTMLDivElement, PetContextMenuProps>(
       passthroughLocked,
       lockPosition,
       autoWalkEnabled,
+      llmEnabled,
       onSwitchPet,
       onToggleAlwaysOnTop,
       onTogglePassthrough,
       onToggleLockPosition,
       onToggleAutoWalk,
       onResetPosition,
+      onOpenChat,
       onOpenPetLibrary,
       onOpenSettings,
       onHidePet,
@@ -271,6 +275,19 @@ export const PetContextMenu = forwardRef<HTMLDivElement, PetContextMenuProps>(
             </button>
 
             <div className="context-menu-divider" />
+
+            <button
+              type="button"
+              className="context-menu-item"
+              onClick={() => {
+                onOpenChat();
+                onClose();
+              }}
+              role="menuitem"
+            >
+              <span>AI 对话</span>
+              <span className="context-menu-badge">{llmEnabled ? "对话" : "未启用"}</span>
+            </button>
 
             <button
               type="button"

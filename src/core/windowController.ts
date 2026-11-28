@@ -7,10 +7,15 @@ import { isValidPetId } from "./petRegistry";
 import {
   DEFAULT_APP_SETTINGS,
   type AppSettings,
+  type ChatDeltaEvent,
+  type ChatRequestMessage,
   type InteractiveRect,
+  type LlmTestResult,
   type PetId,
   type SettingsPayload,
   type SettingsSection,
+  type ShortcutActionId,
+  type ShortcutStatusItem,
   type WalkStepResult,
 } from "./types";
 
@@ -36,6 +41,14 @@ function readLocalPreviewSettings(): AppSettings {
     return {
       ...DEFAULT_APP_SETTINGS,
       ...parsed,
+      shortcuts: {
+        ...DEFAULT_APP_SETTINGS.shortcuts,
+        ...(parsed.shortcuts ?? {}),
+        bindings: {
+          ...DEFAULT_APP_SETTINGS.shortcuts.bindings,
+          ...(parsed.shortcuts?.bindings ?? {}),
+        },
+      },
       llm: {
         ...DEFAULT_APP_SETTINGS.llm,
         ...(parsed.llm ?? {}),
@@ -219,6 +232,85 @@ export async function closeSettingsWindow(): Promise<void> {
   await invoke("close_settings_window");
 }
 
+/** 打开或聚焦 AI 对话独立窗口 */
+export async function openChatWindow(): Promise<void> {
+  if (!isTauriRuntime()) {
+    window.open("?window=chat", "desktop-pet-chat", "width=420,height=580");
+    return;
+  }
+  await invoke("open_chat_window");
+}
+
+/** 安全关闭（隐藏）AI 对话独立窗口 */
+export async function closeChatWindow(): Promise<void> {
+  if (!isTauriRuntime()) {
+    window.close();
+    return;
+  }
+  await invoke("close_chat_window");
+}
+
+/** 发送一轮 AI 对话请求，返回完整回复文本（流式增量同步经事件推送） */
+export async function sendLlmChat(
+  requestId: string,
+  messages: ChatRequestMessage[]
+): Promise<string> {
+  if (!isTauriRuntime()) {
+    throw new Error("当前处于浏览器预览模式，请在桌面端使用 AI 对话功能");
+  }
+  return invoke<string>("send_llm_chat", { requestId, messages });
+}
+
+/** 取消指定 requestId 的进行中 AI 对话请求 */
+export async function cancelLlmChat(requestId: string): Promise<void> {
+  if (!isTauriRuntime()) {
+    return;
+  }
+  await invoke("cancel_llm_chat", { requestId });
+}
+
+/** 测试当前配置的大模型接口连通性 */
+export async function testLlmConnection(params: {
+  baseUrl: string;
+  model: string;
+  apiKey: string;
+}): Promise<LlmTestResult> {
+  if (!isTauriRuntime()) {
+    throw new Error("当前处于浏览器预览模式，请在桌面端运行连通性测试");
+  }
+  return invoke<LlmTestResult>("test_llm_connection", params);
+}
+
+/** 查询当前全局快捷键注册状态列表 */
+export async function getShortcutStatuses(): Promise<ShortcutStatusItem[]> {
+  if (!isTauriRuntime()) {
+    const preview = readLocalPreviewSettings();
+    const actions: ShortcutActionId[] = [
+      "toggleVisibility",
+      "togglePassthrough",
+      "toggleAlwaysOnTop",
+      "toggleAutoWalk",
+      "openChat",
+      "openSettings",
+    ];
+    return actions.map((action) => ({
+      action,
+      accelerator: preview.shortcuts.bindings[action] ?? "",
+      registered: false,
+      error: null,
+    }));
+  }
+  return invoke<ShortcutStatusItem[]>("get_shortcut_statuses");
+}
+
+/** 暂停或恢复全局快捷键响应（用于快捷键录制期间防止按键被系统拦截） */
+export async function setShortcutsPaused(paused: boolean): Promise<void> {
+  if (!isTauriRuntime()) {
+    return;
+  }
+  await invoke("set_shortcuts_paused", { paused });
+}
+
 /** 安全退出整个 Desktop Pet 应用程序 */
 export async function exitApp(): Promise<void> {
   if (!isTauriRuntime()) {
@@ -313,6 +405,30 @@ export async function subscribeWindowBlurred(onBlur: () => void): Promise<Unlist
   }
   return listen("pet:window-blurred", () => {
     onBlur();
+  });
+}
+
+/** 订阅来自 Rust 后端的 AI 对话流式增量事件 */
+export async function subscribeChatDelta(
+  onDelta: (event: ChatDeltaEvent) => void
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  return listen<ChatDeltaEvent>("pet:chat-delta", (event) => {
+    onDelta(event.payload);
+  });
+}
+
+/** 订阅来自 Rust 后端的主宠物回复气泡摘要事件 */
+export async function subscribeChatReplyBubble(
+  onReply: (preview: string) => void
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  return listen<string>("pet:chat-reply-bubble", (event) => {
+    onReply(String(event.payload ?? ""));
   });
 }
 

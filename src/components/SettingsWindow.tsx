@@ -6,6 +6,8 @@ import {
   type AppSettings,
   type LlmSettings,
   type SettingsSection,
+  type ShortcutActionId,
+  type ShortcutStatusItem,
   type WalkSpeed,
 } from "../core/types";
 import {
@@ -13,17 +15,22 @@ import {
   exitApp,
   getPetVisibility,
   getSettings,
+  getShortcutStatuses,
   isTauriRuntime,
+  openChatWindow,
   openConfigDir,
   resetPetPosition,
   resetSettings,
   saveSettings,
+  setShortcutsPaused,
   subscribePetVisibilityChanged,
   subscribeSettingsChanged,
   subscribeSettingsNavigate,
+  testLlmConnection,
   togglePetVisibility,
 } from "../core/windowController";
 import { PetGallery } from "./PetGallery";
+import { ShortcutRecorder } from "./ShortcutRecorder";
 
 interface IdleSleepOption {
   value: number;
@@ -51,8 +58,58 @@ const WALK_SPEED_OPTIONS: { value: WalkSpeed; label: string }[] = [
   { value: "fast", label: "轻快" },
 ];
 
+interface ShortcutItemMeta {
+  action: ShortcutActionId;
+  label: string;
+  description: string;
+}
+
+const SHORTCUT_ITEMS: ShortcutItemMeta[] = [
+  {
+    action: "toggleVisibility",
+    label: "显示 / 隐藏宠物",
+    description: "快速显示桌面宠物或将其隐藏到系统托盘",
+  },
+  {
+    action: "togglePassthrough",
+    label: "锁定鼠标穿透",
+    description: "切换宠物窗口是否忽略鼠标点击（穿透期间仍可用快捷键还原）",
+  },
+  {
+    action: "toggleAlwaysOnTop",
+    label: "窗口置顶",
+    description: "切换宠物是否始终置顶显示在其他桌面窗口之上",
+  },
+  {
+    action: "toggleAutoWalk",
+    label: "桌面自主漫步",
+    description: "开启或暂停宠物在桌面工作区内的自主散步行为",
+  },
+  {
+    action: "openChat",
+    label: "打开 AI 对话",
+    description: "唤起或聚焦独立 AI 对话窗口",
+  },
+  {
+    action: "openSettings",
+    label: "打开设置窗口",
+    description: "唤起或聚焦 Desktop Pet 设置中心",
+  },
+];
+
 const AUTO_SAVE_DEBOUNCE_MS = 120;
 const TOAST_DURATION_MS = 1800;
+
+/** 若配置中的人设为空，则自动补全对应角色的官方默认人设 */
+function resolveEffectiveLlm(llm: LlmSettings, petId: string): LlmSettings {
+  if (llm.systemPrompt.trim()) {
+    return llm;
+  }
+  return {
+    ...llm,
+    systemPrompt: getPetProfile(petId).defaultSystemPrompt,
+  };
+}
 
 /** 从 URL 查询参数读取初始设置分区 */
 function getInitialSettingsSection(): SettingsSection {
@@ -152,6 +209,26 @@ function SectionIcon({ section }: { section: SettingsSection }) {
           <circle cx="7.8" cy="5.75" r="0.7" fill="currentColor" />
         </svg>
       );
+    case "shortcuts":
+      return (
+        <svg className="settings-nav-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+          <rect
+            x="2.5"
+            y="4.75"
+            width="15"
+            height="10.5"
+            rx="2"
+            stroke="currentColor"
+            strokeWidth="1.5"
+          />
+          <path
+            d="M5.5 8.25h1.5M9.25 8.25h1.5M13 8.25h1.5M6.5 11.75h7"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+          />
+        </svg>
+      );
     case "llm":
       return (
         <svg className="settings-nav-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
@@ -188,7 +265,9 @@ export function SettingsWindow() {
   );
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_APP_SETTINGS);
   const [petVisible, setPetVisible] = useState(true);
-  const [llmDraft, setLlmDraft] = useState<LlmSettings>(DEFAULT_APP_SETTINGS.llm);
+  const [llmDraft, setLlmDraft] = useState<LlmSettings>(() =>
+    resolveEffectiveLlm(DEFAULT_APP_SETTINGS.llm, DEFAULT_APP_SETTINGS.petId)
+  );
   const [llmDirty, setLlmDirty] = useState(false);
   const [showApiKey, setShowApiKey] = useState(false);
   const [llmFeedback, setLlmFeedback] = useState<{
@@ -196,6 +275,8 @@ export function SettingsWindow() {
     message: string;
   }>({ kind: "idle", message: "" });
   const [savingLlm, setSavingLlm] = useState(false);
+  const [testingLlm, setTestingLlm] = useState(false);
+  const [shortcutStatuses, setShortcutStatuses] = useState<Record<string, ShortcutStatusItem>>({});
 
   const [appVersion, setAppVersion] = useState("0.3.0");
   const [configPath, setConfigPath] = useState("");
@@ -205,15 +286,21 @@ export function SettingsWindow() {
   const [toastText, setToastText] = useState<string | null>(null);
 
   const settingsRef = useRef<AppSettings>(DEFAULT_APP_SETTINGS);
-  const savedLlmRef = useRef<LlmSettings>(DEFAULT_APP_SETTINGS.llm);
+  const savedLlmRef = useRef<LlmSettings>(
+    resolveEffectiveLlm(DEFAULT_APP_SETTINGS.llm, DEFAULT_APP_SETTINGS.petId)
+  );
   const llmDirtyRef = useRef(false);
+  const activeSectionRef = useRef<SettingsSection>(activeSection);
+  const recordingActionsRef = useRef<Set<ShortcutActionId>>(new Set());
+  const shortcutsPausedRef = useRef(false);
   const saveTimerRef = useRef<number | null>(null);
-  const pendingAutoSaveRef = useRef<AppSettings | null>(null);
+  const pendingAutoSaveRef = useRef<{ target: AppSettings; toastMessage: string } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const copyTimerRef = useRef<number | null>(null);
 
   settingsRef.current = settings;
   llmDirtyRef.current = llmDirty;
+  activeSectionRef.current = activeSection;
 
   const showToast = useCallback((message: string) => {
     setToastText(message);
@@ -226,32 +313,73 @@ export function SettingsWindow() {
     }, TOAST_DURATION_MS);
   }, []);
 
-  /** 通过 120ms 防抖自动保存常规/外观/行为变更（绝不附带未保存的 AI 草稿） */
+  /** 刷新全部全局快捷键的运行时注册状态 */
+  const refreshShortcutStatuses = useCallback(async () => {
+    try {
+      const list = await getShortcutStatuses();
+      const statusMap: Record<string, ShortcutStatusItem> = {};
+      for (const item of list) {
+        statusMap[item.action] = item;
+      }
+      setShortcutStatuses(statusMap);
+    } catch {
+      // 忽略快捷键状态查询异常
+    }
+  }, []);
+
+  /** 同步全局快捷键暂停状态，防止录制期间按键被系统热键拦截 */
+  const syncShortcutsPaused = useCallback(
+    (paused: boolean) => {
+      if (shortcutsPausedRef.current === paused) {
+        return;
+      }
+      shortcutsPausedRef.current = paused;
+      void setShortcutsPaused(paused)
+        .then(() => {
+          if (!paused && activeSectionRef.current === "shortcuts") {
+            void refreshShortcutStatuses();
+          }
+        })
+        .catch(() => {
+          // 忽略非桌面环境或窗口销毁时的暂停同步异常
+        });
+    },
+    [refreshShortcutStatuses]
+  );
+
+  /** 通过 120ms 防抖自动保存常规/外观/行为/快捷键变更（绝不附带未保存的 AI 草稿） */
   const scheduleAutoSave = useCallback(
-    (nextSettings: AppSettings) => {
+    (nextSettings: AppSettings, toastMessage = "已保存") => {
       const payloadToSave: AppSettings = {
         ...nextSettings,
         llm: savedLlmRef.current,
       };
-      pendingAutoSaveRef.current = payloadToSave;
+      pendingAutoSaveRef.current = { target: payloadToSave, toastMessage };
 
       if (saveTimerRef.current !== null) {
         window.clearTimeout(saveTimerRef.current);
       }
 
       saveTimerRef.current = window.setTimeout(() => {
-        const target = pendingAutoSaveRef.current;
+        const pending = pendingAutoSaveRef.current;
         saveTimerRef.current = null;
         pendingAutoSaveRef.current = null;
-        if (!target) {
+        if (!pending) {
           return;
         }
-        void saveSettings(target)
+        void saveSettings(pending.target)
           .then((saved) => {
-            savedLlmRef.current = saved.llm;
+            const effectiveLlm = resolveEffectiveLlm(saved.llm, saved.petId);
+            savedLlmRef.current = effectiveLlm;
             settingsRef.current = saved;
             setSettings(saved);
-            showToast("已保存");
+            if (!llmDirtyRef.current) {
+              setLlmDraft(effectiveLlm);
+            }
+            showToast(pending.toastMessage);
+            if (activeSectionRef.current === "shortcuts") {
+              void refreshShortcutStatuses();
+            }
           })
           .catch((error: unknown) => {
             const reason = error instanceof Error ? error.message : String(error);
@@ -263,16 +391,16 @@ export function SettingsWindow() {
           });
       }, AUTO_SAVE_DEBOUNCE_MS);
     },
-    [showToast]
+    [refreshShortcutStatuses, showToast]
   );
 
-  /** 更新常规/角色/外观/行为配置并触发防抖自动保存 */
+  /** 更新常规/角色/外观/行为/快捷键配置并触发防抖自动保存 */
   const updateNonLlmSettings = useCallback(
-    (updater: (prev: AppSettings) => AppSettings) => {
+    (updater: (prev: AppSettings) => AppSettings, toastMessage?: string) => {
       const next = updater(settingsRef.current);
       settingsRef.current = next;
       setSettings(next);
-      scheduleAutoSave(next);
+      scheduleAutoSave(next, toastMessage);
     },
     [scheduleAutoSave]
   );
@@ -296,26 +424,31 @@ export function SettingsWindow() {
       if (disposed) {
         return;
       }
+      const effectiveLlm = resolveEffectiveLlm(payload.settings.llm, payload.settings.petId);
       settingsRef.current = payload.settings;
       setSettings(payload.settings);
-      savedLlmRef.current = payload.settings.llm;
-      setLlmDraft(payload.settings.llm);
+      savedLlmRef.current = effectiveLlm;
+      setLlmDraft(effectiveLlm);
       setLlmDirty(false);
       setAppVersion(payload.appVersion);
       setConfigPath(payload.configPath);
     });
     syncVisibility();
 
-    // 订阅配置广播：实时同步常规/外观/行为，但严禁覆盖用户未保存的 AI 表单草稿
+    // 订阅配置广播：实时同步常规/外观/行为/快捷键，但严禁覆盖用户未保存的 AI 表单草稿
     void subscribeSettingsChanged((incoming) => {
       if (disposed) {
         return;
       }
-      savedLlmRef.current = incoming.llm;
+      const effectiveLlm = resolveEffectiveLlm(incoming.llm, incoming.petId);
+      savedLlmRef.current = effectiveLlm;
       settingsRef.current = incoming;
       setSettings(incoming);
       if (!llmDirtyRef.current) {
-        setLlmDraft(incoming.llm);
+        setLlmDraft(effectiveLlm);
+      }
+      if (activeSectionRef.current === "shortcuts") {
+        void refreshShortcutStatuses();
       }
     }).then((unlisten) => {
       if (disposed) {
@@ -367,7 +500,12 @@ export function SettingsWindow() {
       if (pendingAutoSaveRef.current) {
         const pending = pendingAutoSaveRef.current;
         pendingAutoSaveRef.current = null;
-        void saveSettings(pending);
+        void saveSettings(pending.target);
+      }
+      if (shortcutsPausedRef.current) {
+        shortcutsPausedRef.current = false;
+        recordingActionsRef.current.clear();
+        void setShortcutsPaused(false);
       }
       if (toastTimerRef.current !== null) {
         window.clearTimeout(toastTimerRef.current);
@@ -376,7 +514,17 @@ export function SettingsWindow() {
         window.clearTimeout(copyTimerRef.current);
       }
     };
-  }, []);
+  }, [refreshShortcutStatuses]);
+
+  // 进入快捷键分区时刷新注册状态；切离该分区时务必恢复全局快捷键监听
+  useEffect(() => {
+    if (activeSection === "shortcuts") {
+      void refreshShortcutStatuses();
+      return;
+    }
+    recordingActionsRef.current.clear();
+    syncShortcutsPaused(false);
+  }, [activeSection, refreshShortcutStatuses, syncShortcutsPaused]);
 
   // 二次确认恢复默认设置期间按下 Esc 自动取消确认
   useEffect(() => {
@@ -526,14 +674,15 @@ export function SettingsWindow() {
           model: trimmedModel,
         },
       });
-      savedLlmRef.current = saved.llm;
+      const effectiveLlm = resolveEffectiveLlm(saved.llm, saved.petId);
+      savedLlmRef.current = effectiveLlm;
       settingsRef.current = saved;
       setSettings(saved);
-      setLlmDraft(saved.llm);
+      setLlmDraft(effectiveLlm);
       setLlmDirty(false);
       setLlmFeedback({
         kind: "success",
-        message: "AI 配置已保存到本机，将在后续对话功能上线后自动生效。",
+        message: "AI 配置已保存并立即生效。",
       });
       showToast("AI 配置已保存");
     } catch (error) {
@@ -552,6 +701,174 @@ export function SettingsWindow() {
     setLlmDraft(savedLlmRef.current);
     setLlmDirty(false);
     setLlmFeedback({ kind: "idle", message: "" });
+  };
+
+  /** 重置系统提示词为当前角色官方人设 */
+  const handleResetLlmPersona = () => {
+    const officialPrompt = currentPetProfile.defaultSystemPrompt;
+    const nextDraft: LlmSettings = {
+      ...llmDraft,
+      systemPrompt: officialPrompt,
+    };
+    setLlmDraft(nextDraft);
+    const hasChanges =
+      nextDraft.enabled !== savedLlmRef.current.enabled ||
+      nextDraft.baseUrl !== savedLlmRef.current.baseUrl ||
+      nextDraft.model !== savedLlmRef.current.model ||
+      nextDraft.apiKey !== savedLlmRef.current.apiKey ||
+      nextDraft.systemPrompt !== savedLlmRef.current.systemPrompt;
+    setLlmDirty(hasChanges);
+    setLlmFeedback((prev) => (prev.kind === "idle" ? prev : { kind: "idle", message: "" }));
+    showToast("已重置为当前角色官方人设");
+  };
+
+  /** 使用当前表单参数测试大模型连通性 */
+  const handleTestLlmConnection = async () => {
+    if (testingLlm) {
+      return;
+    }
+    const trimmedBaseUrl = llmDraft.baseUrl.trim();
+    const trimmedModel = llmDraft.model.trim();
+    const lowerBaseUrl = trimmedBaseUrl.toLowerCase();
+
+    if (
+      !trimmedBaseUrl ||
+      (!lowerBaseUrl.startsWith("http://") && !lowerBaseUrl.startsWith("https://"))
+    ) {
+      setLlmFeedback({
+        kind: "error",
+        message: "测试连接前请填写以 http:// 或 https:// 开头的 API Base URL",
+      });
+      return;
+    }
+    if (!trimmedModel) {
+      setLlmFeedback({
+        kind: "error",
+        message: "测试连接前请填写模型名称",
+      });
+      return;
+    }
+
+    setTestingLlm(true);
+    setLlmFeedback({ kind: "idle", message: "" });
+    try {
+      const result = await testLlmConnection({
+        baseUrl: trimmedBaseUrl,
+        model: trimmedModel,
+        apiKey: llmDraft.apiKey,
+      });
+      if (result.ok) {
+        const preview = result.replyPreview.trim();
+        setLlmFeedback({
+          kind: "success",
+          message: preview
+            ? `连接成功（耗时 ${result.latencyMs} ms），回复预览：${preview}`
+            : `连接成功（耗时 ${result.latencyMs} ms）`,
+        });
+        showToast("AI 连接测试成功");
+      } else {
+        setLlmFeedback({
+          kind: "error",
+          message: result.replyPreview.trim() || "连接测试未通过，请检查接口地址与密钥",
+        });
+      }
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      setLlmFeedback({
+        kind: "error",
+        message: `连接失败：${reason}`,
+      });
+    } finally {
+      setTestingLlm(false);
+    }
+  };
+
+  /** 打开或聚焦独立 AI 对话窗口 */
+  const handleOpenChatWindow = async () => {
+    try {
+      await openChatWindow();
+    } catch (error: unknown) {
+      const reason = error instanceof Error ? error.message : String(error);
+      showToast(reason || "打开对话窗口失败");
+    }
+  };
+
+  /** 检测当前快捷键表中的跨动作重复绑定（用于提示异常磁盘配置） */
+  const duplicateShortcutConflicts = useMemo(() => {
+    const conflicts: Partial<Record<ShortcutActionId, string>> = {};
+    for (const item of SHORTCUT_ITEMS) {
+      const current = settings.shortcuts.bindings[item.action]?.trim().toLowerCase();
+      if (!current) {
+        continue;
+      }
+      const conflictOther = SHORTCUT_ITEMS.find(
+        (other) =>
+          other.action !== item.action &&
+          settings.shortcuts.bindings[other.action]?.trim().toLowerCase() === current
+      );
+      if (conflictOther) {
+        conflicts[item.action] = conflictOther.label;
+      }
+    }
+    return conflicts;
+  }, [settings.shortcuts.bindings]);
+
+  /** 更新单项快捷键绑定（检测并阻止本页重复占用） */
+  const handleShortcutBindingChange = useCallback(
+    (action: ShortcutActionId, nextValue: string) => {
+      const normalized = nextValue.trim();
+      if (normalized) {
+        const conflictItem = SHORTCUT_ITEMS.find(
+          (item) =>
+            item.action !== action &&
+            settingsRef.current.shortcuts.bindings[item.action]?.trim().toLowerCase() ===
+              normalized.toLowerCase()
+        );
+        if (conflictItem) {
+          showToast(`该快捷键已被「${conflictItem.label}」占用`);
+          return;
+        }
+      }
+
+      updateNonLlmSettings((prev) => ({
+        ...prev,
+        shortcuts: {
+          ...prev.shortcuts,
+          bindings: {
+            ...prev.shortcuts.bindings,
+            [action]: normalized,
+          },
+        },
+      }));
+    },
+    [showToast, updateNonLlmSettings]
+  );
+
+  /** 联动快捷键录制框状态与后端热键暂停开关 */
+  const handleShortcutRecordingChange = useCallback(
+    (action: ShortcutActionId, recording: boolean) => {
+      if (recording) {
+        recordingActionsRef.current.add(action);
+      } else {
+        recordingActionsRef.current.delete(action);
+      }
+      syncShortcutsPaused(recordingActionsRef.current.size > 0);
+    },
+    [syncShortcutsPaused]
+  );
+
+  /** 仅将快捷键分区恢复为默认组合键 */
+  const handleRestoreDefaultShortcuts = () => {
+    updateNonLlmSettings(
+      (prev) => ({
+        ...prev,
+        shortcuts: {
+          enabled: DEFAULT_APP_SETTINGS.shortcuts.enabled,
+          bindings: { ...DEFAULT_APP_SETTINGS.shortcuts.bindings },
+        },
+      }),
+      "已恢复默认快捷键"
+    );
   };
 
   const handleCopyConfigPath = async () => {
@@ -600,13 +917,17 @@ export function SettingsWindow() {
     setResetting(true);
     try {
       const defaults = await resetSettings();
-      savedLlmRef.current = defaults.llm;
+      const effectiveLlm = resolveEffectiveLlm(defaults.llm, defaults.petId);
+      savedLlmRef.current = effectiveLlm;
       settingsRef.current = defaults;
       setSettings(defaults);
-      setLlmDraft(defaults.llm);
+      setLlmDraft(effectiveLlm);
       setLlmDirty(false);
       setLlmFeedback({ kind: "idle", message: "" });
       setConfirmingReset(false);
+      if (activeSectionRef.current === "shortcuts") {
+        void refreshShortcutStatuses();
+      }
       showToast("已恢复默认设置");
     } catch {
       showToast("恢复默认设置失败");
@@ -1153,12 +1474,111 @@ export function SettingsWindow() {
           </div>
         )}
 
+        {activeSection === "shortcuts" && (
+          <div className="settings-section">
+            <div className="settings-row">
+              <div className="settings-row-info">
+                <div className="settings-label">启用全局快捷键</div>
+                <div className="settings-desc">
+                  在任意应用界面按下组合键即可快速控制宠物显示、穿透、漫步或打开对话窗口
+                </div>
+              </div>
+              <div className="settings-row-control">
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={settings.shortcuts.enabled}
+                  aria-label="启用全局快捷键"
+                  className={`settings-switch ${settings.shortcuts.enabled ? "is-checked" : ""}`}
+                  onClick={() =>
+                    updateNonLlmSettings((prev) => ({
+                      ...prev,
+                      shortcuts: {
+                        ...prev.shortcuts,
+                        enabled: !prev.shortcuts.enabled,
+                      },
+                    }))
+                  }
+                >
+                  <span className="settings-switch-thumb" />
+                </button>
+              </div>
+            </div>
+
+            {SHORTCUT_ITEMS.map((item) => {
+              const binding = settings.shortcuts.bindings[item.action] ?? "";
+              const statusItem = shortcutStatuses[item.action];
+              const conflictLabel = duplicateShortcutConflicts[item.action] ?? null;
+
+              let statusBadgeText = "未设置";
+              let statusBadgeClass = "shortcut-status-badge";
+              if (!settings.shortcuts.enabled) {
+                statusBadgeText = "总开关已关闭";
+              } else if (conflictLabel) {
+                statusBadgeText = "存在冲突";
+                statusBadgeClass = "shortcut-status-badge is-error";
+              } else if (!binding.trim()) {
+                statusBadgeText = "未设置";
+              } else if (statusItem?.registered) {
+                statusBadgeText = "已生效";
+                statusBadgeClass = "shortcut-status-badge is-ok";
+              } else if (statusItem?.error) {
+                statusBadgeText = "注册失败";
+                statusBadgeClass = "shortcut-status-badge is-error";
+              } else if (statusItem) {
+                statusBadgeText = "已暂停";
+              }
+
+              return (
+                <div key={item.action} className="settings-row shortcut-row">
+                  <div className="settings-row-info">
+                    <div className="shortcut-row-head">
+                      <span className="settings-label">{item.label}</span>
+                      <span className={statusBadgeClass}>{statusBadgeText}</span>
+                    </div>
+                    <div className="settings-desc">{item.description}</div>
+                  </div>
+                  <div className="settings-row-control">
+                    <ShortcutRecorder
+                      actionLabel={item.label}
+                      value={binding}
+                      defaultValue={DEFAULT_APP_SETTINGS.shortcuts.bindings[item.action]}
+                      conflictLabel={conflictLabel}
+                      statusError={statusItem?.error ?? null}
+                      disabled={!settings.shortcuts.enabled}
+                      onChange={(nextValue) => handleShortcutBindingChange(item.action, nextValue)}
+                      onRecordingChange={(recording) =>
+                        handleShortcutRecordingChange(item.action, recording)
+                      }
+                    />
+                  </div>
+                </div>
+              );
+            })}
+
+            <div className="shortcut-footer-actions">
+              <div className="settings-desc">
+                点击任意快捷键区域后按下目标组合键即可录制，录制期间会暂时挂起全局热键响应
+              </div>
+              <button
+                type="button"
+                className="settings-btn"
+                onClick={handleRestoreDefaultShortcuts}
+              >
+                恢复默认快捷键
+              </button>
+            </div>
+          </div>
+        )}
+
         {activeSection === "llm" && (
           <form className="settings-section" onSubmit={handleSaveLlm}>
             <div className="settings-row">
               <div className="settings-row-info">
                 <div className="settings-label">启用 AI 对话</div>
-                <div className="settings-desc">配置仅保存在本机，对话交互将在后续版本接入</div>
+                <div className="settings-desc">
+                  开启后可通过托盘菜单、右键菜单或快捷键呼出 AI 对话窗口，所有配置仅保存在本机
+                </div>
               </div>
               <div className="settings-row-control">
                 <button
@@ -1244,11 +1664,9 @@ export function SettingsWindow() {
                 <button
                   type="button"
                   className="settings-btn settings-btn-ghost settings-btn-compact"
-                  onClick={() =>
-                    updateLlmField("systemPrompt", currentPetProfile.defaultSystemPrompt)
-                  }
+                  onClick={handleResetLlmPersona}
                 >
-                  填入当前角色默认人设
+                  重置人设
                 </button>
               </div>
               <textarea
@@ -1259,6 +1677,9 @@ export function SettingsWindow() {
                 value={llmDraft.systemPrompt}
                 onChange={(event) => updateLlmField("systemPrompt", event.target.value)}
               />
+              <div className="settings-desc">
+                默认自动填入当前角色官方人设，支持自由修改，点击「重置人设」可随时恢复。
+              </div>
             </div>
 
             <div className="settings-form-actions">
@@ -1268,6 +1689,25 @@ export function SettingsWindow() {
                 disabled={savingLlm}
               >
                 {savingLlm ? "正在保存..." : "保存 AI 配置"}
+              </button>
+              <button
+                type="button"
+                className="settings-btn"
+                disabled={savingLlm || testingLlm}
+                onClick={() => {
+                  void handleTestLlmConnection();
+                }}
+              >
+                {testingLlm ? "正在测试..." : "测试连接"}
+              </button>
+              <button
+                type="button"
+                className="settings-btn"
+                onClick={() => {
+                  void handleOpenChatWindow();
+                }}
+              >
+                打开对话窗口
               </button>
               {llmDirty && (
                 <>
@@ -1282,13 +1722,18 @@ export function SettingsWindow() {
                   <span className="settings-draft-hint">存在未保存的编辑内容</span>
                 </>
               )}
-              {!llmDirty && llmFeedback.kind === "success" && (
-                <span className="settings-status-text is-success">{llmFeedback.message}</span>
-              )}
-              {llmFeedback.kind === "error" && (
-                <span className="settings-status-text is-error">{llmFeedback.message}</span>
-              )}
             </div>
+            {llmFeedback.kind !== "idle" && (
+              <div className="settings-form-feedback">
+                <span
+                  className={`settings-status-text ${
+                    llmFeedback.kind === "success" ? "is-success" : "is-error"
+                  }`}
+                >
+                  {llmFeedback.message}
+                </span>
+              </div>
+            )}
           </form>
         )}
 
@@ -1347,7 +1792,7 @@ export function SettingsWindow() {
               <div className="settings-row-info">
                 <div className="settings-label">恢复默认设置</div>
                 <div className="settings-desc">
-                  将常规、外观、行为与 AI 配置全部重置为初始默认值
+                  将常规、外观、行为、快捷键与 AI 配置全部重置为初始默认值
                 </div>
               </div>
               <div className="settings-row-control">

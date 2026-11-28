@@ -37,6 +37,8 @@ pub struct PetCatalogEntry {
     pub renderer: String,
     #[serde(default)]
     pub theme: PetThemeCatalog,
+    #[serde(default)]
+    pub default_system_prompt: String,
 }
 
 /// 前后端共享的宠物目录清单
@@ -124,6 +126,19 @@ pub fn find_pet(pet_id: &str) -> Option<&'static PetCatalogEntry> {
     pet_catalog().pets.iter().find(|pet| pet.id == pet_id)
 }
 
+/// 返回指定角色的官方默认人设；无效角色或未配置时回退默认角色官方人设
+pub fn default_system_prompt_for_pet(pet_id: &str) -> &'static str {
+    let resolved_id = resolve_pet_id(pet_id);
+    if let Some(pet) = find_pet(resolved_id) {
+        if !pet.default_system_prompt.trim().is_empty() {
+            return pet.default_system_prompt.as_str();
+        }
+    }
+    find_pet(default_pet_id())
+        .map(|pet| pet.default_system_prompt.as_str())
+        .unwrap_or("")
+}
+
 /// 根据当前宠物角色生成系统托盘悬浮提示文本
 pub fn tray_tooltip_for_pet(pet_id: &str) -> String {
     let resolved_id = resolve_pet_id(pet_id);
@@ -157,8 +172,8 @@ pub fn pets_grouped_by_category() -> Vec<(&'static PetCategoryEntry, Vec<&'stati
 #[cfg(test)]
 mod tests {
     use super::{
-        default_pet_id, find_pet, is_valid_pet_id, pet_catalog, pets_grouped_by_category,
-        resolve_pet_id, tray_tooltip_for_pet,
+        default_pet_id, default_system_prompt_for_pet, find_pet, is_valid_pet_id, pet_catalog,
+        pets_grouped_by_category, resolve_pet_id, tray_tooltip_for_pet,
     };
 
     #[test]
@@ -209,5 +224,20 @@ mod tests {
         let pet_ids: Vec<&str> = genshin_group.1.iter().map(|p| p.id.as_str()).collect();
         assert!(pet_ids.contains(&"hutao"));
         assert!(pet_ids.contains(&"odette"));
+    }
+
+    #[test]
+    fn default_system_prompt_reads_builtin_pets_and_falls_back_to_default() {
+        let default_prompt = default_system_prompt_for_pet(default_pet_id());
+        assert!(!default_prompt.trim().is_empty());
+
+        let hutao_prompt = default_system_prompt_for_pet("hutao");
+        let odette_prompt = default_system_prompt_for_pet("odette");
+        assert!(!hutao_prompt.trim().is_empty());
+        assert!(!odette_prompt.trim().is_empty());
+        assert_ne!(hutao_prompt, odette_prompt);
+
+        assert_eq!(default_system_prompt_for_pet("unknown"), default_prompt);
+        assert_eq!(default_system_prompt_for_pet(""), default_prompt);
     }
 }
