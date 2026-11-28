@@ -64,6 +64,11 @@ pub struct LlmSettings {
     pub enabled: bool,
     pub base_url: String,
     pub model: String,
+    /// 落盘时经 DPAPI 加密（`secret` 模块），内存中始终为明文
+    #[serde(
+        serialize_with = "crate::secret::serialize_api_key",
+        deserialize_with = "crate::secret::deserialize_api_key"
+    )]
     pub api_key: String,
     pub system_prompt: String,
     /// 是否允许宠物在对话中按用户指令查看当前屏幕（默认关闭，需用户显式开启）
@@ -444,17 +449,26 @@ pub fn load_settings_from_disk_path(path: &Path) -> (AppSettings, Option<String>
     };
 
     match serde_json::from_str::<AppSettings>(&raw) {
-        Ok(parsed) => (parsed.sanitized(), None),
+        Ok(parsed) => {
+            let decrypt_warning = crate::secret::take_decrypt_failure_flag().then(|| {
+                "检测到本机保存的 API Key 无法解密（通常是因为配置文件来自其它 Windows 用户或其它电脑），请在「AI 对话」设置中重新填写密钥".to_string()
+            });
+            (parsed.sanitized(), decrypt_warning)
+        }
         Err(err) => {
             let corrupt_path = path.with_file_name(CORRUPT_SETTINGS_FILE_NAME);
-            let _ = fs::remove_file(&corrupt_path);
-            if fs::rename(path, &corrupt_path).is_err() {
-                let _ = fs::copy(path, &corrupt_path);
+            // 备份前先剥离密钥字段：损坏的原文里可能残留明文 API Key，不应长期留在磁盘上
+            let redacted = crate::secret::redact_secret_fields(&raw);
+            if fs::write(&corrupt_path, redacted).is_ok() {
+                let _ = fs::remove_file(path);
+            } else {
+                // 极端情况下（磁盘只读/被占用）退化为移动原文件，至少保证配置能被重新生成
+                let _ = fs::rename(path, &corrupt_path);
             }
             (
                 AppSettings::default(),
                 Some(format!(
-                    "检测到配置文件格式损坏（{err}），已备份原文件至 {} 并恢复默认配置",
+                    "检测到配置文件格式损坏（{err}），已备份脱敏后的原文件至 {} 并恢复默认配置",
                     CORRUPT_SETTINGS_FILE_NAME
                 )),
             )
@@ -693,11 +707,14 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let temp_dir = std::env::temp_dir().join(format!(
-            "desktop-pet-settings-test-{}-{}",
-            std::process::id(),
-            stamp
-        ));
+        let temp_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("test-tmp")
+            .join(format!(
+                "desktop-pet-settings-test-{}-{}",
+                std::process::id(),
+                stamp
+            ));
         let settings_path = temp_dir.join("settings.json");
 
         let original = AppSettings {
@@ -718,6 +735,51 @@ mod tests {
         assert!(warn_msg.is_some());
         assert_eq!(fallback, AppSettings::default());
         assert!(temp_dir.join(CORRUPT_SETTINGS_FILE_NAME).is_file());
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn saved_settings_encrypt_api_key_and_roundtrip_without_data_loss() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let temp_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("test-tmp")
+            .join(format!(
+                "desktop-pet-secret-test-{}-{}",
+                std::process::id(),
+                stamp
+            ));
+        let path = temp_dir.join("settings.json");
+
+        let settings = AppSettings {
+            llm: LlmSettings {
+                enabled: true,
+                base_url: "https://api.example.com/v1".to_string(),
+                model: "gpt-4o".to_string(),
+                api_key: "sk-plaintext-probe".to_string(),
+                system_prompt: "测试人设".to_string(),
+                screen_view_enabled: false,
+            },
+            ..AppSettings::default()
+        };
+
+        save_settings_to_disk_path(&path, &settings).expect("保存带密钥的配置失败");
+        let raw = fs::read_to_string(&path).expect("读取落盘配置失败");
+
+        // DPAPI 可用时磁盘上不得出现明文密钥；不可用时允许回退明文，但仍必须可无损还原
+        let dpapi_available = crate::secret::encrypt_secret("probe") != "probe";
+        if dpapi_available {
+            assert!(!raw.contains("sk-plaintext-probe"));
+        }
+
+        let (loaded, warning) = load_settings_from_disk_path(&path);
+        assert!(warning.is_none());
+        assert_eq!(loaded.llm.api_key, "sk-plaintext-probe");
+        assert_eq!(loaded.llm.model, "gpt-4o");
 
         let _ = fs::remove_dir_all(&temp_dir);
     }
