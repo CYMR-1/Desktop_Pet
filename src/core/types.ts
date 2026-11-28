@@ -21,7 +21,7 @@ export type SettingsSection =
   | "about";
 
 /** 全屏/无边框游戏兼容模式触发策略 */
-export type GameCompatBehavior = "hide" | "passthrough";
+export type GameCompatBehavior = "overlay" | "passthrough" | "hide";
 
 /** 游戏兼容模式运行态变化事件载荷 */
 export interface GameCompatChangedEvent {
@@ -278,7 +278,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   alwaysOnTop: true,
   passthroughLocked: false,
   gameCompatMode: false,
-  gameCompatBehavior: "hide",
+  gameCompatBehavior: "overlay",
   showSpeechBubble: true,
   idleSleepSeconds: 45,
   autoStart: false,

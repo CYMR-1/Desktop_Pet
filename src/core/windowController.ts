@@ -56,7 +56,10 @@ function sanitizePreviewLlmSettings(
 }
 
 function sanitizePreviewGameCompatBehavior(raw: unknown): GameCompatBehavior {
-  return raw === "passthrough" ? "passthrough" : "hide";
+  if (raw === "passthrough" || raw === "hide") {
+    return raw;
+  }
+  return "overlay";
 }
 
 function readLocalPreviewSettings(): AppSettings {

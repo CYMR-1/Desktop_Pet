@@ -29,7 +29,7 @@
   - `src-tauri/src/assets.rs`：`petasset` 自定义协议处理、URI 解码、路径安全校验与外置资源文件读取。
   - `src-tauri/src/catalog.rs`：运行期外置目录加载与内置兜底、默认角色及官方人设回退、按分类分组与托盘提示文本生成。
   - `src-tauri/src/chat_history.rs`：按角色隔离的 AI 聊天记录持久化（`<app_config_dir>/chat_history/<pet_id>.json`），支持路径防穿越、原子落盘与损坏备份。
-  - `src-tauri/src/game_compat.rs`：Windows 全屏 / 无边框全屏游戏检测（`SHQueryUserNotificationState` + 前景窗口几何/样式判定）与 `WS_EX_NOACTIVATE` 防抢焦点窗口样式切换。
+  - `src-tauri/src/game_compat.rs`：Windows 全屏 / 无边框全屏游戏检测（`SHQueryUserNotificationState` + 前景窗口几何/样式判定）、`WS_EX_NOACTIVATE` 防抢焦点样式切换与 `HWND_TOPMOST` 游戏上方显示保活。
   - `src-tauri/src/llm.rs`：OpenAI 兼容接口流式 SSE（跨块 UTF-8 与 `\r\n` 处理）及非流式 JSON 对话请求、取消令牌管理、连通性测试与主宠物气泡摘要广播。
   - `src-tauri/src/settings.rs`：配置结构（含 `game_compat_mode`、`game_compat_behavior`、`ShortcutSettings`、`LlmSettings`）、参数归一化（含空人设自动补全官方人设）与 `%APPDATA%` 本地磁盘持久化。
   - `src-tauri/src/shortcuts.rs`：基于 `tauri-plugin-global-shortcut` 的 6 项全局热键同步注册、重复冲突检测、录制期暂停与动作分发。
@@ -190,7 +190,7 @@ export const PET_ASSET_BUNDLES: Record<string, PetAssetBundle> = {
 | `src-tauri/src/assets.rs` | `petasset` 协议处理、URI 解码、路径防穿越与外置文件读取 | `decode_uri_path`、`sanitize_relative_asset_path`、`mime_type_for_path`、`resolve_external_file`、`handle_petasset_protocol` |
 | `src-tauri/src/catalog.rs` | 运行期优先读取外置 `resources/petCatalog.json`（内置 JSON 兜底）并缓存 | `PetCatalog`、`PetCatalogEntry`、`PetCategoryEntry`、`PetThemeCatalog`、`init_catalog_from_app`、`pet_catalog`、`default_pet_id`、`is_valid_pet_id`、`resolve_pet_id`、`find_pet`、`default_system_prompt_for_pet`、`tray_tooltip_for_pet`、`pets_grouped_by_category` |
 | `src-tauri/src/chat_history.rs` | 按角色隔离的 AI 聊天记录持久化（`<app_config_dir>/chat_history/<pet_id>.json`）与原子写入 | `ChatMessage`、`ChatHistoryChangedEvent`、`sanitize_pet_id`、`load_chat_history`、`save_chat_history`、`clear_chat_history` |
-| `src-tauri/src/game_compat.rs` | Windows 全屏/无边框游戏检测与 `WS_EX_NOACTIVATE` 防抢焦点窗口控制 | `is_borderless_fullscreen_rect`、`detect_fullscreen_game`、`set_window_no_activate` |
+| `src-tauri/src/game_compat.rs` | Windows 全屏/无边框游戏检测、`WS_EX_NOACTIVATE` 防抢焦点与游戏上方保活控制 | `is_borderless_fullscreen_rect`、`is_system_overlay_class`、`detect_fullscreen_game`、`set_window_no_activate`、`ensure_window_above_foreground` |
 | `src-tauri/src/llm.rs` | OpenAI 兼容接口流式 SSE / 非流式 JSON 对话、请求取消、连通性测试与气泡摘要广播 | `ChatRequestMessage`、`ChatDeltaEvent`、`LlmTestResult`、`LlmChatState`、`normalize_chat_completions_url`、`summarize_reply_for_bubble`、`send_llm_chat`、`cancel_llm_chat`、`test_llm_connection` |
 | `src-tauri/src/settings.rs` | 配置结构定义、对外脱敏转换、增量补丁、参数归一化与原子落盘读写 | `SETTINGS_FILE_NAME`、`ShortcutBindings`、`ShortcutSettings`、`LlmSettings`、`PublicLlmSettings`、`AppSettings`、`PublicAppSettings`、`AppSettingsPatch`、`LlmSettingsUpdate`、`SettingsPayload`、`resolve_persisted_position`、`resolve_settings_path`、`load_settings_from_disk`、`save_settings_to_disk` |
 | `src-tauri/src/shortcuts.rs` | 基于 `tauri-plugin-global-shortcut` 的 6 项全局快捷键注册、冲突检测、暂停与动作分发 | `ShortcutStatusItem`、`ShortcutRuntimeState`、`sync_shortcuts`、`handle_shortcut_triggered`、`get_shortcut_statuses`、`set_shortcuts_paused` |

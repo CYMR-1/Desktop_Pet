@@ -51,6 +51,8 @@ mod win32 {
 
     const GWL_STYLE: i32 = -16;
     const GWL_EXSTYLE: i32 = -20;
+    const GW_HWNDPREV: u32 = 3;
+    const HWND_TOPMOST: isize = -1;
     const WS_CAPTION: u32 = 0x00C0_0000;
     const WS_EX_NOACTIVATE: isize = 0x0800_0000;
     const MONITOR_DEFAULTTONEAREST: u32 = 2;
@@ -120,6 +122,7 @@ mod win32 {
         ) -> i32;
         fn MonitorFromWindow(hwnd: *mut c_void, dwflags: u32) -> *mut c_void;
         fn GetMonitorInfoW(hmonitor: *mut c_void, lpmi: *mut MonitorInfo) -> i32;
+        fn GetWindow(hwnd: *mut c_void, ucmd: u32) -> *mut c_void;
     }
 
     unsafe fn get_ex_style(hwnd: *mut c_void) -> isize {
@@ -142,13 +145,6 @@ mod win32 {
         {
             SetWindowLongW(hwnd, GWL_EXSTYLE, value as i32) as isize
         }
-    }
-
-    fn is_desktop_shell_class(class_name: &str) -> bool {
-        matches!(
-            class_name,
-            "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
-        )
     }
 
     /// 检测当前是否存在全屏游戏或无边框全屏应用占据前台
@@ -180,7 +176,7 @@ mod win32 {
             let class_len = GetClassNameW(fg, class_buf.as_mut_ptr(), class_buf.len() as i32);
             if class_len > 0 {
                 let class_name = String::from_utf16_lossy(&class_buf[..class_len as usize]);
-                if is_desktop_shell_class(class_name.trim()) {
+                if super::is_system_overlay_class(class_name.trim()) {
                     return false;
                 }
             }
@@ -244,6 +240,81 @@ mod win32 {
             }
         }
     }
+
+    /// 若当前前景外部窗口在 Z-order 上压住了桌宠，则静默将桌宠重新置回 `HWND_TOPMOST`（不抢焦点）
+    pub fn ensure_window_above_foreground(window: &WebviewWindow) {
+        let Ok(hwnd) = window.hwnd() else {
+            return;
+        };
+        let our_hwnd = hwnd.0;
+        if our_hwnd.is_null() {
+            return;
+        }
+
+        unsafe {
+            let fg = GetForegroundWindow();
+            if fg.is_null() || fg == our_hwnd {
+                return;
+            }
+
+            let mut pid: u32 = 0;
+            GetWindowThreadProcessId(fg, &mut pid);
+            if pid == 0 || pid == std::process::id() {
+                return;
+            }
+
+            if IsIconic(fg) != 0 {
+                return;
+            }
+
+            let mut class_buf = [0u16; 128];
+            let class_len = GetClassNameW(fg, class_buf.as_mut_ptr(), class_buf.len() as i32);
+            if class_len > 0 {
+                let class_name = String::from_utf16_lossy(&class_buf[..class_len as usize]);
+                if super::is_system_overlay_class(class_name.trim()) {
+                    return;
+                }
+            }
+
+            // 沿 Z-order 向上检查 64 层，若桌宠已位于前景窗口之上则避免重复调用 SetWindowPos
+            let mut cur = fg;
+            for _ in 0..64 {
+                let prev = GetWindow(cur, GW_HWNDPREV);
+                if prev.is_null() {
+                    break;
+                }
+                if prev == our_hwnd {
+                    return;
+                }
+                cur = prev;
+            }
+
+            SetWindowPos(
+                our_hwnd,
+                HWND_TOPMOST as *mut c_void,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+    }
+}
+
+/// 判断窗口类名是否属于 Windows 桌面或系统壳层（避免全屏误判及无谓抢占层级）
+pub fn is_system_overlay_class(class_name: &str) -> bool {
+    matches!(
+        class_name,
+        "Progman"
+            | "WorkerW"
+            | "Shell_TrayWnd"
+            | "Shell_SecondaryTrayWnd"
+            | "NotifyIconOverflowWindow"
+            | "TopLevelWindowForOverflowXamlIsland"
+            | "Windows.UI.Core.CoreWindow"
+            | "XamlExplorerHostIslandWindow"
+    )
 }
 
 /// 检测当前前台是否存在全屏或无边框全屏游戏/应用
@@ -270,9 +341,21 @@ pub fn set_window_no_activate(window: &WebviewWindow, enabled: bool) {
     }
 }
 
+/// 在外部窗口压住桌宠时静默重新确立 `HWND_TOPMOST` 置顶层级，绝不抢占游戏焦点
+pub fn ensure_window_above_foreground(window: &WebviewWindow) {
+    #[cfg(windows)]
+    {
+        win32::ensure_window_above_foreground(window);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = window;
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{is_borderless_fullscreen_rect, PixelRect};
+    use super::{is_borderless_fullscreen_rect, is_system_overlay_class, PixelRect};
 
     #[test]
     fn borderless_fullscreen_rect_matches_exact_and_tolerance_bounds() {
@@ -357,5 +440,15 @@ mod tests {
             },
             secondary
         ));
+    }
+
+    #[test]
+    fn system_overlay_classes_are_excluded_correctly() {
+        assert!(is_system_overlay_class("Progman"));
+        assert!(is_system_overlay_class("Shell_TrayWnd"));
+        assert!(is_system_overlay_class("NotifyIconOverflowWindow"));
+        assert!(is_system_overlay_class("Windows.UI.Core.CoreWindow"));
+        assert!(!is_system_overlay_class("UnityWndClass"));
+        assert!(!is_system_overlay_class("UnrealWindow"));
     }
 }

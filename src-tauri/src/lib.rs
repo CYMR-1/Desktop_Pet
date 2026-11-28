@@ -236,6 +236,7 @@ fn reconcile_game_compat_state(
         do_show,
         do_set_always_on_top,
         do_force_passthrough,
+        do_keep_above_foreground,
         emit_changed,
     ) = {
         let mut guard = match state.inner.lock() {
@@ -258,6 +259,7 @@ fn reconcile_game_compat_state(
         let mut do_show = false;
         let mut do_set_always_on_top: Option<bool> = None;
         let mut do_force_passthrough: Option<bool> = None;
+        let mut do_keep_above_foreground = false;
 
         if next_active {
             if behavior == "hide" {
@@ -276,13 +278,22 @@ fn reconcile_game_compat_state(
                     guard.hidden_by_game_compat = true;
                     do_hide = true;
                 }
-            } else {
+            } else if behavior == "passthrough" {
                 if prev_hidden {
                     guard.hidden_by_game_compat = false;
                     do_show = true;
                 }
                 do_set_always_on_top = Some(false);
                 do_force_passthrough = Some(true);
+            } else {
+                // "overlay"：在无边框/窗口化游戏上方保持置顶显示、不抢焦点并全穿透防误点
+                if prev_hidden {
+                    guard.hidden_by_game_compat = false;
+                    do_show = true;
+                }
+                do_set_always_on_top = Some(true);
+                do_force_passthrough = Some(true);
+                do_keep_above_foreground = !guard.menu_open && !guard.bubble_chat_open;
             }
         } else {
             if prev_hidden {
@@ -293,6 +304,14 @@ fn reconcile_game_compat_state(
                 do_set_always_on_top = Some(always_on_top);
                 guard.last_cursor_ignored = None;
                 do_force_passthrough = Some(passthrough_locked);
+            }
+            if compat_mode
+                && behavior == "overlay"
+                && always_on_top
+                && !guard.menu_open
+                && !guard.bubble_chat_open
+            {
+                do_keep_above_foreground = true;
             }
         }
 
@@ -311,6 +330,7 @@ fn reconcile_game_compat_state(
             do_show,
             do_set_always_on_top,
             do_force_passthrough,
+            do_keep_above_foreground,
             emit_changed,
         )
     };
@@ -333,6 +353,9 @@ fn reconcile_game_compat_state(
         game_compat::set_window_no_activate(window, want_no_activate);
         let _ = window.show();
         let _ = clamp_window_position_inner(window);
+    }
+    if do_keep_above_foreground && (is_visible || do_show) {
+        game_compat::ensure_window_above_foreground(window);
     }
     if let Some(ignored) = do_force_passthrough {
         if window.set_ignore_cursor_events(ignored).is_ok() {
@@ -565,8 +588,11 @@ where
         let compat_passthrough_active = game_fullscreen_active
             && sanitized.game_compat_mode
             && sanitized.game_compat_behavior == "passthrough";
+        let compat_overlay_active = game_fullscreen_active
+            && sanitized.game_compat_mode
+            && sanitized.game_compat_behavior == "overlay";
         if !compat_passthrough_active {
-            let _ = window.set_always_on_top(sanitized.always_on_top);
+            let _ = window.set_always_on_top(compat_overlay_active || sanitized.always_on_top);
         }
         if (prev_scale - sanitized.scale).abs() > f64::EPSILON {
             apply_main_window_scale(&window, sanitized.scale, bubble_chat_open);
@@ -1415,6 +1441,22 @@ fn start_cursor_hit_test_loop(app: AppHandle) {
                     };
                     reconcile_game_compat_state(&app, &window, detected);
                 }
+            } else if loop_tick.is_multiple_of(8) {
+                // 约每 480ms 在 overlay 模式下动态保活置顶层，防止无边框/窗口化游戏切回时压过桌宠
+                let keep_overlay_top = {
+                    let guard = match state.inner.lock() {
+                        Ok(guard) => guard,
+                        Err(poisoned) => poisoned.into_inner(),
+                    };
+                    guard.settings.game_compat_mode
+                        && guard.settings.game_compat_behavior == "overlay"
+                        && !guard.menu_open
+                        && !guard.bubble_chat_open
+                        && (guard.settings.always_on_top || guard.game_fullscreen_active)
+                };
+                if keep_overlay_top && window.is_visible().unwrap_or(false) {
+                    game_compat::ensure_window_above_foreground(&window);
+                }
             }
             loop_tick = loop_tick.wrapping_add(1);
 
@@ -1435,7 +1477,8 @@ fn start_cursor_hit_test_loop(app: AppHandle) {
                 };
                 let compat_passthrough = guard.game_fullscreen_active
                     && guard.settings.game_compat_mode
-                    && guard.settings.game_compat_behavior == "passthrough";
+                    && (guard.settings.game_compat_behavior == "passthrough"
+                        || guard.settings.game_compat_behavior == "overlay");
                 (
                     guard.rects.clone(),
                     guard.passthrough_locked,

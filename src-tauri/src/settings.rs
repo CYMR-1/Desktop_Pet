@@ -202,7 +202,7 @@ impl Default for AppSettings {
             bubble_duration_seconds: 3,
             enable_angry_reaction: true,
             game_compat_mode: false,
-            game_compat_behavior: "hide".to_string(),
+            game_compat_behavior: "overlay".to_string(),
             shortcuts: ShortcutSettings::default(),
             llm: LlmSettings::default(),
         }
@@ -232,8 +232,11 @@ impl AppSettings {
             self.walk_speed = "normal".to_string();
         }
         self.bubble_duration_seconds = self.bubble_duration_seconds.clamp(1, 10);
-        if self.game_compat_behavior != "hide" && self.game_compat_behavior != "passthrough" {
-            self.game_compat_behavior = "hide".to_string();
+        if self.game_compat_behavior != "overlay"
+            && self.game_compat_behavior != "passthrough"
+            && self.game_compat_behavior != "hide"
+        {
+            self.game_compat_behavior = "overlay".to_string();
         }
 
         self.shortcuts.bindings.toggle_visibility =
@@ -569,7 +572,7 @@ mod tests {
         assert_eq!(sanitized.walk_speed, "normal");
         assert_eq!(sanitized.bubble_duration_seconds, 10);
         assert!(sanitized.game_compat_mode);
-        assert_eq!(sanitized.game_compat_behavior, "hide");
+        assert_eq!(sanitized.game_compat_behavior, "overlay");
         assert_eq!(sanitized.shortcuts.bindings.toggle_visibility, "Alt+Shift+H");
         assert_eq!(sanitized.shortcuts.bindings.toggle_passthrough, "Alt+Shift+P");
         assert_eq!(sanitized.shortcuts.bindings.toggle_always_on_top, "");

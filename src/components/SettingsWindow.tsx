@@ -63,8 +63,9 @@ const WALK_SPEED_OPTIONS: { value: WalkSpeed; label: string }[] = [
 ];
 
 const GAME_COMPAT_BEHAVIOR_OPTIONS: { value: GameCompatBehavior; label: string }[] = [
-  { value: "hide", label: "自动隐藏宠物（推荐）" },
-  { value: "passthrough", label: "取消置顶并全穿透" },
+  { value: "overlay", label: "游戏上方显示（推荐）" },
+  { value: "passthrough", label: "取消置顶并穿透" },
+  { value: "hide", label: "全屏时自动隐藏" },
 ];
 
 interface ShortcutItemMeta {
@@ -1581,7 +1582,7 @@ export function SettingsWindow() {
               <div className="settings-row-info">
                 <div className="settings-label">游戏兼容模式</div>
                 <div className="settings-desc">
-                  启用后桌面宠物启用防抢焦点机制（WS_EX_NOACTIVATE），检测到全屏或无边框全屏游戏时自动保护并暂停桌面自主漫步，避免遮挡画面、干扰鼠标点击或造成掉帧
+                  启用后桌面宠物启用防抢焦点机制（WS_EX_NOACTIVATE），可在无边框全屏或窗口化游戏上方保持置顶显示、自动穿透且暂停漫步，避免压屏或误触；若旧版游戏为真独占全屏，请在游戏内设为「无边框全屏」
                 </div>
               </div>
               <div className="settings-row-control">
@@ -1607,8 +1608,8 @@ export function SettingsWindow() {
                 <div className="settings-label">全屏游戏触发策略</div>
                 <div className="settings-desc">
                   {settings.gameCompatMode
-                    ? "当检测到其他全屏或无边框全屏应用处于前台时，按所选方式自动退让并在退出后恢复"
-                    : "需先开启上方「游戏兼容模式」才会生效；推荐「自动隐藏宠物」以减少渲染叠加开销"}
+                    ? "检测到无边框全屏游戏处于前台时：「游戏上方显示」将持续保活置顶并自动全穿透点击；「取消置顶并穿透」让出前景；「全屏时自动隐藏」则在退出后恢复"
+                    : "需先开启上方「游戏兼容模式」才会生效；若需边玩游戏边显示桌宠，开启后默认使用「游戏上方显示（推荐）」"}
                 </div>
               </div>
               <div className="settings-row-control">
