@@ -12,12 +12,31 @@ interface PetSpriteProps {
   onKeyboardActivate?: () => void;
 }
 
-/** 透明图片渲染器（当前默认实现，支持 PNG 与 GIF 动图） */
+/** 透明图片 / 视频渲染器（WebP 静态图、动态 WebP 与 WebM 视频共用一个入口） */
 function renderImagePet(profile: PetProfile, state: PetState, flipped: boolean): ReactNode {
   const asset = getPetAsset(profile, state);
+  const flippedClass = flipped ? "is-flipped" : "";
+
+  // 约定（AGENTS.md）：超大循环动画使用带 alpha 通道的 WebM（VP9 + yuva420p）时，
+  // 走 <video> 播放；其余静态图与动态 WebP 仍由 <img> 承担，浏览器原生逐帧播放。
+  if (asset.src.toLowerCase().endsWith(".webm")) {
+    return (
+      <video
+        className={`pet-video ${flippedClass}`}
+        src={asset.src}
+        aria-label={asset.alt}
+        autoPlay
+        loop
+        muted
+        playsInline
+        disablePictureInPicture
+      />
+    );
+  }
+
   return (
     <img
-      className={`pet-image ${flipped ? "is-flipped" : ""}`}
+      className={`pet-image ${flippedClass}`}
       src={asset.src}
       alt={asset.alt}
       draggable={false}

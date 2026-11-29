@@ -28,15 +28,18 @@ Desktop_Pet/
 ├── docs/
 │   └── EXTENDING.md           # 扩展开发指南（3 步新增角色与后续功能接入点说明）
 ├── scripts/
-│   └── assemble-portable.mjs  # Release 多文件便携目录与 ZIP 压缩包组装脚本
+│   ├── assemble-portable.mjs  # Release 多文件便携目录与 ZIP 压缩包组装脚本
+│   └── convert_pet_assets_to_webp.py # PNG / GIF → WebP 素材转换脚本（.venv + Pillow）
 ├── src/
-│   ├── assets/pets/           # 正式宠物美术资源（按角色 ID 分目录存放，发布时外置到 resources/pets/）
-│   │   ├── aemeath/           # 爱弥斯状态贴图（透明 PNG / 步行 GIF）
-│   │   ├── hutao/             # 胡桃状态贴图
-│   │   └── odette/            # 奥黛塔状态贴图
+│   ├── assets/pets/           # 正式宠物美术资源（WebP 静态 / 动态图，按角色 ID 分目录，发布时外置到 resources/pets/）
+│   │   ├── aemeath/           # 爱弥斯状态贴图（WebP）
+│   │   ├── hutao/             # 胡桃状态贴图（WebP）
+│   │   └── odette/            # 奥黛塔状态贴图（WebP）
 │   ├── components/            # 宠物精灵（PetSprite）、气泡、右键菜单、角色库（PetGallery）、设置窗口、快捷键录制器（ShortcutRecorder.tsx）与 AI 对话窗口（ChatWindow.tsx）
 │   ├── core/
 │   │   ├── pets/              # 按角色拆分的贴图路径与台词资源包（hutao.ts / odette.ts / aemeath.ts / index.ts）
+│   │   ├── petGesture.ts      # 单击 / 双击 / 狂点判定（纯函数 + 单测）
+│   │   ├── proactive.ts       # 空闲主动搭话判定（纯函数 + 单测）
 │   │   ├── assetUrl.ts        # 外置资源 URL 解析（Tauri petasset 协议与 Vite dev 代理）
 │   │   ├── chatHistory.ts     # 按角色隔离的 AI 对话历史本机文件读写（含旧 localStorage 一次性迁移）、条数裁剪与跨窗口同步工具
 │   │   ├── features.ts        # 设置窗口一级导航与可扩展功能模块清单
@@ -117,6 +120,9 @@ npm.cmd run build
 # 运行前端纯逻辑单元测试（Vitest：点击手势 / 主动搭话判定 / 时段划分）
 npm.cmd test
 
+# 将 PNG / GIF 素材转换为 WebP（项目素材格式约定，需 .venv 内已安装 Pillow）
+.venv\Scripts\python.exe scripts\convert_pet_assets_to_webp.py <输入>.png <输出>.webp --quality 90
+
 # Rust 静态检查（零告警门禁）
 cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 
@@ -132,6 +138,7 @@ npm.cmd run build:portable
 
 ## 发布与安装程序
 
-- **外置多文件资源结构**：Release 构建不再将宠物贴图全数内联进主 `.exe`；主程序 `DesktopPet.exe` 体积更轻量，宠物目录与美术贴图拆分为独立外部文件（`resources/petCatalog.json` 与 `resources/pets/<pet-id>/`），由 Rust 端通过自定义 `petasset` 协议按需加载。
+- **外置多文件资源结构**：Release 构建不再将宠物贴图全数内联进主 `.exe`；主程序 `DesktopPet.exe` 体积更轻量，宠物目录与美术贴图拆分为独立外部文件（`resources/petCatalog.json` 与 `resources/pets/<pet-id>/`），由 Rust 端通过自定义 `petasset` 协议按需加载。所有界面素材统一为 **WebP**（静态图与动态图），素材目录体积从约 19.75 MB 降至约 4.59 MB；新增或替换素材请使用 `scripts/convert_pet_assets_to_webp.py`，格式约定详见 `AGENTS.md`。
 - Windows 安装程序采用 NSIS 单文件安装向导（`*-setup.exe`），默认面向当前用户免管理员权限安装，安装目录同样保持 `DesktopPet.exe` + `resources/` 多文件结构，并内建 WebView2 引导检查；同时提供免安装多文件便携包 `DesktopPet-<version>-win-x64.zip`。
 - 仓库已配置 GitHub Actions 自动发版工作流（`.github/workflows/release.yml`）：推送 `v*` 版本标签（或在 GitHub Actions 页面手动触发并指定标签）后，会自动执行前端构建、`cargo clippy`、`cargo test`、Windows NSIS 打包与多文件便携包组装，并将产物上传至对应 GitHub Release。
+

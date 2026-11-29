@@ -1,15 +1,15 @@
 import { resolvePetAssetUrl } from "../assetUrl";
 import type { PetAssetBundle } from "../types";
 
-/** 奥黛塔贴图资源与台词包（外置资源路径按需加载） */
+/** 奥黛塔贴图资源与台词包（外置资源路径按需加载，统一使用 WebP） */
 export const ODETTE_ASSET_BUNDLE: PetAssetBundle = {
   assets: {
-    idle: { src: resolvePetAssetUrl("pets/odette/idle.png"), alt: "奥黛塔待机" },
-    walk: { src: resolvePetAssetUrl("pets/odette/walk.gif"), alt: "奥黛塔漫步" },
-    drag: { src: resolvePetAssetUrl("pets/odette/drag.png"), alt: "奥黛塔被拎起" },
-    happy: { src: resolvePetAssetUrl("pets/odette/happy.png"), alt: "奥黛塔谢幕" },
-    // 摸头暂以谢幕表情作占位（后续可替换为专属 pat.png，无需改代码）
-    pat: { src: resolvePetAssetUrl("pets/odette/happy.png"), alt: "奥黛塔被摸头" },
+    idle: { src: resolvePetAssetUrl("pets/odette/idle.webp"), alt: "奥黛塔待机" },
+    walk: { src: resolvePetAssetUrl("pets/odette/walk.webp"), alt: "奥黛塔漫步" },
+    drag: { src: resolvePetAssetUrl("pets/odette/drag.webp"), alt: "奥黛塔被拎起" },
+    happy: { src: resolvePetAssetUrl("pets/odette/happy.webp"), alt: "奥黛塔谢幕" },
+    // 摸头暂以谢幕表情作占位（后续可替换为专属 pat.webp，无需改代码）
+    pat: { src: resolvePetAssetUrl("pets/odette/happy.webp"), alt: "奥黛塔被摸头" },
   },
   lines: {
     idle: ["清淡饮食，保持优雅的日常作息。", "今天也要注意休息与饮水哦。"],

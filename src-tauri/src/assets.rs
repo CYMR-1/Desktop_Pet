@@ -79,6 +79,7 @@ pub fn mime_type_for_path(path: &Path) -> &'static str {
         Some("png") => "image/png",
         Some("gif") => "image/gif",
         Some("webp") => "image/webp",
+        Some("webm") => "video/webm",
         Some("jpg") | Some("jpeg") => "image/jpeg",
         Some("svg") => "image/svg+xml",
         Some("json") => "application/json; charset=utf-8",
@@ -201,6 +202,7 @@ mod tests {
         assert_eq!(mime_type_for_path(Path::new("idle.PNG")), "image/png");
         assert_eq!(mime_type_for_path(Path::new("walk.gif")), "image/gif");
         assert_eq!(mime_type_for_path(Path::new("a.webp")), "image/webp");
+        assert_eq!(mime_type_for_path(Path::new("walk.webm")), "video/webm");
         assert_eq!(mime_type_for_path(Path::new("a.jpg")), "image/jpeg");
         assert_eq!(mime_type_for_path(Path::new("a.svg")), "image/svg+xml");
         assert_eq!(

@@ -1,17 +1,17 @@
 import { resolvePetAssetUrl } from "../assetUrl";
 import type { PetAssetBundle } from "../types";
 
-/** 爱弥斯贴图资源与台词包（外置资源路径按需加载） */
+/** 爱弥斯贴图资源与台词包（外置资源路径按需加载，统一使用 WebP） */
 export const AEMEATH_ASSET_BUNDLE: PetAssetBundle = {
   assets: {
-    idle: { src: resolvePetAssetUrl("pets/aemeath/idle.png"), alt: "爱弥斯待机" },
-    walk: { src: resolvePetAssetUrl("pets/aemeath/walk.gif"), alt: "爱弥斯漫步" },
-    drag: { src: resolvePetAssetUrl("pets/aemeath/drag.png"), alt: "爱弥斯被拎起" },
-    happy: { src: resolvePetAssetUrl("pets/aemeath/happy.png"), alt: "爱弥斯开心" },
-    sleep: { src: resolvePetAssetUrl("pets/aemeath/sleep.png"), alt: "爱弥斯犯困" },
-    angry: { src: resolvePetAssetUrl("pets/aemeath/angry.png"), alt: "爱弥斯生气" },
-    // 摸头暂以开心表情作占位（后续可替换为专属 pat.png，无需改代码）
-    pat: { src: resolvePetAssetUrl("pets/aemeath/happy.png"), alt: "爱弥斯被摸头" },
+    idle: { src: resolvePetAssetUrl("pets/aemeath/idle.webp"), alt: "爱弥斯待机" },
+    walk: { src: resolvePetAssetUrl("pets/aemeath/walk.webp"), alt: "爱弥斯漫步" },
+    drag: { src: resolvePetAssetUrl("pets/aemeath/drag.webp"), alt: "爱弥斯被拎起" },
+    happy: { src: resolvePetAssetUrl("pets/aemeath/happy.webp"), alt: "爱弥斯开心" },
+    sleep: { src: resolvePetAssetUrl("pets/aemeath/sleep.webp"), alt: "爱弥斯犯困" },
+    angry: { src: resolvePetAssetUrl("pets/aemeath/angry.webp"), alt: "爱弥斯生气" },
+    // 摸头暂以开心表情作占位（后续可替换为专属 pat.webp，无需改代码）
+    pat: { src: resolvePetAssetUrl("pets/aemeath/happy.webp"), alt: "爱弥斯被摸头" },
   },
   lines: {
     idle: [

@@ -1,17 +1,17 @@
 import { resolvePetAssetUrl } from "../assetUrl";
 import type { PetAssetBundle } from "../types";
 
-/** 胡桃贴图资源与台词包（外置资源路径按需加载） */
+/** 胡桃贴图资源与台词包（外置资源路径按需加载，统一使用 WebP） */
 export const HUTAO_ASSET_BUNDLE: PetAssetBundle = {
   assets: {
-    idle: { src: resolvePetAssetUrl("pets/hutao/idle.png"), alt: "胡桃待机" },
-    walk: { src: resolvePetAssetUrl("pets/hutao/walk.gif"), alt: "胡桃漫步" },
-    drag: { src: resolvePetAssetUrl("pets/hutao/drag.png"), alt: "胡桃被拎起" },
-    happy: { src: resolvePetAssetUrl("pets/hutao/happy.png"), alt: "胡桃开心" },
-    sleep: { src: resolvePetAssetUrl("pets/hutao/sleep.png"), alt: "胡桃犯困" },
-    angry: { src: resolvePetAssetUrl("pets/hutao/angry.png"), alt: "胡桃生气" },
-    // 摸头暂以开心表情作占位（后续可替换为专属 pat.png，无需改代码）
-    pat: { src: resolvePetAssetUrl("pets/hutao/happy.png"), alt: "胡桃被摸头" },
+    idle: { src: resolvePetAssetUrl("pets/hutao/idle.webp"), alt: "胡桃待机" },
+    walk: { src: resolvePetAssetUrl("pets/hutao/walk.webp"), alt: "胡桃漫步" },
+    drag: { src: resolvePetAssetUrl("pets/hutao/drag.webp"), alt: "胡桃被拎起" },
+    happy: { src: resolvePetAssetUrl("pets/hutao/happy.webp"), alt: "胡桃开心" },
+    sleep: { src: resolvePetAssetUrl("pets/hutao/sleep.webp"), alt: "胡桃犯困" },
+    angry: { src: resolvePetAssetUrl("pets/hutao/angry.webp"), alt: "胡桃生气" },
+    // 摸头暂以开心表情作占位（后续可替换为专属 pat.webp，无需改代码）
+    pat: { src: resolvePetAssetUrl("pets/hutao/happy.webp"), alt: "胡桃被摸头" },
   },
   lines: {
     idle: ["太阳出来喽，今天也要精神满满！", "需要本堂主帮忙看看桌面吗？"],

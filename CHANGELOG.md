@@ -14,6 +14,9 @@
 - `pet:cursor-look` 事件载荷增加有限性与布尔校验，丢弃异常坐标；Rust 热区轮询将缩放因子与窗口逻辑尺寸改为每 5 个周期缓存刷新，减少重复窗口查询。
 
 ### Changed
+- 界面素材统一改为 WebP：全部宠物贴图（13 张静态图 + 3 个行走动图）由 PNG / GIF 转换为 WebP，静态图 `--quality 90`、动图 `--quality 85`，素材目录体积由约 19.75 MB 降至约 4.59 MB；动态 WebP 由 `<img>` 原生逐帧播放，替换 GIF 的逐帧解码开销。
+- 新增 `scripts/convert_pet_assets_to_webp.py` 素材转换脚本（`.venv` + Pillow），并在 `AGENTS.md`、`README.md`、`docs/EXTENDING.md` 中固化「界面用图统一 WebP、超大循环动画可用带 alpha 的 WebM」约定。
+- `PetSprite` 增加 `.webm` 视频渲染分支（`<video autoplay loop muted playsinline>`）；`petasset` 协议与 Vite 预览补 `video/webm` MIME，CSP 增加 `media-src` 放行外置视频。
 - 新增 `src/core/petGesture.ts`（单击 / 双击 / 狂点纯函数判定）与 `src/core/proactive.ts`（主动搭话判定与气泡时长），并引入 Vitest 单元测试（`npm.cmd test`，17 个用例）。
 - `proactiveChatSeconds` 默认值由 600 改为 0（默认关闭，避免升级用户被动接受周期提醒）；配置 `schemaVersion` 升至 2，旧配置里仍是历史默认值 600 的会一次性迁移为关闭，用户显式改过的其它间隔保持不变；设置项文案、README 与文档同步说明。
 - 台词类型由 `Record<PetState, string[]>` 放宽为 `PetLines`（仅强制 `idle`），降低新增状态与角色时的维护成本；`pickProactiveLine` 支持避开上一条台词，并扩充每个时间段的台词数量。
@@ -189,3 +192,4 @@
 
 ### Changed
 - 更新胡桃与奥黛塔 12 张高清透明 PNG 贴图，并同步刷新 `src-tauri/icons/` 跨平台应用图标。
+

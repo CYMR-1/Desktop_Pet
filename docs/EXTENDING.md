@@ -15,7 +15,7 @@
 - **前端核心与界面分层**：
   - `src/core/types.ts`：定义 `PetProfile`、`PetCategory`、`PetAssetBundle`、`PetRendererKind`、`PetState`、`SettingsSection`（含 `"window"`）、`GameCompatBehavior`、`GameCompatChangedEvent`、`ShortcutSettings`、`ShortcutStatusItem`、`PublicLlmSettings`、`AppSettingsPatch`、`LlmSettingsUpdate`、`ChatMessage`、`ChatHistoryChangedEvent`、`ChatDeltaEvent`、`ChatReplyBubbleEvent`、`LlmTestResult` 等共享类型契约，并从 `petCatalog.json` 动态读取默认角色与官方人设作为 `DEFAULT_APP_SETTINGS` 初始值。
   - `src/core/assetUrl.ts`：对外提供 `resolvePetAssetUrl`，在桌面端走 `petasset` 协议读取外置 `resources/`，在 Vite 预览阶段走 `/__pet_assets__/`。
-  - `src/assets/pets/`：按角色 ID 存放正式透明 PNG / GIF 美术资源（已内置 `hutao/`、`odette/`、`aemeath/`），发布时外置到 `resources/pets/`。
+  - `src/assets/pets/`：按角色 ID 存放正式美术资源（统一为 **WebP**：静态图与动态图均用 `.webp`；超大循环动画可选用带 alpha 的 `.webm`），已内置 `hutao/`、`odette/`、`aemeath/`，发布时外置到 `resources/pets/`。
   - `src/core/pets/`：按角色拆分贴图路径配置与台词包（已内置 `hutao.ts`、`odette.ts`、`aemeath.ts`），并在 `index.ts` 中汇总导出 `PET_ASSET_BUNDLES`。
   - `src/core/petRegistry.ts`：对外提供 `PET_CATEGORIES`、`PET_LIST`、`PET_REGISTRY`、`getPetProfile`、`getPetCategory`、`getPetsByCategory`、`getCategoryCounts`、`searchPets` 等查询与校验能力。
   - `src/core/features.ts`：集中维护设置窗口一级导航 `SETTINGS_NAV_ITEMS`、平台能力清单 `FEATURE_MODULES` 与 `isValidSettingsSection`。
@@ -47,17 +47,28 @@
 
 ### 第 1 步：准备透明贴图资源
 
-在 `src/assets/pets/<pet-id>/` 下新建角色资源目录（例如 `src/assets/pets/example_pet/`），放入透明背景的 PNG 或 GIF 动图文件：
+在 `src/assets/pets/<pet-id>/` 下新建角色资源目录（例如 `src/assets/pets/example_pet/`），放入透明背景的 **WebP** 文件（静态图与动图统一 `.webp`；超大循环动画可选用带 alpha 通道的 `.webm`，由 `<video>` 播放）：
 
 ```text
 src/assets/pets/example_pet/
-├── idle.png     # 必填：待机贴图（其余状态缺省时自动回退到此图）
-├── walk.gif     # 可选：自主漫步动画（PNG 或 GIF）
-├── drag.png     # 可选：左键拖拽拎起贴图
-├── happy.png    # 可选：点击互动开心贴图
-├── sleep.png    # 可选：无操作自动打盹贴图
-└── angry.png    # 可选：连续点击触发的生气贴图
+├── idle.webp    # 必填：待机贴图（其余状态缺省时自动回退到此图）
+├── walk.webp    # 可选：自主漫步动画（静态 WebP 或动态 WebP）
+├── drag.webp    # 可选：左键拖拽拎起贴图
+├── happy.webp   # 可选：点击互动开心贴图
+├── sleep.webp   # 可选：无操作自动打盹贴图
+└── angry.webp   # 可选：连续点击触发的生气贴图
 ```
+
+> **素材格式约定**：界面用图统一使用 WebP，禁止新增 PNG / GIF 贴图（Tauri 打包必需的 `src-tauri/icons/` 图标除外）。手头只有 PNG / GIF 时，用项目脚本转换（`.venv` 需安装 Pillow）：
+>
+> ```powershell
+> .venv\Scripts\python.exe scripts\convert_pet_assets_to_webp.py `
+>     src/assets/pets/example_pet/idle.png src/assets/pets/example_pet/idle.webp --quality 90
+> .venv\Scripts\python.exe scripts\convert_pet_assets_to_webp.py `
+>     src/assets/pets/example_pet/walk.gif src/assets/pets/example_pet/walk.webp --quality 85
+> ```
+>
+> 静态图用 `--quality 90`（透明通道默认 100），动图用 `--quality 85` 并保留原帧率与无限循环；转换后删除原 PNG / GIF。帧数极多、体积仍偏大的循环动画可改用带 alpha 通道的 WebM（VP9 + `yuva420p`，由 `<video autoplay loop muted playsinline>` 播放，`PetSprite` 会按 `.webm` 扩展名自动切换渲染分支）。
 
 > 提示：请确认行走素材（`walk`）的**原生朝向**（人物默认面向左还是面向右），后续需在目录的 `walkNaturalFacing` 中准确填写 `"left"` 或 `"right"`，以便自主漫步时由 `shouldFlipForWalk` 自动计算水平镜像翻转。
 
@@ -106,8 +117,8 @@ import type { PetAssetBundle } from "../types";
 /** 示例角色贴图资源与台词包（外置资源路径按需加载） */
 export const EXAMPLE_PET_ASSET_BUNDLE: PetAssetBundle = {
   assets: {
-    idle: { src: resolvePetAssetUrl("pets/example_pet/idle.png"), alt: "示例角色待机" },
-    walk: { src: resolvePetAssetUrl("pets/example_pet/walk.gif"), alt: "示例角色漫步" },
+    idle: { src: resolvePetAssetUrl("pets/example_pet/idle.webp"), alt: "示例角色待机" },
+    walk: { src: resolvePetAssetUrl("pets/example_pet/walk.webp"), alt: "示例角色漫步" },
   },
   lines: {
     idle: ["今天也要元气满满哦。"],
@@ -130,7 +141,7 @@ export const EXAMPLE_PET_ASSET_BUNDLE: PetAssetBundle = {
 };
 ```
 
-> 说明：`lines` 的类型为 `PetLines`（`Partial<Record<PetState, string[]>> & { idle: string[] }`），因此只有 `idle` 必填，其余状态（`walk` / `drag` / `happy` / `sleep` / `angry` / `yawn` / `stretch` / `look` / `pat`）缺省时由 `pickPetLine` 自动回退到 idle 台词。`assets` 中的状态贴图为可选项，未配置时 `getPetAsset` 会自动回退到 `idle`，因此扩展新状态无需先准备美术资源；摸头 `pat` 目前复用角色开心表情并叠加 CSS 反馈，后续放入 `pets/<id>/pat.png` 后只需在 `assets.pat` 指向它即可。
+> 说明：`lines` 的类型为 `PetLines`（`Partial<Record<PetState, string[]>> & { idle: string[] }`），因此只有 `idle` 必填，其余状态（`walk` / `drag` / `happy` / `sleep` / `angry` / `yawn` / `stretch` / `look` / `pat`）缺省时由 `pickPetLine` 自动回退到 idle 台词。`assets` 中的状态贴图为可选项，未配置时 `getPetAsset` 会自动回退到 `idle`，因此扩展新状态无需先准备美术资源；摸头 `pat` 目前复用角色开心表情并叠加 CSS 反馈，后续放入 `pets/<id>/pat.webp` 后只需在 `assets.pat` 指向它即可。
 
 2. 在 `src/core/pets/index.ts` 的 `PET_ASSET_BUNDLES` 中完成注册：
 
@@ -164,7 +175,7 @@ export const PET_ASSET_BUNDLES: Record<string, PetAssetBundle> = {
   ```
 - `src/core/petRegistry.ts` 中的 `normalizeRenderer` 会读取目录中的 `renderer` 字段并交给 `src/components/PetSprite.tsx`。
 - `src/components/PetSprite.tsx` 的 `renderPetVisual(profile, state, flipped)` 已按 `profile.renderer` 拆分为 `switch` 分发结构：
-  - `"image"`：调用 `renderImagePet`，渲染透明 PNG / GIF。
+  - `"image"`：调用 `renderImagePet`，渲染 WebP 静态图 / 动态 WebP；`.webm` 资产自动切换为 `<video>` 播放。
   - `"spritesheet"`：预留序列帧精灵图播放器接入点（可在此接入 Canvas 或 CSS `steps()` 帧动画组件）。
   - `"live2d"`：预留 Live2D 模型渲染接入点（可在此挂载 WebGL / Live2D Cubism 视图组件）。
 - **注意事项**：新增渲染器视图仍应挂载在 `PetSprite` 的 `.pet-hit-area` 容器内，以复用 `petRef` 热区上报、键盘焦点激活与指针拖拽交互。
