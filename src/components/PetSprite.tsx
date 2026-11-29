@@ -40,6 +40,20 @@ function renderPetVisual(profile: PetProfile, state: PetState, flipped: boolean)
   }
 }
 
+/**
+ * 摸头反馈的装饰层
+ * 不引入新贴图：以少量上浮爱心强化「被摸头」的即时反馈，颜色自动跟随角色主题色
+ */
+function renderHeadPatEffects() {
+  return (
+    <div className="pet-pat-effects" aria-hidden="true">
+      <span className="pet-pat-heart pet-pat-heart-a">❤</span>
+      <span className="pet-pat-heart pet-pat-heart-b">❤</span>
+      <span className="pet-pat-heart pet-pat-heart-c">❤</span>
+    </div>
+  );
+}
+
 /** 宠物渲染组件：仅负责根据状态与渲染器类型展示对应视觉内容与交互载体 */
 export const PetSprite = forwardRef<HTMLDivElement, PetSpriteProps>(
   function PetSprite(
@@ -75,6 +89,7 @@ export const PetSprite = forwardRef<HTMLDivElement, PetSpriteProps>(
         aria-label={`${profile.name}桌面宠物`}
       >
         {renderPetVisual(profile, state, flipped)}
+        {state === "pat" && renderHeadPatEffects()}
       </div>
     );
   }

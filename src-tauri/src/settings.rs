@@ -110,6 +110,8 @@ pub struct AppSettings {
     pub walk_speed: String,
     pub bubble_duration_seconds: u32,
     pub enable_angry_reaction: bool,
+    /// 空闲多少秒后主动搭话（0 表示关闭）
+    pub proactive_chat_seconds: u32,
     pub game_compat_mode: bool,
     pub game_compat_behavior: String,
     pub shortcuts: ShortcutSettings,
@@ -140,6 +142,8 @@ pub struct PublicAppSettings {
     pub walk_speed: String,
     pub bubble_duration_seconds: u32,
     pub enable_angry_reaction: bool,
+    /// 空闲多少秒后主动搭话（0 表示关闭）
+    pub proactive_chat_seconds: u32,
     pub game_compat_mode: bool,
     pub game_compat_behavior: String,
     pub shortcuts: ShortcutSettings,
@@ -166,6 +170,7 @@ pub struct AppSettingsPatch {
     pub walk_speed: Option<String>,
     pub bubble_duration_seconds: Option<u32>,
     pub enable_angry_reaction: Option<bool>,
+    pub proactive_chat_seconds: Option<u32>,
     pub game_compat_mode: Option<bool>,
     pub game_compat_behavior: Option<String>,
     pub shortcuts: Option<ShortcutSettings>,
@@ -212,6 +217,7 @@ impl Default for AppSettings {
             walk_speed: "normal".to_string(),
             bubble_duration_seconds: 3,
             enable_angry_reaction: true,
+            proactive_chat_seconds: 600,
             game_compat_mode: true,
             game_compat_behavior: "overlay".to_string(),
             shortcuts: ShortcutSettings::default(),
@@ -243,6 +249,7 @@ impl AppSettings {
             self.walk_speed = "normal".to_string();
         }
         self.bubble_duration_seconds = self.bubble_duration_seconds.clamp(1, 10);
+        self.proactive_chat_seconds = self.proactive_chat_seconds.min(3600);
         if self.game_compat_behavior != "overlay"
             && self.game_compat_behavior != "passthrough"
             && self.game_compat_behavior != "hide"
@@ -303,6 +310,7 @@ impl AppSettings {
             walk_speed: self.walk_speed.clone(),
             bubble_duration_seconds: self.bubble_duration_seconds,
             enable_angry_reaction: self.enable_angry_reaction,
+            proactive_chat_seconds: self.proactive_chat_seconds,
             game_compat_mode: self.game_compat_mode,
             game_compat_behavior: self.game_compat_behavior.clone(),
             shortcuts: self.shortcuts.clone(),
@@ -380,6 +388,9 @@ impl AppSettings {
         }
         if let Some(enable_angry_reaction) = patch.enable_angry_reaction {
             self.enable_angry_reaction = enable_angry_reaction;
+        }
+        if let Some(proactive_chat_seconds) = patch.proactive_chat_seconds {
+            self.proactive_chat_seconds = proactive_chat_seconds;
         }
         if let Some(game_compat_mode) = patch.game_compat_mode {
             self.game_compat_mode = game_compat_mode;
@@ -562,6 +573,7 @@ mod tests {
             walk_speed: "turbo".to_string(),
             bubble_duration_seconds: 99,
             enable_angry_reaction: false,
+            proactive_chat_seconds: 9999,
             game_compat_mode: true,
             game_compat_behavior: "invalid_mode".to_string(),
             shortcuts: ShortcutSettings {
@@ -593,6 +605,7 @@ mod tests {
         assert_eq!(sanitized.idle_sleep_seconds, 600);
         assert_eq!(sanitized.walk_speed, "normal");
         assert_eq!(sanitized.bubble_duration_seconds, 10);
+        assert_eq!(sanitized.proactive_chat_seconds, 3600);
         assert!(sanitized.game_compat_mode);
         assert_eq!(sanitized.game_compat_behavior, "overlay");
         assert_eq!(sanitized.shortcuts.bindings.toggle_visibility, "Alt+Shift+H");

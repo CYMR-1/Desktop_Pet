@@ -41,7 +41,7 @@ export const SETTINGS_NAV_ITEMS: SettingsNavItem[] = [
   {
     id: "behavior",
     label: "行为与互动",
-    subtitle: "配置桌面自主漫步、台词气泡停留时长、自动打盹与触碰反馈",
+    subtitle: "配置桌面自主漫步、台词气泡停留时长、自动打盹、触碰反馈与空闲主动搭话",
   },
   {
     id: "shortcuts",

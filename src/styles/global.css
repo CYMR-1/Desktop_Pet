@@ -320,6 +320,10 @@ html[data-window="pet"] .speech-bubble-capsule-actions {
 
 /* 缩放与透明度仅作用于宠物本体热区，绝不影响右键菜单清晰度 */
 .pet-hit-area {
+  /* 视线跟随归一化偏移（由 App 根据光标位置写入，-1 ~ 1） */
+  --gaze-x: 0;
+  --gaze-y: 0;
+  position: relative;
   pointer-events: auto;
   width: calc(186px * var(--pet-scale, 1));
   height: calc(196px * var(--pet-scale, 1));
@@ -347,7 +351,9 @@ html[data-window="pet"] .speech-bubble-capsule-actions {
   object-fit: contain;
   pointer-events: none;
   filter: drop-shadow(0 6px 10px rgba(0, 0, 0, 0.22));
-  transition: transform 140ms ease;
+  /* 用独立的 translate 属性叠加视线微动，避免与镜像翻转的 transform 互相覆盖 */
+  translate: calc(var(--gaze-x, 0) * 5px) calc(var(--gaze-y, 0) * 3px);
+  transition: transform 140ms ease, translate 180ms ease-out;
 }
 
 .pet-image.is-flipped {
@@ -381,6 +387,60 @@ html[data-window="pet"] .speech-bubble-capsule-actions {
 
 .pet-state-angry {
   animation: pet-angry-shake 0.18s linear infinite;
+}
+
+/* 待机微动作：打哈欠 / 伸懒腰 / 张望（素材复用 idle，仅叠加形变） */
+.pet-state-yawn {
+  animation: pet-yawn 2s ease-in-out;
+}
+
+.pet-state-stretch {
+  animation: pet-stretch 1.9s ease-in-out;
+}
+
+.pet-state-look {
+  animation: pet-look 2.2s ease-in-out;
+}
+
+/* 长按摸头：轻微下压回弹 + 上浮爱心 */
+.pet-state-pat {
+  animation: pet-head-pat 0.9s ease-in-out infinite alternate;
+}
+
+.pet-pat-effects {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.pet-pat-heart {
+  position: absolute;
+  top: 12%;
+  left: 50%;
+  color: var(--accent, #ff8fa3);
+  font-size: 14px;
+  line-height: 1;
+  opacity: 0;
+  filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.28));
+  animation: pet-heart-float 1.5s ease-out infinite;
+}
+
+.pet-pat-heart-a {
+  margin-left: -26px;
+  animation-delay: 0ms;
+}
+
+.pet-pat-heart-b {
+  margin-left: 4px;
+  font-size: 11px;
+  animation-delay: 420ms;
+}
+
+.pet-pat-heart-c {
+  margin-left: 26px;
+  font-size: 12px;
+  animation-delay: 840ms;
 }
 
 .context-menu {
@@ -679,5 +739,67 @@ html[data-window="pet"] .speech-bubble-capsule-actions {
   }
   100% {
     transform: translateX(-2px) rotate(-1.5deg);
+  }
+}
+
+@keyframes pet-yawn {
+  0%,
+  100% {
+    transform: translateY(0) scaleY(1) scaleX(1);
+  }
+  35% {
+    transform: translateY(1px) scaleY(0.97) scaleX(1.02);
+  }
+  65% {
+    transform: translateY(-1px) scaleY(1.02) scaleX(0.99);
+  }
+}
+
+@keyframes pet-stretch {
+  0%,
+  100% {
+    transform: translateY(0) scaleY(1);
+  }
+  40% {
+    transform: translateY(-6px) scaleY(1.05) scaleX(0.98);
+  }
+  70% {
+    transform: translateY(-2px) scaleY(1.02) scaleX(1.01);
+  }
+}
+
+@keyframes pet-look {
+  0%,
+  100% {
+    transform: rotate(0deg) translateY(0);
+  }
+  25% {
+    transform: rotate(-2.2deg) translateY(-1px);
+  }
+  70% {
+    transform: rotate(2.2deg) translateY(-1px);
+  }
+}
+
+@keyframes pet-head-pat {
+  from {
+    transform: translateY(0) scaleY(1);
+  }
+  to {
+    transform: translateY(2px) scaleY(0.975);
+  }
+}
+
+@keyframes pet-heart-float {
+  0% {
+    opacity: 0;
+    transform: translateY(6px) scale(0.8);
+  }
+  30% {
+    opacity: 0.95;
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-26px) scale(1.08);
   }
 }

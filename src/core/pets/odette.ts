@@ -8,6 +8,8 @@ export const ODETTE_ASSET_BUNDLE: PetAssetBundle = {
     walk: { src: resolvePetAssetUrl("pets/odette/walk.gif"), alt: "奥黛塔漫步" },
     drag: { src: resolvePetAssetUrl("pets/odette/drag.png"), alt: "奥黛塔被拎起" },
     happy: { src: resolvePetAssetUrl("pets/odette/happy.png"), alt: "奥黛塔谢幕" },
+    // 摸头暂以谢幕表情作占位（后续可替换为专属 pat.png，无需改代码）
+    pat: { src: resolvePetAssetUrl("pets/odette/happy.png"), alt: "奥黛塔被摸头" },
   },
   lines: {
     idle: ["清淡饮食，保持优雅的日常作息。", "今天也要注意休息与饮水哦。"],
@@ -16,5 +18,14 @@ export const ODETTE_ASSET_BUNDLE: PetAssetBundle = {
     happy: ["感谢你的关注，献上一场完美的谢幕。", "今天的心情也像晴空一样澄澈呢。"],
     sleep: ["夜深时分，记得让眼睛休息一下……"],
     angry: ["连续点击可不是优雅的礼仪哦。"],
+    yawn: ["……抱歉，方才有些走神。", "哈啊……请允许我稍作休整。"],
+    stretch: ["稍作舒展，也是礼数的一部分。", "伸展一下，让仪态保持从容。"],
+    look: ["那边的风景，似乎值得注目。", "我在看着你所注视的方向。"],
+    pat: ["……只此一次，允许你这样亲近。", "嗯……轻一点，谢谢。"],
+  },
+  proactiveLines: {
+    morning: ["早安，今日的晨光很适合散步。", "清晨宜缓缓醒来，不必急着投入忙碌。"],
+    day: ["久坐伤身，不如起来舒展一下。", "桌上的水，是不是该续上一杯了？"],
+    night: ["夜色已深，请让眼睛和思绪都歇一歇。", "晚安时分，把未完成的事留给明天吧。"],
   },
 };

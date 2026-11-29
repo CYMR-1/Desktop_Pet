@@ -56,6 +56,14 @@ const BUBBLE_DURATION_OPTIONS: IdleSleepOption[] = [
   { value: 5, label: "5 秒" },
 ];
 
+const PROACTIVE_CHAT_OPTIONS: IdleSleepOption[] = [
+  { value: 0, label: "关闭（不打扰）" },
+  { value: 300, label: "5 分钟" },
+  { value: 600, label: "10 分钟" },
+  { value: 1200, label: "20 分钟" },
+  { value: 1800, label: "30 分钟" },
+];
+
 const WALK_SPEED_OPTIONS: { value: WalkSpeed; label: string }[] = [
   { value: "slow", label: "慢速" },
   { value: "normal", label: "适中" },
@@ -815,6 +823,23 @@ export function SettingsWindow() {
       },
     ];
   }, [settings.bubbleDurationSeconds]);
+
+  // 兼容可能从磁盘读取到的自定义主动搭话间隔
+  const proactiveChatOptions = useMemo(() => {
+    const exists = PROACTIVE_CHAT_OPTIONS.some(
+      (opt) => opt.value === settings.proactiveChatSeconds
+    );
+    if (exists) {
+      return PROACTIVE_CHAT_OPTIONS;
+    }
+    return [
+      ...PROACTIVE_CHAT_OPTIONS,
+      {
+        value: settings.proactiveChatSeconds,
+        label: `每 ${settings.proactiveChatSeconds} 秒（自定义）`,
+      },
+    ];
+  }, [settings.proactiveChatSeconds]);
 
   const handleResetPetPosition = async () => {
     if (isTauriRuntime()) {
@@ -1827,6 +1852,35 @@ export function SettingsWindow() {
                   }}
                 >
                   {idleSleepOptions.map((option) => (
+                    <option key={option.value} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="settings-row">
+              <div className="settings-row-info">
+                <label className="settings-label" htmlFor="proactive-chat-select">
+                  空闲定时主动搭话
+                </label>
+                <div className="settings-desc">
+                  超过设定时长没有任何操作时，宠物会轻声冒一句提醒（清晨问候、白天久坐提醒、深夜劝睡）；
+                  拖拽、菜单或气泡聊天期间不会打扰，选择「关闭」即完全静默
+                </div>
+              </div>
+              <div className="settings-row-control">
+                <select
+                  id="proactive-chat-select"
+                  className="settings-select"
+                  value={settings.proactiveChatSeconds}
+                  onChange={(event) => {
+                    const seconds = Number(event.target.value);
+                    updateNonLlmSettings({ proactiveChatSeconds: seconds });
+                  }}
+                >
+                  {proactiveChatOptions.map((option) => (
                     <option key={option.value} value={option.value}>
                       {option.label}
                     </option>

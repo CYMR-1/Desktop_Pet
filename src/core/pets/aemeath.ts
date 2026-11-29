@@ -10,6 +10,8 @@ export const AEMEATH_ASSET_BUNDLE: PetAssetBundle = {
     happy: { src: resolvePetAssetUrl("pets/aemeath/happy.png"), alt: "爱弥斯开心" },
     sleep: { src: resolvePetAssetUrl("pets/aemeath/sleep.png"), alt: "爱弥斯犯困" },
     angry: { src: resolvePetAssetUrl("pets/aemeath/angry.png"), alt: "爱弥斯生气" },
+    // 摸头暂以开心表情作占位（后续可替换为专属 pat.png，无需改代码）
+    pat: { src: resolvePetAssetUrl("pets/aemeath/happy.png"), alt: "爱弥斯被摸头" },
   },
   lines: {
     idle: [
@@ -38,5 +40,14 @@ export const AEMEATH_ASSET_BUNDLE: PetAssetBundle = {
       "喂！再一直戳屏幕，电子幽灵可要偷偷改掉你的壁纸了哦！",
       "不许欺负信号源！再点我要闹小脾气啦～",
     ],
+    yawn: ["信号……有点弱……哈欠……", "呜哇，星辉也会缺电的吗……"],
+    stretch: ["伸——展——！星辉天线重启完毕！", "活动活动天线，信号立刻满格～"],
+    look: ["检测到新的信号方向，正在注视～", "那边有什么？星辉眼睛已经跟上啦！"],
+    pat: ["呜……摸头会让人家信号过载啦～", "诶嘿嘿……再摸一下也不是不行。"],
+  },
+  proactiveLines: {
+    morning: ["早上好！信号源（你）已上线，今天也一起加油～", "清晨的星辉特别亮，为你接通元气频道！"],
+    day: ["屏幕前的你，记得眨眨眼、喝口水～", "信号监测：坐太久啦，起来走两步吧！"],
+    night: ["夜深了哦，电子幽灵也要提醒你：该睡了！", "把屏幕调暗一点，替星辉照顾一下眼睛吧～"],
   },
 };

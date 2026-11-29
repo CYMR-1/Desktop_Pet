@@ -11,7 +11,7 @@ import {
   saveChatHistory,
   subscribeChatHistory,
 } from "./core/chatHistory";
-import { shouldFlipForWalk } from "./core/petRegistry";
+import { getPetProfile, pickProactiveLine, shouldFlipForWalk } from "./core/petRegistry";
 import { type ScreenFrameCache } from "./core/screenView";
 import { attachScreenFrameForLatestUserMessage } from "./core/screenViewRelay";
 import {
@@ -49,6 +49,7 @@ import {
   subscribeChatBubbleStream,
   subscribeChatDelta,
   subscribeChatReplyBubble,
+  subscribeCursorLook,
   subscribeGameCompatChanged,
   subscribeMainWindowResized,
   subscribeSettingsChanged,
@@ -64,6 +65,14 @@ const DRAG_SETTLE_DEBOUNCE_MS = 180;
 /** 自主漫步落点记忆的最小间隔，避免每次漫步结束都原子写一次配置 */
 const WALK_POSITION_PERSIST_INTERVAL_MS = 30_000;
 const HIT_AREA_PADDING_PX = 2;
+/** 双击判定窗口：两次点击间隔不超过该值时视为双击 */
+const DOUBLE_CLICK_WINDOW_MS = 260;
+/** 双击后的结算宽限期：期间出现第三、四次点击说明在狂点，取消打开气泡聊天 */
+const DOUBLE_CLICK_SETTLE_MS = 220;
+/** 长按摸头的按住时长 */
+const LONG_PRESS_DURATION_MS = 500;
+/** 主动搭话的检查周期（真正的空闲阈值由用户配置决定） */
+const PROACTIVE_CHECK_INTERVAL_MS = 5_000;
 
 const WALK_STEP_CONFIG: Record<WalkSpeed, { stepPx: number; intervalMs: number }> = {
   slow: { stepPx: 1.4, intervalMs: 70 },
@@ -132,6 +141,9 @@ export function App() {
   const [enableAngryReaction, setEnableAngryReaction] = useState<boolean>(
     DEFAULT_APP_SETTINGS.enableAngryReaction
   );
+  const [proactiveChatSeconds, setProactiveChatSeconds] = useState<number>(
+    DEFAULT_APP_SETTINGS.proactiveChatSeconds
+  );
   const [rememberPosition, setRememberPosition] = useState<boolean>(
     DEFAULT_APP_SETTINGS.rememberPosition
   );
@@ -168,6 +180,7 @@ export function App() {
     state,
     bubbleText,
     triggerClickInteraction,
+    triggerHeadPat,
     dismissBubble,
     setWalking,
     beginDrag,
@@ -175,12 +188,15 @@ export function App() {
     switchPet,
     wakeUp,
     sayLine,
+    sayAmbientLine,
   } = usePetStateMachine({
     initialPetId: DEFAULT_APP_SETTINGS.petId,
     showSpeechBubble,
     bubbleDurationSeconds,
     idleSleepSeconds,
     enableAngryReaction,
+    // 气泡聊天展开时暂停待机微动作，避免聊天过程中宠物在背景里打哈欠
+    enableMicroActions: !bubbleChatOpen,
   });
 
   const petRef = useRef<HTMLDivElement | null>(null);
@@ -219,12 +235,174 @@ export function App() {
   const cancelAllWalkRef = useRef<() => void>(() => {});
   const ensureWalkScheduledRef = useRef<() => void>(() => {});
   const stateRef = useRef(state);
+  /** 视线跟随：(x, y) 归一化偏移在 rAF 中合并写入宠物热区的 CSS 变量 */
+  const gazeRafRef = useRef<number | null>(null);
+  const pendingGazeRef = useRef<{ x: number; y: number } | null>(null);
+  /** 上一次用户操作时间戳，用于「空闲定时主动搭话」 */
+  const lastInteractionAtRef = useRef<number>(Date.now());
+  /** 右键菜单开合镜像，供定时器回调读取最新值 */
+  const menuOpenRef = useRef<boolean>(menuState.open);
+  /** 双击判定：上一次点击时间与连续快速点击次数 */
+  const lastPetClickAtRef = useRef<number>(0);
+  const rapidClickCountRef = useRef<number>(0);
+  /** 双击结算定时器（宽限期内出现更多点击则取消打开气泡聊天） */
+  const doubleClickSettleTimerRef = useRef<number | null>(null);
 
   currentPetIdRef.current = petId;
   rememberPositionRef.current = rememberPosition;
   bubbleChatOpenRef.current = bubbleChatOpen;
   screenViewEnabledRef.current = screenViewEnabled;
   stateRef.current = state;
+  menuOpenRef.current = menuState.open;
+
+  /** 将归一化视线偏移写入宠物热区的 CSS 变量（rAF 合并，避免高频重渲染） */
+  const applyGazeOffset = useCallback((targetX: number, targetY: number) => {
+    pendingGazeRef.current = { x: targetX, y: targetY };
+    if (gazeRafRef.current !== null) {
+      return;
+    }
+    gazeRafRef.current = window.requestAnimationFrame(() => {
+      gazeRafRef.current = null;
+      const node = petRef.current;
+      const pending = pendingGazeRef.current;
+      if (!node || !pending) {
+        return;
+      }
+      node.style.setProperty("--gaze-x", pending.x.toFixed(3));
+      node.style.setProperty("--gaze-y", pending.y.toFixed(3));
+    });
+  }, []);
+
+  /**
+   * 依据窗口内光标坐标计算宠物视线偏移
+   * 以头部区域为锚点归一化到 -1 ~ 1，由 CSS 换算为几像素的 translate 微动
+   */
+  const syncGazeFromCursor = useCallback(
+    (localX: number, localY: number) => {
+      const node = petRef.current;
+      if (!node) {
+        return;
+      }
+      const rect = node.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) {
+        return;
+      }
+      const anchorX = rect.left + rect.width * 0.5;
+      const anchorY = rect.top + rect.height * 0.32;
+      const clampAxis = (value: number) => Math.max(-1, Math.min(1, value));
+      applyGazeOffset(
+        clampAxis((localX - anchorX) / (rect.width * 0.62)),
+        clampAxis((localY - anchorY) / (rect.height * 0.5))
+      );
+    },
+    [applyGazeOffset]
+  );
+
+  // 视线跟随：桌面端由 Rust 热区轮询推送全局光标位置（全屏范围内都能看向光标），
+  // 浏览器预览模式没有后台轮询，退化为窗口内 pointermove 监听。
+  useEffect(() => {
+    let disposed = false;
+    let unlistenLook: () => void = () => {};
+
+    if (isTauriRuntime()) {
+      void subscribeCursorLook((event) => {
+        if (disposed) {
+          return;
+        }
+        if (!event.active) {
+          applyGazeOffset(0, 0);
+          return;
+        }
+        // 拖拽与睡眠期间不追光标，避免贴图在拖动/闭眼时还在偏移
+        if (stateRef.current === "drag" || stateRef.current === "sleep") {
+          return;
+        }
+        syncGazeFromCursor(event.x, event.y);
+      }).then((unlisten) => {
+        if (disposed) {
+          unlisten();
+        } else {
+          unlistenLook = unlisten;
+        }
+      });
+
+      const handleWindowBlur = () => applyGazeOffset(0, 0);
+      window.addEventListener("blur", handleWindowBlur);
+      return () => {
+        disposed = true;
+        unlistenLook();
+        window.removeEventListener("blur", handleWindowBlur);
+      };
+    }
+
+    const handlePointerMove = (event: PointerEvent) => {
+      if (stateRef.current === "drag" || stateRef.current === "sleep") {
+        return;
+      }
+      syncGazeFromCursor(event.clientX, event.clientY);
+    };
+    const handlePointerLeave = () => applyGazeOffset(0, 0);
+    window.addEventListener("pointermove", handlePointerMove);
+    window.addEventListener("pointerleave", handlePointerLeave);
+    return () => {
+      disposed = true;
+      window.removeEventListener("pointermove", handlePointerMove);
+      window.removeEventListener("pointerleave", handlePointerLeave);
+    };
+  }, [applyGazeOffset, syncGazeFromCursor]);
+
+  // 拖拽与睡眠时视线回到正中，避免宠物「闭着眼追光标」
+  useEffect(() => {
+    if (state === "drag" || state === "sleep") {
+      applyGazeOffset(0, 0);
+    }
+  }, [applyGazeOffset, state]);
+
+  // 记录用户最近一次真实操作，作为「空闲定时主动搭话」的计时起点
+  useEffect(() => {
+    const markInteraction = () => {
+      lastInteractionAtRef.current = Date.now();
+    };
+    window.addEventListener("pointerdown", markInteraction, true);
+    window.addEventListener("keydown", markInteraction, true);
+    window.addEventListener("wheel", markInteraction, { passive: true });
+    return () => {
+      window.removeEventListener("pointerdown", markInteraction, true);
+      window.removeEventListener("keydown", markInteraction, true);
+      window.removeEventListener("wheel", markInteraction);
+    };
+  }, []);
+
+  // 空闲定时主动搭话：只弹轻柔台词，不改变宠物状态、不重置打盹计时，
+  // 且拖拽中 / 菜单打开 / 气泡聊天展开 / 窗口隐藏时自动跳过；配置为 0 时整体关闭。
+  useEffect(() => {
+    if (proactiveChatSeconds <= 0) {
+      return;
+    }
+    const thresholdMs = proactiveChatSeconds * 1000;
+    const speakIntervalMs = Math.max(bubbleDurationSeconds * 1000, 5000);
+
+    const tick = () => {
+      if (Date.now() - lastInteractionAtRef.current < thresholdMs) {
+        return;
+      }
+      if (isDraggingRef.current || menuOpenRef.current || bubbleChatOpenRef.current) {
+        return;
+      }
+      if (document.hidden) {
+        return;
+      }
+      const { text } = pickProactiveLine(getPetProfile(currentPetIdRef.current));
+      sayAmbientLine(text, speakIntervalMs);
+      // 重置计时起点，避免同一段空闲时间被反复提醒
+      lastInteractionAtRef.current = Date.now();
+    };
+
+    const timer = window.setInterval(tick, PROACTIVE_CHECK_INTERVAL_MS);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [bubbleDurationSeconds, proactiveChatSeconds, sayAmbientLine]);
 
   const cancelBubbleDeltaFlush = useCallback(() => {
     if (bubbleDeltaRafRef.current !== null) {
@@ -284,6 +462,7 @@ export function App() {
       setBubbleDurationSeconds(nextSettings.bubbleDurationSeconds);
       setIdleSleepSeconds(nextSettings.idleSleepSeconds);
       setEnableAngryReaction(nextSettings.enableAngryReaction);
+      setProactiveChatSeconds(nextSettings.proactiveChatSeconds);
       setRememberPosition(nextSettings.rememberPosition);
       setLockPosition(nextSettings.lockPosition);
       setFlipHorizontal(nextSettings.flipHorizontal);
@@ -720,6 +899,14 @@ export function App() {
       if (settleTimerRef.current !== null) {
         window.clearTimeout(settleTimerRef.current);
       }
+      if (doubleClickSettleTimerRef.current !== null) {
+        window.clearTimeout(doubleClickSettleTimerRef.current);
+        doubleClickSettleTimerRef.current = null;
+      }
+      if (gazeRafRef.current !== null) {
+        window.cancelAnimationFrame(gazeRafRef.current);
+        gazeRafRef.current = null;
+      }
     };
   }, [
     applySettings,
@@ -1042,11 +1229,53 @@ export function App() {
     const startX = event.clientX;
     const startY = event.clientY;
     let dragInitiated = false;
+    let longPressTriggered = false;
+    let longPressTimer: number | null = null;
+
+    const cancelLongPress = () => {
+      if (longPressTimer !== null) {
+        window.clearTimeout(longPressTimer);
+        longPressTimer = null;
+      }
+    };
 
     const cleanup = () => {
       window.removeEventListener("pointermove", handlePointerMove);
       window.removeEventListener("pointerup", handlePointerUp);
       window.removeEventListener("pointercancel", handlePointerCancel);
+      cancelLongPress();
+    };
+
+    /**
+     * 单击 / 双击 / 长按分级响应
+     * - 每次单击都立即交给状态机，保留原有「开心 / 狂点生气」手感与判定
+     * - 两次点击间隔在双击窗口内时，额外判定为双击：留一小段宽限期后打开气泡聊天，
+     *   这样连续狂点（第三、四次点击）不会被误判成双击
+     * - 长按 500ms 触发摸头，松开时不再计入点击
+     */
+    const registerPetClick = () => {
+      const now = performance.now();
+      const isRapid = now - lastPetClickAtRef.current <= DOUBLE_CLICK_WINDOW_MS;
+      lastPetClickAtRef.current = now;
+      rapidClickCountRef.current = isRapid ? rapidClickCountRef.current + 1 : 1;
+
+      triggerClickInteraction();
+
+      if (!isRapid || rapidClickCountRef.current !== 2) {
+        return;
+      }
+
+      if (doubleClickSettleTimerRef.current !== null) {
+        window.clearTimeout(doubleClickSettleTimerRef.current);
+      }
+      doubleClickSettleTimerRef.current = window.setTimeout(() => {
+        doubleClickSettleTimerRef.current = null;
+        // 宽限期内又出现点击说明用户在狂点，交回生气的反馈逻辑，不打开聊天
+        if (rapidClickCountRef.current >= 3) {
+          return;
+        }
+        handleOpenBubbleChat();
+      }, DOUBLE_CLICK_SETTLE_MS);
     };
 
     const handlePointerMove = (moveEvent: PointerEvent) => {
@@ -1073,9 +1302,10 @@ export function App() {
 
     const handlePointerUp = () => {
       cleanup();
-      if (!dragInitiated) {
-        triggerClickInteraction();
+      if (dragInitiated || longPressTriggered) {
+        return;
       }
+      registerPetClick();
     };
 
     const handlePointerCancel = () => {
@@ -1084,6 +1314,15 @@ export function App() {
         finishDrag();
       }
     };
+
+    // 长按摸头：按住超过阈值且未发生位移时触发，并立即结束本次指针会话
+    longPressTimer = window.setTimeout(() => {
+      longPressTimer = null;
+      longPressTriggered = true;
+      cleanup();
+      stopActiveWalkRef.current();
+      triggerHeadPat();
+    }, LONG_PRESS_DURATION_MS);
 
     window.addEventListener("pointermove", handlePointerMove);
     window.addEventListener("pointerup", handlePointerUp);

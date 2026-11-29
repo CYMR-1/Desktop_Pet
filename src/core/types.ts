@@ -103,6 +103,19 @@ export interface ChatReplyBubbleEvent {
 }
 
 /**
+ * 光标视线跟随事件载荷（`pet:cursor-look`）
+ * Rust 后台热区轮询在光标靠近宠物窗口时按窗口内逻辑像素坐标推送，用于驱动视线微动
+ */
+export interface CursorLookEvent {
+  /** 光标相对窗口左上角的横坐标（逻辑像素） */
+  x: number;
+  /** 光标相对窗口左上角的纵坐标（逻辑像素） */
+  y: number;
+  /** 光标是否处于窗口附近（离开时推送一次 false 以便复位视线） */
+  active: boolean;
+}
+
+/**
  * 主宠物气泡实时镜像事件载荷（`pet:chat-bubble-stream`）
  * 当独立对话窗口发起对话时，把流式增量同步给桌面气泡，保证两端显示一致
  */
@@ -121,8 +134,24 @@ export interface LlmTestResult {
   replyPreview: string;
 }
 
-/** 宠物行为状态（与渲染层解耦，便于后续切换序列帧或 Live2D） */
-export type PetState = "idle" | "walk" | "drag" | "happy" | "sleep" | "angry";
+/**
+ * 宠物行为状态（与渲染层解耦，便于后续切换序列帧或 Live2D）
+ *
+ * - 基础状态：`idle`、`walk`、`drag`、`happy`、`sleep`、`angry`
+ * - 待机微动作：`yawn`（打哈欠）、`stretch`（伸懒腰）、`look`（张望）
+ * - 互动状态：`pat`（长按摸头）
+ */
+export type PetState =
+  | "idle"
+  | "walk"
+  | "drag"
+  | "happy"
+  | "sleep"
+  | "angry"
+  | "yawn"
+  | "stretch"
+  | "look"
+  | "pat";
 
 /** 自主漫步速度档位 */
 export type WalkSpeed = "slow" | "normal" | "fast";
@@ -158,12 +187,24 @@ export interface PetCategory {
   order: number;
 }
 
+/** 按时间段划分的主动搭话台词（缺省时回退到 idle 台词） */
+export interface PetProactiveLines {
+  /** 清晨问候（05:00–10:59） */
+  morning: string[];
+  /** 白天久坐提醒（11:00–22:59） */
+  day: string[];
+  /** 深夜劝睡（23:00–04:59） */
+  night: string[];
+}
+
 /** 单个角色的贴图资源与台词包（与目录元数据分离） */
 export interface PetAssetBundle {
   assets: Partial<Record<PetState, PetAssetConfig>> & {
     idle: PetAssetConfig;
   };
   lines: Record<PetState, string[]>;
+  /** 可选：按时间段划分的主动搭话台词，未配置时回退到 idle 台词 */
+  proactiveLines?: PetProactiveLines;
 }
 
 /** 单个宠物角色的完整档案与互动台词 */
@@ -180,6 +221,8 @@ export interface PetProfile {
   defaultSystemPrompt: string;
   assets: PetAssetBundle["assets"];
   lines: PetAssetBundle["lines"];
+  /** 按时间段划分的主动搭话台词（可能为空数组，调用方需回退到 idle 台词） */
+  proactiveLines: PetProactiveLines;
 }
 
 /** 上报给 Rust 后端的交互热区（窗口内逻辑像素坐标） */
@@ -251,6 +294,8 @@ export interface AppSettings {
   walkSpeed: WalkSpeed;
   bubbleDurationSeconds: number;
   enableAngryReaction: boolean;
+  /** 空闲多少秒后主动搭话一次（0 表示关闭） */
+  proactiveChatSeconds: number;
   shortcuts: ShortcutSettings;
   llm: PublicLlmSettings;
 }
@@ -275,6 +320,7 @@ export interface AppSettingsPatch {
   walkSpeed?: WalkSpeed;
   bubbleDurationSeconds?: number;
   enableAngryReaction?: boolean;
+  proactiveChatSeconds?: number;
   shortcuts?: ShortcutSettings;
 }
 
@@ -332,6 +378,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   walkSpeed: "normal",
   bubbleDurationSeconds: 3,
   enableAngryReaction: true,
+  proactiveChatSeconds: 600,
   shortcuts: {
     enabled: true,
     bindings: {

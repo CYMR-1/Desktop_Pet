@@ -10,6 +10,8 @@ export const HUTAO_ASSET_BUNDLE: PetAssetBundle = {
     happy: { src: resolvePetAssetUrl("pets/hutao/happy.png"), alt: "胡桃开心" },
     sleep: { src: resolvePetAssetUrl("pets/hutao/sleep.png"), alt: "胡桃犯困" },
     angry: { src: resolvePetAssetUrl("pets/hutao/angry.png"), alt: "胡桃生气" },
+    // 摸头暂以开心表情作占位（后续可替换为专属 pat.png，无需改代码）
+    pat: { src: resolvePetAssetUrl("pets/hutao/happy.png"), alt: "胡桃被摸头" },
   },
   lines: {
     idle: ["太阳出来喽，今天也要精神满满！", "需要本堂主帮忙看看桌面吗？"],
@@ -18,5 +20,14 @@ export const HUTAO_ASSET_BUNDLE: PetAssetBundle = {
     happy: ["哼哼，这下可热闹啦！", "好耶！今天也是顺顺利利的一天～", "往生堂特别好评！"],
     sleep: ["唔……有点迷糊了，先眯一小会儿……", "太阳晒得暖洋洋的，打个盹……"],
     angry: ["喂！再戳本堂主可要收双倍费用啦！", "不许一直戳来戳去！"],
+    yawn: ["唔……哈欠——本堂主也是会困的好吗。", "啊……再打个哈欠，精神精神。"],
+    stretch: ["伸个懒腰，筋骨都松快啦！", "活动活动，待会儿干活才有劲嘛。"],
+    look: ["嗯？那边好像有什么有趣的东西。", "本堂主在认真观察你的桌面哦。"],
+    pat: ["诶嘿～摸头可以，收费就免了哦。", "唔……手法还不错嘛，继续保持！"],
+  },
+  proactiveLines: {
+    morning: ["早呀！太阳都晒到往生堂门口啦～", "清晨的空气最舒服，要不要一起伸个懒腰？"],
+    day: ["已经坐了好一会儿啦，起来动动手脚吧？", "本堂主提醒你：喝水、远眺、活动肩膀！"],
+    night: ["都这么晚啦？再熬下去，本堂主可要给你记账了。", "夜里的生意交给本堂主，你先去睡吧～"],
   },
 };

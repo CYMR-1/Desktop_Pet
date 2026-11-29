@@ -6,6 +6,7 @@ import type {
   PetCategory,
   PetId,
   PetProfile,
+  PetProactiveLines,
   PetRendererKind,
   PetState,
   PetThemeTokens,
@@ -61,6 +62,13 @@ function normalizeRenderer(value: string): PetRendererKind {
   return "image";
 }
 
+/** 空的时间段台词集合，供未配置主动搭话的角色回退使用 */
+const EMPTY_PROACTIVE_LINES: PetProactiveLines = {
+  morning: [],
+  day: [],
+  night: [],
+};
+
 /** 合并目录元信息与角色贴图/台词包，构建完整档案列表 */
 export const PET_LIST: PetProfile[] = catalog.pets.map((entry) => {
   const bundle = PET_ASSET_BUNDLES[entry.id];
@@ -80,6 +88,7 @@ export const PET_LIST: PetProfile[] = catalog.pets.map((entry) => {
     defaultSystemPrompt: entry.defaultSystemPrompt,
     assets: bundle.assets,
     lines: bundle.lines,
+    proactiveLines: bundle.proactiveLines ?? EMPTY_PROACTIVE_LINES,
   };
 });
 
@@ -190,4 +199,34 @@ export function shouldFlipForWalk(
 ): boolean {
   const movingLeft = direction < 0;
   return naturalFacing === "right" ? movingLeft : !movingLeft;
+}
+
+/** 时间段划分：清晨问候 / 白天提醒 / 深夜劝睡 */
+export type ProactivePeriod = "morning" | "day" | "night";
+
+/** 按小时数判定主动搭话所属时间段 */
+export function resolveProactivePeriod(hour: number): ProactivePeriod {
+  if (hour >= 5 && hour < 11) {
+    return "morning";
+  }
+  if (hour >= 23 || hour < 5) {
+    return "night";
+  }
+  return "day";
+}
+
+/**
+ * 按当前时间段挑选一条主动搭话台词
+ * 角色未配置对应时间段台词时回退到 idle 台词，保证任何角色都能说话
+ */
+export function pickProactiveLine(
+  profile: PetProfile,
+  now: Date = new Date()
+): { period: ProactivePeriod; text: string } {
+  const period = resolveProactivePeriod(now.getHours());
+  const candidates = profile.proactiveLines[period];
+  if (candidates.length > 0) {
+    return { period, text: candidates[Math.floor(Math.random() * candidates.length)] };
+  }
+  return { period, text: pickPetLine(profile, "idle") };
 }

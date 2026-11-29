@@ -6,6 +6,19 @@ const DEFAULT_IDLE_SLEEP_SECONDS = 45;
 const DEFAULT_BUBBLE_DURATION_SECONDS = 3;
 const CLICK_BURST_WINDOW_MS = 3_000;
 const CLICK_BURST_THRESHOLD = 4;
+/** 待机微动作的随机间隔（毫秒）：既不让宠物呆板，也避免动作过于频繁 */
+const MICRO_ACTION_MIN_DELAY_MS = 7_000;
+const MICRO_ACTION_MAX_DELAY_MS = 16_000;
+/** 单次微动作持续时间（毫秒） */
+const MICRO_ACTION_MIN_DURATION_MS = 1_600;
+const MICRO_ACTION_MAX_DURATION_MS = 2_400;
+/** 微动作伴随低声台词的概率（其余保持安静，避免打扰） */
+const MICRO_ACTION_LINE_CHANCE = 0.3;
+/** 长按摸头的保持时长（毫秒） */
+const HEAD_PAT_DURATION_MS = 2_600;
+
+/** 随机穿插在待机中的短时微动作（素材复用 idle，仅叠加位移/缩放变体） */
+const MICRO_ACTION_STATES: PetState[] = ["yawn", "stretch", "look"];
 
 export interface PetStateMachineOptions {
   initialPetId?: PetId;
@@ -13,6 +26,8 @@ export interface PetStateMachineOptions {
   bubbleDurationSeconds?: number;
   idleSleepSeconds?: number;
   enableAngryReaction?: boolean;
+  /** 是否在待机时随机穿插打哈欠 / 伸懒腰 / 张望等微动作 */
+  enableMicroActions?: boolean;
 }
 
 /** 宠物行为状态机 Hook（完全独立于 UI 与渲染实现） */
@@ -23,6 +38,7 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
     bubbleDurationSeconds = DEFAULT_BUBBLE_DURATION_SECONDS,
     idleSleepSeconds = DEFAULT_IDLE_SLEEP_SECONDS,
     enableAngryReaction = true,
+    enableMicroActions = true,
   } = options;
 
   const resolvedInitialPetId = resolvePetId(initialPetId);
@@ -34,21 +50,27 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
   const stateResetTimerRef = useRef<number | null>(null);
   const bubbleTimerRef = useRef<number | null>(null);
   const sleepTimerRef = useRef<number | null>(null);
+  const microActionTimerRef = useRef<number | null>(null);
   const isDraggingRef = useRef(false);
   const petIdRef = useRef<PetId>(resolvedInitialPetId);
   /** 当前行为状态的实时镜像，供定时器回调读取最新值（避免闭包过期） */
   const stateRef = useRef<PetState>(state);
+  /** 当前台词气泡的实时镜像，供微动作判断是否已有气泡在展示 */
+  const bubbleTextRef = useRef<string | null>(bubbleText);
   const showBubbleEnabledRef = useRef<boolean>(showSpeechBubble);
   const bubbleDurationMsRef = useRef<number>(bubbleDurationSeconds * 1000);
   const idleSleepSecondsRef = useRef<number>(idleSleepSeconds);
   const enableAngryRef = useRef<boolean>(enableAngryReaction);
+  const enableMicroActionsRef = useRef<boolean>(enableMicroActions);
 
   petIdRef.current = petId;
   stateRef.current = state;
+  bubbleTextRef.current = bubbleText;
   showBubbleEnabledRef.current = showSpeechBubble;
   bubbleDurationMsRef.current = Math.max(1000, bubbleDurationSeconds * 1000);
   idleSleepSecondsRef.current = idleSleepSeconds;
   enableAngryRef.current = enableAngryReaction;
+  enableMicroActionsRef.current = enableMicroActions;
 
   const clearTimer = (ref: React.MutableRefObject<number | null>) => {
     if (ref.current !== null) {
@@ -96,11 +118,64 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
       }
       // 进入睡眠前清理残留的临时表情复位定时器，避免后续被切回待机
       clearTimer(stateResetTimerRef);
+      clearTimer(microActionTimerRef);
       const profile = getPetProfile(petIdRef.current);
       setState("sleep");
       showBubble(pickPetLine(profile, "sleep"));
     }, delaySeconds * 1000);
   }, [showBubble]);
+
+  /**
+   * 排期一次待机微动作（打哈欠 / 伸懒腰 / 张望）
+   * 微动作由宠物自发触发，不重置无操作打盹计时器，避免「越动越不困」
+   */
+  const scheduleMicroAction = useCallback(() => {
+    clearTimer(microActionTimerRef);
+    if (!enableMicroActionsRef.current) {
+      return;
+    }
+    const delay =
+      MICRO_ACTION_MIN_DELAY_MS +
+      Math.floor(Math.random() * (MICRO_ACTION_MAX_DELAY_MS - MICRO_ACTION_MIN_DELAY_MS));
+    microActionTimerRef.current = window.setTimeout(() => {
+      microActionTimerRef.current = null;
+      if (isDraggingRef.current || stateRef.current !== "idle") {
+        return;
+      }
+      const mood =
+        MICRO_ACTION_STATES[Math.floor(Math.random() * MICRO_ACTION_STATES.length)] ?? "yawn";
+      const profile = getPetProfile(petIdRef.current);
+      clearTimer(stateResetTimerRef);
+      setState(mood);
+      // 偶尔配一句低声台词；已有气泡在展示时不抢话，保持安静
+      if (!bubbleTextRef.current && Math.random() < MICRO_ACTION_LINE_CHANCE) {
+        showBubble(pickPetLine(profile, mood));
+      }
+      const duration =
+        MICRO_ACTION_MIN_DURATION_MS +
+        Math.floor(
+          Math.random() * (MICRO_ACTION_MAX_DURATION_MS - MICRO_ACTION_MIN_DURATION_MS)
+        );
+      stateResetTimerRef.current = window.setTimeout(() => {
+        if (!isDraggingRef.current) {
+          setState((prev) => (prev === mood ? "idle" : prev));
+        }
+        stateResetTimerRef.current = null;
+      }, duration);
+    }, delay);
+  }, [showBubble]);
+
+  // 仅在待机态排期微动作：进入其它状态（漫步 / 拖拽 / 睡眠 / 互动）立即停表
+  useEffect(() => {
+    if (state !== "idle") {
+      clearTimer(microActionTimerRef);
+      return;
+    }
+    scheduleMicroAction();
+    return () => {
+      clearTimer(microActionTimerRef);
+    };
+  }, [state, scheduleMicroAction, enableMicroActions]);
 
   // 配置变更时即时响应：关闭气泡立即清除，调整打盹时间重新调度
   useEffect(() => {
@@ -125,6 +200,7 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
       clearTimer(stateResetTimerRef);
       clearTimer(bubbleTimerRef);
       clearTimer(sleepTimerRef);
+      clearTimer(microActionTimerRef);
     };
   }, [scheduleSleep]);
 
@@ -155,6 +231,27 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
     scheduleSleep();
   }, [scheduleSleep, showBubble]);
 
+  /** 长按摸头：短暂进入摸头状态并播放角色专属台词（素材占位复用现有表情） */
+  const triggerHeadPat = useCallback(() => {
+    if (isDraggingRef.current) {
+      return;
+    }
+    const profile = getPetProfile(petIdRef.current);
+    clearTimer(stateResetTimerRef);
+    clearTimer(microActionTimerRef);
+    setState("pat");
+    showBubble(pickPetLine(profile, "pat"));
+
+    stateResetTimerRef.current = window.setTimeout(() => {
+      if (!isDraggingRef.current) {
+        setState((prev) => (prev === "pat" ? "idle" : prev));
+      }
+      stateResetTimerRef.current = null;
+    }, HEAD_PAT_DURATION_MS);
+
+    scheduleSleep();
+  }, [scheduleSleep, showBubble]);
+
   /** 进入或退出自主漫步状态（自主漫步不重置打盹计时器，避免宠物无法自动入睡） */
   const setWalking = useCallback(
     (walking: boolean, speak = false) => {
@@ -180,6 +277,7 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
     isDraggingRef.current = true;
     clearTimer(stateResetTimerRef);
     clearTimer(sleepTimerRef);
+    clearTimer(microActionTimerRef);
 
     const profile = getPetProfile(petIdRef.current);
     setState("drag");
@@ -261,12 +359,28 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
     [scheduleSleep, showBubble]
   );
 
+  /**
+   * 主动搭话：只弹台词气泡，不改变当前状态、不重置打盹计时
+   * 用于「空闲定时提醒」这类轻柔提醒，避免把睡着的宠物强行唤醒
+   */
+  const sayAmbientLine = useCallback(
+    (text: string, durationMs?: number) => {
+      const normalized = text.trim();
+      if (!normalized) {
+        return;
+      }
+      showBubble(normalized, durationMs);
+    },
+    [showBubble]
+  );
+
   return {
     petId,
     profile: getPetProfile(petId),
     state,
     bubbleText: showSpeechBubble ? bubbleText : null,
     triggerClickInteraction,
+    triggerHeadPat,
     dismissBubble,
     setWalking,
     beginDrag,
@@ -274,5 +388,6 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
     switchPet,
     wakeUp,
     sayLine,
+    sayAmbientLine,
   };
 }

@@ -113,9 +113,21 @@ export const EXAMPLE_PET_ASSET_BUNDLE: PetAssetBundle = {
     happy: ["很高兴见到你！"],
     sleep: ["稍微休息一下……"],
     angry: ["不要一直戳我啦！"],
+    yawn: ["唔……打个哈欠……"],
+    stretch: ["伸个懒腰～"],
+    look: ["那边有什么好玩的吗？"],
+    pat: ["摸头……也不是不可以。"],
+  },
+  // 可选：按时间段划分的主动搭话台词，缺省时回退到 idle 台词
+  proactiveLines: {
+    morning: ["早上好，今天也要加油哦。"],
+    day: ["久坐记得起来走两步～"],
+    night: ["夜深了，早点休息吧。"],
   },
 };
 ```
+
+> 说明：`lines` 的类型为 `Record<PetState, string[]>`，因此 `idle` / `walk` / `drag` / `happy` / `sleep` / `angry` / `yawn` / `stretch` / `look` / `pat` 十个状态都必须给出（可为空数组）。`assets` 中的状态贴图为可选项，未配置时 `getPetAsset` 会自动回退到 `idle`，因此扩展新状态无需先准备美术资源；摸头 `pat` 目前复用角色开心表情并叠加 CSS 反馈，后续放入 `pets/<id>/pat.png` 后只需在 `assets.pat` 指向它即可。
 
 2. 在 `src/core/pets/index.ts` 的 `PET_ASSET_BUNDLES` 中完成注册：
 
@@ -158,15 +170,29 @@ export const PET_ASSET_BUNDLES: Record<string, PetAssetBundle> = {
 
 - 状态枚举位于 `src/core/types.ts`：
   ```ts
-  export type PetState = "idle" | "walk" | "drag" | "happy" | "sleep" | "angry";
+  export type PetState =
+    | "idle"
+    | "walk"
+    | "drag"
+    | "happy"
+    | "sleep"
+    | "angry"
+    | "yawn"
+    | "stretch"
+    | "look"
+    | "pat";
   ```
 - 状态调度位于 `src/core/usePetStateMachine.ts` 中的 `usePetStateMachine`：
   - 状态机通过 `resolvePetId`、`getPetProfile` 与 `pickPetLine` 读取当前角色数据，完全不依赖具体 DOM 结构或贴图类型。
+  - 待机微动作：`MICRO_ACTION_STATES`（`yawn` / `stretch` / `look`）会在 `idle` 时按 7–16 秒的随机间隔穿插一次 1.6–2.4 秒的短动作，30% 概率配一句低声台词；微动作不重置自动打盹计时，进入漫步 / 拖拽 / 睡眠 / 互动时立即停表。可通过 `usePetStateMachine({ enableMicroActions })` 关闭。
+  - 长按摸头：`triggerHeadPat()` 切入 `pat` 状态并展示角色 `lines.pat` 台词，2.6 秒后自动回到待机。
+  - 空闲主动搭话：`sayAmbientLine(text, durationMs?)` 只弹台词气泡，不改变状态、不重置打盹计时；App 侧根据 `settings.proactiveChatSeconds` 与用户最近操作时间定时调用，并用 `pickProactiveLine` 按时间段选取台词。
   - 若需新增行为状态（例如 `"chat"` 对话思考态或 `"music"` 互动状态）：
     1. 在 `src/core/types.ts` 的 `PetState` 中追加新状态；
     2. 在 `src/core/pets/*.ts` 为各角色补充对应 `lines`（以及可选的 `assets`，未配置时 `getPetAsset` 会自动回退到 `idle`）；
     3. 在 `usePetStateMachine` 中增加对应的状态转换方法与计时器清理逻辑；
     4. 若需样式配合，可在 `src/styles/global.css` 为 `.pet-state-<state>` 补充动画效果。
+- 视线跟随：`src-tauri/src/lib.rs` 的热区轮询（60ms）在光标靠近主窗口时广播 `pet:cursor-look`（`{ x, y, active }`，窗口内逻辑像素坐标，离开范围时补发一次 `active: false`）；`src/App.tsx` 订阅后以宠物头部为锚点归一化到 `-1 ~ 1`，写入 `.pet-hit-area` 的 `--gaze-x` / `--gaze-y`，最终由 `.pet-image` 的 `translate` 属性生效（与镜像翻转的 `transform` 互不覆盖）。浏览器预览模式没有后台轮询，自动退化为窗口内 `pointermove` 监听。
 
 ### 3. 设置分区与功能模块扩展（`SettingsSection`、`features.ts` 与 `normalize_settings_section`）
 

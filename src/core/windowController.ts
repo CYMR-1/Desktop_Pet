@@ -14,6 +14,7 @@ import {
   type ChatMessage,
   type ChatReplyBubbleEvent,
   type ChatRequestMessage,
+  type CursorLookEvent,
   type GameCompatBehavior,
   type GameCompatChangedEvent,
   type InteractiveRect,
@@ -591,6 +592,25 @@ export async function subscribeMainWindowResized(onResized: () => void): Promise
   }
   return safeListen("pet:main-window-resized", () => {
     onResized();
+  });
+}
+
+/**
+ * 订阅光标视线跟随事件
+ *
+ * Rust 后台热区轮询每 60ms 持有全局光标坐标，光标靠近宠物窗口时推送窗口内逻辑坐标，
+ * 前端据此计算视线偏移；光标离开窗口范围时推送一次 `active: false` 用于复位。
+ */
+export async function subscribeCursorLook(
+  onLook: (event: CursorLookEvent) => void
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  return safeListen<CursorLookEvent>("pet:cursor-look", (event) => {
+    if (typeof event.payload?.x === "number" && typeof event.payload?.y === "number") {
+      onLook(event.payload);
+    }
   });
 }
 
