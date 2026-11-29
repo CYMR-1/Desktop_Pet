@@ -2,6 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties }
 import { SETTINGS_NAV_ITEMS, isValidSettingsSection } from "../core/features";
 import { getPetCategory, getPetProfile } from "../core/petRegistry";
 import {
+  DEFAULT_PROACTIVE_MINUTES,
+  PROACTIVE_MAX_MINUTES,
+  PROACTIVE_MIN_MINUTES,
+  clampProactiveMinutes,
+} from "../core/proactive";
+import {
   DEFAULT_APP_SETTINGS,
   type AppSettings,
   type AppSettingsPatch,
@@ -54,14 +60,6 @@ const BUBBLE_DURATION_OPTIONS: IdleSleepOption[] = [
   { value: 2, label: "2 秒" },
   { value: 3, label: "3 秒" },
   { value: 5, label: "5 秒" },
-];
-
-const PROACTIVE_CHAT_OPTIONS: IdleSleepOption[] = [
-  { value: 0, label: "关闭（默认）" },
-  { value: 300, label: "5 分钟" },
-  { value: 600, label: "10 分钟" },
-  { value: 1200, label: "20 分钟" },
-  { value: 1800, label: "30 分钟" },
 ];
 
 const WALK_SPEED_OPTIONS: { value: WalkSpeed; label: string }[] = [
@@ -824,22 +822,36 @@ export function SettingsWindow() {
     ];
   }, [settings.bubbleDurationSeconds]);
 
-  // 兼容可能从磁盘读取到的自定义主动搭话间隔
-  const proactiveChatOptions = useMemo(() => {
-    const exists = PROACTIVE_CHAT_OPTIONS.some(
-      (opt) => opt.value === settings.proactiveChatSeconds
-    );
-    if (exists) {
-      return PROACTIVE_CHAT_OPTIONS;
+  // 主动搭话间隔使用「开关 + 分钟输入」，支持 1–60 分钟的任意自定义时长
+  const proactiveEnabled = settings.proactiveChatSeconds > 0;
+  const [proactiveMinutesDraft, setProactiveMinutesDraft] = useState<string>(
+    String(
+      clampProactiveMinutes(
+        settings.proactiveChatSeconds > 0
+          ? settings.proactiveChatSeconds / 60
+          : DEFAULT_PROACTIVE_MINUTES
+      )
+    )
+  );
+
+  // 设置被其它入口修改（托盘/其它窗口）时同步输入框显示；关闭状态保留上次的分钟数
+  useEffect(() => {
+    if (settings.proactiveChatSeconds > 0) {
+      setProactiveMinutesDraft(
+        String(clampProactiveMinutes(settings.proactiveChatSeconds / 60))
+      );
     }
-    return [
-      ...PROACTIVE_CHAT_OPTIONS,
-      {
-        value: settings.proactiveChatSeconds,
-        label: `每 ${settings.proactiveChatSeconds} 秒（自定义）`,
-      },
-    ];
   }, [settings.proactiveChatSeconds]);
+
+  const applyProactiveMinutes = (raw: string) => {
+    const trimmed = raw.trim();
+    const minutes =
+      trimmed === ""
+        ? DEFAULT_PROACTIVE_MINUTES
+        : clampProactiveMinutes(Number(trimmed), DEFAULT_PROACTIVE_MINUTES);
+    setProactiveMinutesDraft(String(minutes));
+    updateNonLlmSettings({ proactiveChatSeconds: minutes * 60 });
+  };
 
   const handleResetPetPosition = async () => {
     if (isTauriRuntime()) {
@@ -1862,30 +1874,60 @@ export function SettingsWindow() {
 
             <div className="settings-row">
               <div className="settings-row-info">
-                <label className="settings-label" htmlFor="proactive-chat-select">
+                <label className="settings-label" htmlFor="proactive-chat-minutes">
                   空闲定时主动搭话
                 </label>
                 <div className="settings-desc">
                   默认关闭。开启后，超过设定时长没有与宠物互动时会轻声提醒一句（清晨问候、白天久坐提醒、深夜劝睡），
-                  并按设定间隔持续提醒；拖拽、菜单或气泡聊天期间不会打扰
+                  并按设定间隔持续提醒；间隔支持 1–60 分钟自定义，拖拽、菜单或气泡聊天期间不会打扰
                 </div>
               </div>
               <div className="settings-row-control">
-                <select
-                  id="proactive-chat-select"
-                  className="settings-select"
-                  value={settings.proactiveChatSeconds}
-                  onChange={(event) => {
-                    const seconds = Number(event.target.value);
-                    updateNonLlmSettings({ proactiveChatSeconds: seconds });
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={proactiveEnabled}
+                  aria-label="启用空闲定时主动搭话"
+                  className={`settings-switch ${proactiveEnabled ? "is-checked" : ""}`}
+                  onClick={() => {
+                    if (proactiveEnabled) {
+                      updateNonLlmSettings({ proactiveChatSeconds: 0 });
+                      return;
+                    }
+                    applyProactiveMinutes(proactiveMinutesDraft);
                   }}
                 >
-                  {proactiveChatOptions.map((option) => (
-                    <option key={option.value} value={option.value}>
-                      {option.label}
-                    </option>
-                  ))}
-                </select>
+                  <span className="settings-switch-thumb" />
+                </button>
+                <input
+                  id="proactive-chat-minutes"
+                  type="number"
+                  inputMode="numeric"
+                  min={PROACTIVE_MIN_MINUTES}
+                  max={PROACTIVE_MAX_MINUTES}
+                  step={1}
+                  className="settings-input settings-number-input"
+                  value={proactiveMinutesDraft}
+                  disabled={!proactiveEnabled}
+                  aria-label="主动搭话间隔（分钟）"
+                  onChange={(event) => {
+                    const raw = event.target.value;
+                    setProactiveMinutesDraft(raw);
+                    // 仅在合法区间内即时保存，避免输入中间态（空值 / 越界）写入配置
+                    const minutes = Number(raw);
+                    if (
+                      Number.isFinite(minutes) &&
+                      minutes >= PROACTIVE_MIN_MINUTES &&
+                      minutes <= PROACTIVE_MAX_MINUTES
+                    ) {
+                      updateNonLlmSettings({
+                        proactiveChatSeconds: Math.round(minutes) * 60,
+                      });
+                    }
+                  }}
+                  onBlur={() => applyProactiveMinutes(proactiveMinutesDraft)}
+                />
+                <span className="settings-unit-label">分钟</span>
               </div>
             </div>
           </div>

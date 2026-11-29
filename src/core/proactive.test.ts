@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  DEFAULT_PROACTIVE_MINUTES,
   MIN_PROACTIVE_MESSAGE_DURATION_MS,
+  PROACTIVE_MAX_MINUTES,
+  PROACTIVE_MIN_MINUTES,
+  clampProactiveMinutes,
   proactiveMessageDurationMs,
   shouldSpeakProactively,
   type ProactiveSpeechContext,
@@ -46,6 +50,22 @@ describe("shouldSpeakProactively", () => {
     expect(shouldSpeakProactively({ ...BASE_CONTEXT, dragging: true })).toBe(false);
     expect(shouldSpeakProactively({ ...BASE_CONTEXT, menuOpen: true })).toBe(false);
     expect(shouldSpeakProactively({ ...BASE_CONTEXT, chatOpen: true })).toBe(false);
+  });
+});
+
+describe("clampProactiveMinutes", () => {
+  it("把输入规整到 1–60 分钟", () => {
+    expect(clampProactiveMinutes(0)).toBe(PROACTIVE_MIN_MINUTES);
+    expect(clampProactiveMinutes(-5)).toBe(PROACTIVE_MIN_MINUTES);
+    expect(clampProactiveMinutes(7.4)).toBe(7);
+    expect(clampProactiveMinutes(7.6)).toBe(8);
+    expect(clampProactiveMinutes(999)).toBe(PROACTIVE_MAX_MINUTES);
+  });
+
+  it("非法输入回退到默认分钟数", () => {
+    expect(clampProactiveMinutes(Number.NaN)).toBe(DEFAULT_PROACTIVE_MINUTES);
+    expect(clampProactiveMinutes(Number.POSITIVE_INFINITY)).toBe(DEFAULT_PROACTIVE_MINUTES);
+    expect(clampProactiveMinutes(Number.NaN, 15)).toBe(15);
   });
 });
 

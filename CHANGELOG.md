@@ -14,6 +14,7 @@
 - `pet:cursor-look` 事件载荷增加有限性与布尔校验，丢弃异常坐标；Rust 热区轮询将缩放因子与窗口逻辑尺寸改为每 5 个周期缓存刷新，减少重复窗口查询。
 
 ### Changed
+- 「空闲定时主动搭话」支持自定义时长：设置窗口由固定档位下拉改为「开关 + 分钟输入」，可在 1–60 分钟内任意设置（与 Rust 端 3600 秒上限对齐），输入越界或留空时自动回退到合法值；关闭后输入框保留本次会话内的分钟数，重新开启即可沿用。
 - 界面素材统一改为 WebP：全部宠物贴图（13 张静态图 + 3 个行走动图）由 PNG / GIF 转换为 WebP，静态图 `--quality 90`、动图 `--quality 85`，素材目录体积由约 19.75 MB 降至约 4.59 MB；动态 WebP 由 `<img>` 原生逐帧播放，替换 GIF 的逐帧解码开销。
 - 新增 `scripts/convert_pet_assets_to_webp.py` 素材转换脚本（`.venv` + Pillow），并在 `AGENTS.md`、`README.md`、`docs/EXTENDING.md` 中固化「界面用图统一 WebP、超大循环动画可用带 alpha 的 WebM」约定。
 - `PetSprite` 增加 `.webm` 视频渲染分支（`<video autoplay loop muted playsinline>`）；`petasset` 协议与 Vite 预览补 `video/webm` MIME，CSP 增加 `media-src` 放行外置视频。

@@ -10,6 +10,24 @@ export const PROACTIVE_CHECK_INTERVAL_MS = 5_000;
 /** 主动搭话气泡的最小停留时长（毫秒） */
 export const MIN_PROACTIVE_MESSAGE_DURATION_MS = 5_000;
 
+/** 自定义主动搭话间隔的合法分钟范围（与 Rust 端 3600 秒上限对齐） */
+export const PROACTIVE_MIN_MINUTES = 1;
+export const PROACTIVE_MAX_MINUTES = 60;
+/** 自定义输入留空或非法时的兜底分钟数 */
+export const DEFAULT_PROACTIVE_MINUTES = 10;
+
+/** 将任意输入的分钟数规整到合法区间；非法值回退到兜底值 */
+export function clampProactiveMinutes(
+  value: number,
+  fallback: number = DEFAULT_PROACTIVE_MINUTES
+): number {
+  if (!Number.isFinite(value)) {
+    return fallback;
+  }
+  const rounded = Math.round(value);
+  return Math.min(PROACTIVE_MAX_MINUTES, Math.max(PROACTIVE_MIN_MINUTES, rounded));
+}
+
 /** 一次主动搭话判定所需的上下文 */
 export interface ProactiveSpeechContext {
   /** 当前时间戳（毫秒） */

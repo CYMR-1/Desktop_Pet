@@ -200,7 +200,7 @@ export const PET_ASSET_BUNDLES: Record<string, PetAssetBundle> = {
   - 状态机通过 `resolvePetId`、`getPetProfile` 与 `pickPetLine` 读取当前角色数据，完全不依赖具体 DOM 结构或贴图类型。
   - 待机微动作：`MICRO_ACTION_STATES`（`yawn` / `stretch` / `look`）会在 `idle` 时按 7–16 秒的随机间隔穿插一次 1.6–2.4 秒的短动作，30% 概率配一句低声台词；微动作不重置自动打盹计时，进入漫步 / 拖拽 / 睡眠 / 互动时立即停表。可通过 `usePetStateMachine({ enableMicroActions })` 关闭。
   - 长按摸头：`triggerHeadPat()` 切入 `pat` 状态并展示角色 `lines.pat` 台词，2.6 秒后自动回到待机。
-  - 空闲主动搭话：`sayAmbientLine(text, durationMs?)` 只弹台词气泡、不改变表情状态；若宠物正处于 `sleep`，会先唤醒到 `idle` 并按正常打盹时长重新计时，避免「睡着说久坐提醒」。App 侧根据 `settings.proactiveChatSeconds`（默认 0 关闭）与用户最近操作时间定时调用，并用 `pickProactiveLine` 按时间段选取台词（可传入 `excludeText` 避开上一条）。
+  - 空闲主动搭话：`sayAmbientLine(text, durationMs?)` 只弹台词气泡、不改变表情状态；若宠物正处于 `sleep`，会先唤醒到 `idle` 并按正常打盹时长重新计时，避免「睡着说久坐提醒」。App 侧根据 `settings.proactiveChatSeconds`（默认 0 关闭，可配置 1–60 分钟）与用户最近操作时间定时调用，并用 `pickProactiveLine` 按时间段选取台词（可传入 `excludeText` 避开上一条）。
 - 若需新增行为状态（例如 `"chat"` 对话思考态或 `"music"` 互动状态）：
   1. 在 `src/core/types.ts` 的 `PetState` 中追加新状态；
   2. 在 `src/core/pets/*.ts` 为各角色补充对应 `lines`（`PetLines` 仅强制 `idle`，其余状态缺省时自动回退 idle 台词；`assets` 未配置时 `getPetAsset` 会自动回退到 `idle`）；

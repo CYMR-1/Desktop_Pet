@@ -945,6 +945,24 @@ html[data-window="settings"] .settings-input {
   padding: 0 11px;
 }
 
+/* 数字型短输入（主动搭话间隔等） */
+html[data-window="settings"] .settings-number-input {
+  width: 76px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+html[data-window="settings"] .settings-number-input:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+html[data-window="settings"] .settings-unit-label {
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
 html[data-window="settings"] .settings-textarea {
   width: 100%;
   min-height: 88px;
