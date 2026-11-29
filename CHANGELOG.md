@@ -2,7 +2,7 @@
 
 本项目遵循[语义化版本规范 (SemVer)](https://semver.org/lang/zh-CN/)。
 
-## [Unreleased]
+## [v0.7.0] - 2026-11-30
 
 ### Added
 - 新增「视线跟随」：Rust 热区轮询在光标靠近宠物窗口时广播 `pet:cursor-look`（窗口内逻辑坐标），前端以头部为锚点归一化后写入 CSS 变量，由 `.pet-image` 的 `translate` 让宠物朝光标方向轻微偏头；浏览器预览模式回退为窗口内 `pointermove`。不依赖新素材。
