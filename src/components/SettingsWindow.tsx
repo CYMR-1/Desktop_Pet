@@ -57,7 +57,7 @@ const BUBBLE_DURATION_OPTIONS: IdleSleepOption[] = [
 ];
 
 const PROACTIVE_CHAT_OPTIONS: IdleSleepOption[] = [
-  { value: 0, label: "关闭（不打扰）" },
+  { value: 0, label: "关闭（默认）" },
   { value: 300, label: "5 分钟" },
   { value: 600, label: "10 分钟" },
   { value: 1200, label: "20 分钟" },
@@ -1866,8 +1866,8 @@ export function SettingsWindow() {
                   空闲定时主动搭话
                 </label>
                 <div className="settings-desc">
-                  超过设定时长没有任何操作时，宠物会轻声冒一句提醒（清晨问候、白天久坐提醒、深夜劝睡）；
-                  拖拽、菜单或气泡聊天期间不会打扰，选择「关闭」即完全静默
+                  默认关闭。开启后，超过设定时长没有与宠物互动时会轻声提醒一句（清晨问候、白天久坐提醒、深夜劝睡），
+                  并按设定间隔持续提醒；拖拽、菜单或气泡聊天期间不会打扰
                 </div>
               </div>
               <div className="settings-row-control">

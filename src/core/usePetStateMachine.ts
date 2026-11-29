@@ -360,18 +360,23 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
   );
 
   /**
-   * 主动搭话：只弹台词气泡，不改变当前状态、不重置打盹计时
-   * 用于「空闲定时提醒」这类轻柔提醒，避免把睡着的宠物强行唤醒
+   * 主动搭话：只弹台词气泡，不改变当前表情状态、不重置打盹计时
+   * 打盹中被提醒时会先轻轻醒来，避免「睡着说久坐提醒」的割裂观感；
+   * 醒来后按正常打盹时长重新计时，宠物会自然再次入睡。
    */
   const sayAmbientLine = useCallback(
     (text: string, durationMs?: number) => {
       const normalized = text.trim();
-      if (!normalized) {
+      if (!normalized || isDraggingRef.current) {
         return;
+      }
+      if (stateRef.current === "sleep") {
+        setState("idle");
+        scheduleSleep();
       }
       showBubble(normalized, durationMs);
     },
-    [showBubble]
+    [scheduleSleep, showBubble]
   );
 
   return {

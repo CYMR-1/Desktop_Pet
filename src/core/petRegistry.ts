@@ -218,15 +218,23 @@ export function resolveProactivePeriod(hour: number): ProactivePeriod {
 /**
  * 按当前时间段挑选一条主动搭话台词
  * 角色未配置对应时间段台词时回退到 idle 台词，保证任何角色都能说话
+ *
+ * @param excludeText 上一轮已说过的台词，尽量避开以免短时间重复
  */
 export function pickProactiveLine(
   profile: PetProfile,
-  now: Date = new Date()
+  now: Date = new Date(),
+  excludeText?: string | null
 ): { period: ProactivePeriod; text: string } {
   const period = resolveProactivePeriod(now.getHours());
   const candidates = profile.proactiveLines[period];
-  if (candidates.length > 0) {
-    return { period, text: candidates[Math.floor(Math.random() * candidates.length)] };
+  if (candidates.length === 0) {
+    return { period, text: pickPetLine(profile, "idle") };
   }
-  return { period, text: pickPetLine(profile, "idle") };
+  const pool =
+    candidates.length > 1 && excludeText
+      ? candidates.filter((line) => line !== excludeText)
+      : candidates;
+  const usable = pool.length > 0 ? pool : candidates;
+  return { period, text: usable[Math.floor(Math.random() * usable.length)] };
 }

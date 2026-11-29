@@ -12,6 +12,17 @@ import {
   subscribeChatHistory,
 } from "./core/chatHistory";
 import { getPetProfile, pickProactiveLine, shouldFlipForWalk } from "./core/petRegistry";
+import {
+  INITIAL_PET_CLICK_SEQUENCE,
+  isDoubleClickConfirmed,
+  resolvePetClick,
+  type PetClickSequence,
+} from "./core/petGesture";
+import {
+  PROACTIVE_CHECK_INTERVAL_MS,
+  proactiveMessageDurationMs,
+  shouldSpeakProactively,
+} from "./core/proactive";
 import { type ScreenFrameCache } from "./core/screenView";
 import { attachScreenFrameForLatestUserMessage } from "./core/screenViewRelay";
 import {
@@ -29,6 +40,7 @@ import {
   clampWindowPosition,
   exitApp,
   getSettings,
+  getSystemDoubleClickMs,
   isPrimaryMouseButtonDown,
   isTauriRuntime,
   openChatWindow,
@@ -52,6 +64,7 @@ import {
   subscribeCursorLook,
   subscribeGameCompatChanged,
   subscribeMainWindowResized,
+  subscribePetVisibilityChanged,
   subscribeSettingsChanged,
   subscribeTrayEvents,
   subscribeWindowBlurred,
@@ -65,14 +78,16 @@ const DRAG_SETTLE_DEBOUNCE_MS = 180;
 /** 自主漫步落点记忆的最小间隔，避免每次漫步结束都原子写一次配置 */
 const WALK_POSITION_PERSIST_INTERVAL_MS = 30_000;
 const HIT_AREA_PADDING_PX = 2;
-/** 双击判定窗口：两次点击间隔不超过该值时视为双击 */
-const DOUBLE_CLICK_WINDOW_MS = 260;
 /** 双击后的结算宽限期：期间出现第三、四次点击说明在狂点，取消打开气泡聊天 */
 const DOUBLE_CLICK_SETTLE_MS = 220;
 /** 长按摸头的按住时长 */
 const LONG_PRESS_DURATION_MS = 500;
-/** 主动搭话的检查周期（真正的空闲阈值由用户配置决定） */
-const PROACTIVE_CHECK_INTERVAL_MS = 5_000;
+/** 系统双击时限的兜底值与合法区间（系统默认约 500ms，允许用户在系统中调高） */
+const DEFAULT_DOUBLE_CLICK_MS = 500;
+const MIN_DOUBLE_CLICK_MS = 300;
+const MAX_DOUBLE_CLICK_MS = 900;
+/** 气泡聊天刚打开后的点击保护窗口：避免双击后的连点立刻把聊天关掉 */
+const CHAT_OPEN_GUARD_MS = 300;
 
 const WALK_STEP_CONFIG: Record<WalkSpeed, { stepPx: number; intervalMs: number }> = {
   slow: { stepPx: 1.4, intervalMs: 70 },
@@ -195,8 +210,8 @@ export function App() {
     bubbleDurationSeconds,
     idleSleepSeconds,
     enableAngryReaction,
-    // 气泡聊天展开时暂停待机微动作，避免聊天过程中宠物在背景里打哈欠
-    enableMicroActions: !bubbleChatOpen,
+    // 气泡聊天展开或右键菜单打开时暂停待机微动作，避免交互过程中宠物在背景里变形
+    enableMicroActions: !bubbleChatOpen && !menuState.open,
   });
 
   const petRef = useRef<HTMLDivElement | null>(null);
@@ -242,11 +257,20 @@ export function App() {
   const lastInteractionAtRef = useRef<number>(Date.now());
   /** 右键菜单开合镜像，供定时器回调读取最新值 */
   const menuOpenRef = useRef<boolean>(menuState.open);
-  /** 双击判定：上一次点击时间与连续快速点击次数 */
-  const lastPetClickAtRef = useRef<number>(0);
-  const rapidClickCountRef = useRef<number>(0);
-  /** 双击结算定时器（宽限期内出现更多点击则取消打开气泡聊天） */
+  /** 最新的窗口内光标坐标（用于拖拽结束/醒来后立即恢复视线） */
+  const lastCursorLocalRef = useRef<{ x: number; y: number } | null>(null);
+  /** 系统双击时限（启动时读取，失败回退 500ms） */
+  const doubleClickMsRef = useRef<number>(DEFAULT_DOUBLE_CLICK_MS);
+  /** 点击手势滚动状态（单击 / 双击 / 狂点判定） */
+  const clickSequenceRef = useRef<PetClickSequence>(INITIAL_PET_CLICK_SEQUENCE);
+  /** 双击结算定时器（宽限期内出现更多点击或进入交互态则取消打开气泡聊天） */
   const doubleClickSettleTimerRef = useRef<number | null>(null);
+  /** 气泡聊天最近一次打开时间，用于短暂点击保护 */
+  const bubbleChatOpenedAtRef = useRef<number>(0);
+  /** 穿透锁定镜像，供双击结算回调读取最新值 */
+  const passthroughLockedRef = useRef<boolean>(passthroughLocked);
+  /** 上一条主动搭话台词，避免短时间重复 */
+  const lastProactiveLineRef = useRef<string | null>(null);
 
   currentPetIdRef.current = petId;
   rememberPositionRef.current = rememberPosition;
@@ -254,6 +278,27 @@ export function App() {
   screenViewEnabledRef.current = screenViewEnabled;
   stateRef.current = state;
   menuOpenRef.current = menuState.open;
+  passthroughLockedRef.current = passthroughLocked;
+
+  // 启动时读取系统双击时限：双击判定必须跟随系统设置，写死窗口会误伤慢速双击
+  useEffect(() => {
+    if (!isTauriRuntime()) {
+      return;
+    }
+    void getSystemDoubleClickMs()
+      .then((value) => {
+        if (!Number.isFinite(value)) {
+          return;
+        }
+        doubleClickMsRef.current = Math.min(
+          MAX_DOUBLE_CLICK_MS,
+          Math.max(MIN_DOUBLE_CLICK_MS, value)
+        );
+      })
+      .catch(() => {
+        // 读取失败沿用 500ms 兜底，不影响点击手感
+      });
+  }, []);
 
   /** 将归一化视线偏移写入宠物热区的 CSS 变量（rAF 合并，避免高频重渲染） */
   const applyGazeOffset = useCallback((targetX: number, targetY: number) => {
@@ -310,10 +355,12 @@ export function App() {
           return;
         }
         if (!event.active) {
+          lastCursorLocalRef.current = null;
           applyGazeOffset(0, 0);
           return;
         }
-        // 拖拽与睡眠期间不追光标，避免贴图在拖动/闭眼时还在偏移
+        // 始终记录最新坐标：拖拽 / 睡眠期间不应用，但结束后可立即恢复视线
+        lastCursorLocalRef.current = { x: event.x, y: event.y };
         if (stateRef.current === "drag" || stateRef.current === "sleep") {
           return;
         }
@@ -336,12 +383,16 @@ export function App() {
     }
 
     const handlePointerMove = (event: PointerEvent) => {
+      lastCursorLocalRef.current = { x: event.clientX, y: event.clientY };
       if (stateRef.current === "drag" || stateRef.current === "sleep") {
         return;
       }
       syncGazeFromCursor(event.clientX, event.clientY);
     };
-    const handlePointerLeave = () => applyGazeOffset(0, 0);
+    const handlePointerLeave = () => {
+      lastCursorLocalRef.current = null;
+      applyGazeOffset(0, 0);
+    };
     window.addEventListener("pointermove", handlePointerMove);
     window.addEventListener("pointerleave", handlePointerLeave);
     return () => {
@@ -351,12 +402,18 @@ export function App() {
     };
   }, [applyGazeOffset, syncGazeFromCursor]);
 
-  // 拖拽与睡眠时视线回到正中，避免宠物「闭着眼追光标」
+  // 拖拽与睡眠时视线回到正中；离开这些状态后按最近一次光标位置立即恢复，
+  // 避免拖拽结束或醒来后宠物一直直视前方直到用户再次移动鼠标
   useEffect(() => {
     if (state === "drag" || state === "sleep") {
       applyGazeOffset(0, 0);
+      return;
     }
-  }, [applyGazeOffset, state]);
+    const lastCursor = lastCursorLocalRef.current;
+    if (lastCursor) {
+      syncGazeFromCursor(lastCursor.x, lastCursor.y);
+    }
+  }, [applyGazeOffset, state, syncGazeFromCursor]);
 
   // 记录用户最近一次真实操作，作为「空闲定时主动搭话」的计时起点
   useEffect(() => {
@@ -373,27 +430,68 @@ export function App() {
     };
   }, []);
 
-  // 空闲定时主动搭话：只弹轻柔台词，不改变宠物状态、不重置打盹计时，
-  // 且拖拽中 / 菜单打开 / 气泡聊天展开 / 窗口隐藏时自动跳过；配置为 0 时整体关闭。
+  // 窗口隐藏期间不计入空闲时长：重新显示时把隐藏时长补回计时起点，避免一回来就冒泡
   useEffect(() => {
-    if (proactiveChatSeconds <= 0) {
+    let hiddenAt: number | null = null;
+    const handleVisibilityChange = () => {
+      if (document.hidden) {
+        hiddenAt = Date.now();
+        return;
+      }
+      if (hiddenAt !== null) {
+        lastInteractionAtRef.current += Date.now() - hiddenAt;
+        hiddenAt = null;
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    };
+  }, []);
+
+  // 从托盘隐藏后重新显示时刷新空闲计时：避免一显示就立刻冒泡
+  useEffect(() => {
+    let unlisten: () => void = () => {};
+    void subscribePetVisibilityChanged((visible) => {
+      if (visible) {
+        lastInteractionAtRef.current = Date.now();
+      }
+    }).then((stop) => {
+      unlisten = stop;
+    });
+    return () => {
+      unlisten();
+    };
+  }, []);
+
+  // 空闲定时主动搭话：只弹轻柔台词；拖拽 / 菜单 / 气泡聊天 / 窗口隐藏时跳过，
+  // 阈值非法或为 0 时整体关闭（同时不保留空转的 interval）。
+  useEffect(() => {
+    if (!Number.isFinite(proactiveChatSeconds) || proactiveChatSeconds <= 0) {
       return;
     }
-    const thresholdMs = proactiveChatSeconds * 1000;
-    const speakIntervalMs = Math.max(bubbleDurationSeconds * 1000, 5000);
 
     const tick = () => {
-      if (Date.now() - lastInteractionAtRef.current < thresholdMs) {
+      if (
+        !shouldSpeakProactively({
+          now: Date.now(),
+          lastInteractionAt: lastInteractionAtRef.current,
+          intervalSeconds: proactiveChatSeconds,
+          hidden: document.hidden,
+          dragging: isDraggingRef.current,
+          menuOpen: menuOpenRef.current,
+          chatOpen: bubbleChatOpenRef.current,
+        })
+      ) {
         return;
       }
-      if (isDraggingRef.current || menuOpenRef.current || bubbleChatOpenRef.current) {
-        return;
-      }
-      if (document.hidden) {
-        return;
-      }
-      const { text } = pickProactiveLine(getPetProfile(currentPetIdRef.current));
-      sayAmbientLine(text, speakIntervalMs);
+      const { text } = pickProactiveLine(
+        getPetProfile(currentPetIdRef.current),
+        new Date(),
+        lastProactiveLineRef.current
+      );
+      lastProactiveLineRef.current = text;
+      sayAmbientLine(text, proactiveMessageDurationMs(bubbleDurationSeconds));
       // 重置计时起点，避免同一段空闲时间被反复提醒
       lastInteractionAtRef.current = Date.now();
     };
@@ -745,6 +843,10 @@ export function App() {
 
     // 订阅独立对话窗口的回复摘要事件，仅在仍为对应角色时在主宠物气泡同步播报
     void subscribeChatReplyBubble((event) => {
+      // 独立对话窗口的回复属于真实用户活动，刷新空闲计时
+      if (!disposed) {
+        lastInteractionAtRef.current = Date.now();
+      }
       if (
         !disposed &&
         event.petId === currentPetIdRef.current &&
@@ -769,6 +871,10 @@ export function App() {
 
     // 订阅跨窗口 AI 会话历史同步事件（与独立对话窗口保持实时一致）
     void subscribeChatHistory((event) => {
+      // 任何一侧的会话落盘都说明用户正在和宠物对话，刷新空闲计时
+      if (!disposed) {
+        lastInteractionAtRef.current = Date.now();
+      }
       if (disposed || event.petId !== currentPetIdRef.current) {
         return;
       }
@@ -1209,6 +1315,15 @@ export function App() {
     };
   }, [closeMenu, menuState.open]);
 
+  /** 取消尚未结算的双击（开始拖拽、打开菜单或聊天时优先响应更明确的交互） */
+  const cancelPendingDoubleClick = () => {
+    if (doubleClickSettleTimerRef.current !== null) {
+      window.clearTimeout(doubleClickSettleTimerRef.current);
+      doubleClickSettleTimerRef.current = null;
+    }
+    clickSequenceRef.current = INITIAL_PET_CLICK_SEQUENCE;
+  };
+
   const handlePetPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) {
       return;
@@ -1216,11 +1331,14 @@ export function App() {
 
     event.preventDefault();
     closeMenu();
-    // 气泡聊天展开时，点击宠物本体即视为「点击气泡外部」：先收起聊天态，不进入拖拽/点击互动
+    // 气泡聊天展开时，点击宠物本体即视为「点击气泡外部」：先收起聊天态，不进入拖拽/点击互动。
+    // 刚打开后的极短时间内忽略点击，避免双击之后习惯性连点把聊天「闪开闪关」。
     if (bubbleChatOpenRef.current) {
-      cancelActiveBubbleRequest();
-      setBubbleChatOpen(false);
-      bubbleReplyReceivedRef.current = false;
+      if (Date.now() - bubbleChatOpenedAtRef.current >= CHAT_OPEN_GUARD_MS) {
+        cancelActiveBubbleRequest();
+        setBubbleChatOpen(false);
+        bubbleReplyReceivedRef.current = false;
+      }
       return;
     }
     stopActiveWalkRef.current();
@@ -1239,29 +1357,40 @@ export function App() {
       }
     };
 
-    const cleanup = () => {
+    function cleanup() {
       window.removeEventListener("pointermove", handlePointerMove);
       window.removeEventListener("pointerup", handlePointerUp);
       window.removeEventListener("pointercancel", handlePointerCancel);
+      window.removeEventListener("blur", handleWindowBlur);
       cancelLongPress();
+    }
+
+    const handleWindowBlur = () => {
+      // 窗口失焦（Alt-Tab 等）时结束本次指针会话，避免在后台误触摸头或点击
+      cleanup();
     };
 
     /**
      * 单击 / 双击 / 长按分级响应
      * - 每次单击都立即交给状态机，保留原有「开心 / 狂点生气」手感与判定
-     * - 两次点击间隔在双击窗口内时，额外判定为双击：留一小段宽限期后打开气泡聊天，
-     *   这样连续狂点（第三、四次点击）不会被误判成双击
+     * - 连续点击的第 2 次判定为双击，但延迟一小段再结算：宽限期内若出现第 3 次点击，
+     *   说明用户在狂点，交回生气反馈，不打开气泡聊天
+     * - 双击判定窗口取自 Windows 系统设置（默认约 500ms），慢速双击也能识别
      * - 长按 500ms 触发摸头，松开时不再计入点击
      */
     const registerPetClick = () => {
       const now = performance.now();
-      const isRapid = now - lastPetClickAtRef.current <= DOUBLE_CLICK_WINDOW_MS;
-      lastPetClickAtRef.current = now;
-      rapidClickCountRef.current = isRapid ? rapidClickCountRef.current + 1 : 1;
+      const resolution = resolvePetClick(
+        clickSequenceRef.current,
+        now,
+        doubleClickMsRef.current
+      );
+      clickSequenceRef.current = resolution.sequence;
 
+      // 每次点击都立即进状态机：保留原有「开心 / 狂点生气」的即时反馈
       triggerClickInteraction();
 
-      if (!isRapid || rapidClickCountRef.current !== 2) {
+      if (resolution.kind !== "double") {
         return;
       }
 
@@ -1270,8 +1399,15 @@ export function App() {
       }
       doubleClickSettleTimerRef.current = window.setTimeout(() => {
         doubleClickSettleTimerRef.current = null;
-        // 宽限期内又出现点击说明用户在狂点，交回生气的反馈逻辑，不打开聊天
-        if (rapidClickCountRef.current >= 3) {
+        // 结算前复核：宽限期内出现第 3 次点击，或已进入拖拽 / 菜单 / 聊天 / 穿透锁定，
+        // 一律不打开聊天，避免聊天与拖拽、菜单等交互互相打架
+        if (
+          !isDoubleClickConfirmed(clickSequenceRef.current) ||
+          isDraggingRef.current ||
+          menuOpenRef.current ||
+          bubbleChatOpenRef.current ||
+          passthroughLockedRef.current
+        ) {
           return;
         }
         handleOpenBubbleChat();
@@ -1289,6 +1425,8 @@ export function App() {
       }
 
       dragInitiated = true;
+      // 拖拽优先：取消尚未结算的双击，避免拖拽中弹出气泡聊天
+      cancelPendingDoubleClick();
       cleanup();
 
       stopActiveWalkRef.current();
@@ -1327,10 +1465,13 @@ export function App() {
     window.addEventListener("pointermove", handlePointerMove);
     window.addEventListener("pointerup", handlePointerUp);
     window.addEventListener("pointercancel", handlePointerCancel);
+    window.addEventListener("blur", handleWindowBlur);
   };
 
   const handlePetContextMenu = (event: React.MouseEvent<HTMLDivElement>) => {
     event.preventDefault();
+    // 右键菜单代表更明确的操作意图：取消尚未结算的双击，避免菜单与聊天同时弹出
+    cancelPendingDoubleClick();
     // 气泡聊天展开时点击宠物本体视为点击气泡外部，先收起聊天态再决定是否弹出菜单
     if (bubbleChatOpenRef.current) {
       cancelActiveBubbleRequest();
@@ -1386,6 +1527,8 @@ export function App() {
   };
 
   const handleOpenChat = () => {
+    // 打开独立对话窗口同样视为用户活跃，避免对话途中被空闲提醒打断
+    lastInteractionAtRef.current = Date.now();
     void openChatWindow();
   };
 
@@ -1526,6 +1669,10 @@ export function App() {
   );
 
   const handleOpenBubbleChat = useCallback(() => {
+    // 打开即记录时间，用于短暂点击保护；同时清掉可能残留的双击结算
+    bubbleChatOpenedAtRef.current = Date.now();
+    cancelPendingDoubleClick();
+    lastInteractionAtRef.current = Date.now();
     closeMenu();
     stopActiveWalkRef.current();
     wakeUp();

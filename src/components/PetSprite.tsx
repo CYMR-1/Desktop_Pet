@@ -40,6 +40,15 @@ function renderPetVisual(profile: PetProfile, state: PetState, flipped: boolean)
   }
 }
 
+/** 心形图标（内联 SVG：跟随主题色渲染，避免 emoji 字体把颜色固定成红色） */
+function HeartGlyph() {
+  return (
+    <svg viewBox="0 0 24 24" focusable="false" aria-hidden="true">
+      <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z" />
+    </svg>
+  );
+}
+
 /**
  * 摸头反馈的装饰层
  * 不引入新贴图：以少量上浮爱心强化「被摸头」的即时反馈，颜色自动跟随角色主题色
@@ -47,9 +56,15 @@ function renderPetVisual(profile: PetProfile, state: PetState, flipped: boolean)
 function renderHeadPatEffects() {
   return (
     <div className="pet-pat-effects" aria-hidden="true">
-      <span className="pet-pat-heart pet-pat-heart-a">❤</span>
-      <span className="pet-pat-heart pet-pat-heart-b">❤</span>
-      <span className="pet-pat-heart pet-pat-heart-c">❤</span>
+      <span className="pet-pat-heart pet-pat-heart-a">
+        <HeartGlyph />
+      </span>
+      <span className="pet-pat-heart pet-pat-heart-b">
+        <HeartGlyph />
+      </span>
+      <span className="pet-pat-heart pet-pat-heart-c">
+        <HeartGlyph />
+      </span>
     </div>
   );
 }

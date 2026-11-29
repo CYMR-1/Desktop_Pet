@@ -197,12 +197,17 @@ export interface PetProactiveLines {
   night: string[];
 }
 
+/** 角色台词表：`idle` 必填，其余状态缺省时由 `pickPetLine` 回退到 idle 台词 */
+export type PetLines = Partial<Record<PetState, string[]>> & {
+  idle: string[];
+};
+
 /** 单个角色的贴图资源与台词包（与目录元数据分离） */
 export interface PetAssetBundle {
   assets: Partial<Record<PetState, PetAssetConfig>> & {
     idle: PetAssetConfig;
   };
-  lines: Record<PetState, string[]>;
+  lines: PetLines;
   /** 可选：按时间段划分的主动搭话台词，未配置时回退到 idle 台词 */
   proactiveLines?: PetProactiveLines;
 }
@@ -294,7 +299,7 @@ export interface AppSettings {
   walkSpeed: WalkSpeed;
   bubbleDurationSeconds: number;
   enableAngryReaction: boolean;
-  /** 空闲多少秒后主动搭话一次（0 表示关闭） */
+  /** 空闲多少秒后主动搭话一次（0 表示关闭，默认关闭以免打扰） */
   proactiveChatSeconds: number;
   shortcuts: ShortcutSettings;
   llm: PublicLlmSettings;
@@ -356,7 +361,7 @@ const DEFAULT_CATALOG_SYSTEM_PROMPT: string = defaultCatalogPet?.defaultSystemPr
 
 /** 默认应用配置 */
 export const DEFAULT_APP_SETTINGS: AppSettings = {
-  schemaVersion: 1,
+  schemaVersion: 2,
   revision: 0,
   petId: DEFAULT_CATALOG_PET_ID,
   scale: 1,
@@ -378,7 +383,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   walkSpeed: "normal",
   bubbleDurationSeconds: 3,
   enableAngryReaction: true,
-  proactiveChatSeconds: 600,
+  proactiveChatSeconds: 0,
   shortcuts: {
     enabled: true,
     bindings: {

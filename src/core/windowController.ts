@@ -239,6 +239,24 @@ export async function isPrimaryMouseButtonDown(): Promise<boolean> {
   }
 }
 
+/**
+ * 读取 Windows 系统双击时限（毫秒）
+ *
+ * 双击判定必须跟随系统设置：系统默认约 500ms 且允许用户调高，
+ * 若写死更短的窗口会把慢速双击误判成两次单击。非桌面环境或查询失败时回退 500ms。
+ */
+export async function getSystemDoubleClickMs(): Promise<number> {
+  if (!isTauriRuntime()) {
+    return 500;
+  }
+  try {
+    const value = await invoke<number>("get_double_click_time");
+    return Number.isFinite(value) && value > 0 ? value : 500;
+  } catch {
+    return 500;
+  }
+}
+
 /** 查询主宠物窗口当前是否可见 */
 export async function getPetVisibility(): Promise<boolean> {
   if (!isTauriRuntime()) {
@@ -595,6 +613,9 @@ export async function subscribeMainWindowResized(onResized: () => void): Promise
   });
 }
 
+/** 光标视线跟随事件名（与 `src-tauri/src/lib.rs` 的 `pet:cursor-look` 广播保持一致） */
+export const PET_CURSOR_LOOK_EVENT = "pet:cursor-look";
+
 /**
  * 订阅光标视线跟随事件
  *
@@ -607,10 +628,13 @@ export async function subscribeCursorLook(
   if (!isTauriRuntime()) {
     return () => {};
   }
-  return safeListen<CursorLookEvent>("pet:cursor-look", (event) => {
-    if (typeof event.payload?.x === "number" && typeof event.payload?.y === "number") {
-      onLook(event.payload);
+  return safeListen<CursorLookEvent>(PET_CURSOR_LOOK_EVENT, (event) => {
+    const payload = event.payload;
+    // 脏数据（NaN / 缺字段）会让后续 translate 计算得到非法值，这里直接丢弃
+    if (!payload || !Number.isFinite(payload.x) || !Number.isFinite(payload.y)) {
+      return;
     }
+    onLook({ x: payload.x, y: payload.y, active: payload.active === true });
   });
 }
 

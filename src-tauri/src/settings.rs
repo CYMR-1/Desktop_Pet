@@ -110,7 +110,7 @@ pub struct AppSettings {
     pub walk_speed: String,
     pub bubble_duration_seconds: u32,
     pub enable_angry_reaction: bool,
-    /// 空闲多少秒后主动搭话（0 表示关闭）
+    /// 空闲多少秒后主动搭话（0 表示关闭，默认关闭以免打扰）
     pub proactive_chat_seconds: u32,
     pub game_compat_mode: bool,
     pub game_compat_behavior: String,
@@ -142,7 +142,7 @@ pub struct PublicAppSettings {
     pub walk_speed: String,
     pub bubble_duration_seconds: u32,
     pub enable_angry_reaction: bool,
-    /// 空闲多少秒后主动搭话（0 表示关闭）
+    /// 空闲多少秒后主动搭话（0 表示关闭，默认关闭以免打扰）
     pub proactive_chat_seconds: u32,
     pub game_compat_mode: bool,
     pub game_compat_behavior: String,
@@ -198,7 +198,7 @@ pub struct LlmSettingsUpdate {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
-            schema_version: 1,
+            schema_version: 2,
             pet_id: catalog::default_pet_id().to_string(),
             scale: 1.0,
             opacity: 1.0,
@@ -217,7 +217,7 @@ impl Default for AppSettings {
             walk_speed: "normal".to_string(),
             bubble_duration_seconds: 3,
             enable_angry_reaction: true,
-            proactive_chat_seconds: 600,
+            proactive_chat_seconds: 0,
             game_compat_mode: true,
             game_compat_behavior: "overlay".to_string(),
             shortcuts: ShortcutSettings::default(),
@@ -230,8 +230,13 @@ impl Default for AppSettings {
 impl AppSettings {
     /// 对外部传入或磁盘读取的配置执行合法性归一化，防止越界参数破坏窗口行为
     pub fn sanitized(mut self) -> Self {
-        if self.schema_version == 0 {
-            self.schema_version = 1;
+        // v0.8 起主动搭话默认关闭：旧版本（schemaVersion < 2）里持久化的 600 秒是历史默认值，
+        // 迁移时统一关闭，避免升级后被动接受周期提醒；用户显式改过的其它值保持不变。
+        if self.schema_version < 2 {
+            if self.proactive_chat_seconds == 600 {
+                self.proactive_chat_seconds = 0;
+            }
+            self.schema_version = 2;
         }
         self.pet_id = catalog::resolve_pet_id(&self.pet_id).to_string();
         if !self.scale.is_finite() {
@@ -598,7 +603,7 @@ mod tests {
         };
 
         let sanitized = raw.sanitized();
-        assert_eq!(sanitized.schema_version, 1);
+        assert_eq!(sanitized.schema_version, 2);
         assert_eq!(sanitized.pet_id, catalog::default_pet_id());
         assert!((sanitized.scale - 1.8).abs() < f64::EPSILON);
         assert!((sanitized.opacity - 0.4).abs() < f64::EPSILON);
@@ -614,6 +619,27 @@ mod tests {
         assert_eq!(sanitized.llm.base_url, "https://api.example.com/v1");
         assert_eq!(sanitized.llm.model, "gpt-4o-mini");
         assert_eq!(sanitized.llm.api_key, "sk-test");
+    }
+
+    #[test]
+    fn settings_migrates_legacy_proactive_default_to_disabled() {
+        let legacy = AppSettings {
+            schema_version: 1,
+            proactive_chat_seconds: 600,
+            ..AppSettings::default()
+        }
+        .sanitized();
+        assert_eq!(legacy.schema_version, 2);
+        assert_eq!(legacy.proactive_chat_seconds, 0);
+
+        // 用户显式改过的非默认间隔应被保留
+        let explicit = AppSettings {
+            schema_version: 1,
+            proactive_chat_seconds: 1800,
+            ..AppSettings::default()
+        }
+        .sanitized();
+        assert_eq!(explicit.proactive_chat_seconds, 1800);
     }
 
     #[test]
@@ -690,6 +716,7 @@ mod tests {
         };
 
         assert!(AppSettings::default().game_compat_mode);
+        assert_eq!(AppSettings::default().proactive_chat_seconds, 0);
 
         let patched = base.apply_patch(AppSettingsPatch {
             scale: Some(1.5),

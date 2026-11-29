@@ -19,7 +19,10 @@
   - `src/core/pets/`：按角色拆分贴图路径配置与台词包（已内置 `hutao.ts`、`odette.ts`、`aemeath.ts`），并在 `index.ts` 中汇总导出 `PET_ASSET_BUNDLES`。
   - `src/core/petRegistry.ts`：对外提供 `PET_CATEGORIES`、`PET_LIST`、`PET_REGISTRY`、`getPetProfile`、`getPetCategory`、`getPetsByCategory`、`getCategoryCounts`、`searchPets` 等查询与校验能力。
   - `src/core/features.ts`：集中维护设置窗口一级导航 `SETTINGS_NAV_ITEMS`、平台能力清单 `FEATURE_MODULES` 与 `isValidSettingsSection`。
-  - `src/core/usePetStateMachine.ts`：独立于 UI 与渲染层的行为状态机 Hook（提供 `sayLine` 支持外部台词气泡联动）。
+  - `src/core/usePetStateMachine.ts`：独立于 UI 与渲染层的行为状态机 Hook（提供 `sayLine` 支持外部台词气泡联动；待机微动作可用 `enableMicroActions` 关闭；`sayAmbientLine` 用于空闲主动搭话）。
+  - `src/core/petGesture.ts`：点击手势的纯函数判定（单击 / 双击 / 狂点），供主窗口事件处理与单元测试复用。
+  - `src/core/proactive.ts`：空闲主动搭话的纯函数判定（空闲阈值、打扰场景、气泡停留时长），并集中防御 NaN 等脏数据。
+  - `src/core/*.test.ts`：Vitest 单元测试（`npm.cmd test`），覆盖点击手势、主动搭话判定与时间段划分。
   - `src/core/chatHistory.ts`：按角色隔离的异步会话历史管理层，在桌面端通过后端 `chat_history` 命令读写 `%APPDATA%/chat_history/<petId>.json` 并订阅 `pet:chat-history-changed` 跨窗口同步（首次读取支持从旧 `localStorage` 自动一次性迁移并清理），浏览器预览模式保留 `localStorage` 降级。
   - `src/core/windowController.ts`：封装 Tauri 2 窗口控制、气泡聊天窗口尺寸联动（`setBubbleChatOpen`）、AI 对话与历史/测试命令、全局快捷键状态控制、`pet:game-compat-changed` 等事件订阅及浏览器预览降级逻辑。
   - `src/components/SpeechBubble.tsx` & `src/styles/global.css`：主宠物互动台词气泡与深色圆角胶囊风格的桌面气泡直接聊天双模式组件。
@@ -127,7 +130,7 @@ export const EXAMPLE_PET_ASSET_BUNDLE: PetAssetBundle = {
 };
 ```
 
-> 说明：`lines` 的类型为 `Record<PetState, string[]>`，因此 `idle` / `walk` / `drag` / `happy` / `sleep` / `angry` / `yawn` / `stretch` / `look` / `pat` 十个状态都必须给出（可为空数组）。`assets` 中的状态贴图为可选项，未配置时 `getPetAsset` 会自动回退到 `idle`，因此扩展新状态无需先准备美术资源；摸头 `pat` 目前复用角色开心表情并叠加 CSS 反馈，后续放入 `pets/<id>/pat.png` 后只需在 `assets.pat` 指向它即可。
+> 说明：`lines` 的类型为 `PetLines`（`Partial<Record<PetState, string[]>> & { idle: string[] }`），因此只有 `idle` 必填，其余状态（`walk` / `drag` / `happy` / `sleep` / `angry` / `yawn` / `stretch` / `look` / `pat`）缺省时由 `pickPetLine` 自动回退到 idle 台词。`assets` 中的状态贴图为可选项，未配置时 `getPetAsset` 会自动回退到 `idle`，因此扩展新状态无需先准备美术资源；摸头 `pat` 目前复用角色开心表情并叠加 CSS 反馈，后续放入 `pets/<id>/pat.png` 后只需在 `assets.pat` 指向它即可。
 
 2. 在 `src/core/pets/index.ts` 的 `PET_ASSET_BUNDLES` 中完成注册：
 
@@ -186,12 +189,12 @@ export const PET_ASSET_BUNDLES: Record<string, PetAssetBundle> = {
   - 状态机通过 `resolvePetId`、`getPetProfile` 与 `pickPetLine` 读取当前角色数据，完全不依赖具体 DOM 结构或贴图类型。
   - 待机微动作：`MICRO_ACTION_STATES`（`yawn` / `stretch` / `look`）会在 `idle` 时按 7–16 秒的随机间隔穿插一次 1.6–2.4 秒的短动作，30% 概率配一句低声台词；微动作不重置自动打盹计时，进入漫步 / 拖拽 / 睡眠 / 互动时立即停表。可通过 `usePetStateMachine({ enableMicroActions })` 关闭。
   - 长按摸头：`triggerHeadPat()` 切入 `pat` 状态并展示角色 `lines.pat` 台词，2.6 秒后自动回到待机。
-  - 空闲主动搭话：`sayAmbientLine(text, durationMs?)` 只弹台词气泡，不改变状态、不重置打盹计时；App 侧根据 `settings.proactiveChatSeconds` 与用户最近操作时间定时调用，并用 `pickProactiveLine` 按时间段选取台词。
-  - 若需新增行为状态（例如 `"chat"` 对话思考态或 `"music"` 互动状态）：
-    1. 在 `src/core/types.ts` 的 `PetState` 中追加新状态；
-    2. 在 `src/core/pets/*.ts` 为各角色补充对应 `lines`（以及可选的 `assets`，未配置时 `getPetAsset` 会自动回退到 `idle`）；
-    3. 在 `usePetStateMachine` 中增加对应的状态转换方法与计时器清理逻辑；
-    4. 若需样式配合，可在 `src/styles/global.css` 为 `.pet-state-<state>` 补充动画效果。
+  - 空闲主动搭话：`sayAmbientLine(text, durationMs?)` 只弹台词气泡、不改变表情状态；若宠物正处于 `sleep`，会先唤醒到 `idle` 并按正常打盹时长重新计时，避免「睡着说久坐提醒」。App 侧根据 `settings.proactiveChatSeconds`（默认 0 关闭）与用户最近操作时间定时调用，并用 `pickProactiveLine` 按时间段选取台词（可传入 `excludeText` 避开上一条）。
+- 若需新增行为状态（例如 `"chat"` 对话思考态或 `"music"` 互动状态）：
+  1. 在 `src/core/types.ts` 的 `PetState` 中追加新状态；
+  2. 在 `src/core/pets/*.ts` 为各角色补充对应 `lines`（`PetLines` 仅强制 `idle`，其余状态缺省时自动回退 idle 台词；`assets` 未配置时 `getPetAsset` 会自动回退到 `idle`）；
+  3. 在 `usePetStateMachine` 中增加对应的状态转换方法与计时器清理逻辑；
+  4. 若需样式配合，可在 `src/styles/global.css` 为 `.pet-state-<state>` 补充动画效果。
 - 视线跟随：`src-tauri/src/lib.rs` 的热区轮询（60ms）在光标靠近主窗口时广播 `pet:cursor-look`（`{ x, y, active }`，窗口内逻辑像素坐标，离开范围时补发一次 `active: false`）；`src/App.tsx` 订阅后以宠物头部为锚点归一化到 `-1 ~ 1`，写入 `.pet-hit-area` 的 `--gaze-x` / `--gaze-y`，最终由 `.pet-image` 的 `translate` 属性生效（与镜像翻转的 `transform` 互不覆盖）。浏览器预览模式没有后台轮询，自动退化为窗口内 `pointermove` 监听。
 
 ### 3. 设置分区与功能模块扩展（`SettingsSection`、`features.ts` 与 `normalize_settings_section`）
