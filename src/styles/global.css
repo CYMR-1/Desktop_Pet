@@ -466,7 +466,10 @@ html[data-window="pet"] .speech-bubble-capsule-actions {
 
 /* 视频已经绘制了完整动作，保持画布与贴边裁切线固定。 */
 :is(.pet-state-yawn, .pet-state-stretch, .pet-state-look, .pet-state-dock):has(> .pet-video) {
+  /* 不再叠加任何 CSS 形变：贴边处的角色本就贴着画布裁剪线，
+     再向屏幕外位移会被裁掉一条边。 */
   animation: none;
+  --dock-shift: 0px;
 }
 
 :is(.pet-state-yawn, .pet-state-stretch, .pet-state-look, .pet-state-dock) > .pet-video {

@@ -201,6 +201,25 @@ export function shouldFlipForWalk(
   return naturalFacing === "right" ? movingLeft : !movingLeft;
 }
 
+/**
+ * 贴边停靠时的镜像判定
+ *
+ * 停靠素材是「贴着画布某一侧边缘」绘制的（例如爱弥斯的探头动画贴在画布左边）。
+ * 因此是否镜像只取决于**停在哪一侧屏幕边缘**：停在素材绘制侧的边缘不镜像，
+ * 停在另一侧则镜像，这样角色的裁剪边始终落在屏幕边缘上。
+ * 素材未声明 `edgeAnchor`（文字占位等）时沿用调用方给的兜底判定。
+ */
+export function shouldFlipForDock(
+  dockEdge: "left" | "right" | null,
+  edgeAnchor: "left" | "right" | undefined,
+  fallbackFlipped: boolean
+): boolean {
+  if (!dockEdge || !edgeAnchor) {
+    return fallbackFlipped;
+  }
+  return dockEdge !== edgeAnchor;
+}
+
 /** 时间段划分：清晨问候 / 白天提醒 / 深夜劝睡 */
 export type ProactivePeriod = "morning" | "day" | "night";
 

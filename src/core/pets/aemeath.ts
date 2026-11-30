@@ -19,8 +19,12 @@ export const AEMEATH_ASSET_BUNDLE: PetAssetBundle = {
     look: { src: resolvePetAssetUrl("pets/aemeath/look.webm"), alt: "爱弥斯张望", durationMs: 4_000 },
     // 摸头暂以开心表情作占位（后续可替换为专属 pat.webp，无需改代码）
     pat: { src: resolvePetAssetUrl("pets/aemeath/happy.webp"), alt: "爱弥斯被摸头" },
-    // 停在左缘时播放原片，停在右缘时随既有朝向规则镜像。
-    dock: { src: resolvePetAssetUrl("pets/aemeath/dock.webm"), alt: "爱弥斯贴边探头" },
+    // 停在左缘时播放原片（素材贴画布左边缘），停在右缘时自动镜像。
+    dock: {
+      src: resolvePetAssetUrl("pets/aemeath/dock.webm"),
+      alt: "爱弥斯贴边探头",
+      edgeAnchor: "left",
+    },
   },
   lines: {
     idle: [

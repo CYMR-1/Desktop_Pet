@@ -11,7 +11,13 @@ import {
   saveChatHistory,
   subscribeChatHistory,
 } from "./core/chatHistory";
-import { getPetAsset, getPetProfile, pickProactiveLine, shouldFlipForWalk } from "./core/petRegistry";
+import {
+  getPetAsset,
+  getPetProfile,
+  pickProactiveLine,
+  shouldFlipForDock,
+  shouldFlipForWalk,
+} from "./core/petRegistry";
 import { type MenuAnchorRect, type MenuPanelSide } from "./core/menuLayout";
 import {
   buildPetMaskRects,
@@ -383,6 +389,8 @@ export function App() {
   const stopActiveWalkRef = useRef<() => void>(() => {});
   const cancelAllWalkRef = useRef<() => void>(() => {});
   const ensureWalkScheduledRef = useRef<() => void>(() => {});
+  /** 进入停靠后的一次性贴边对齐计时器（标签尺寸切换会让角色在窗口内平移） */
+  const dockAlignTimerRef = useRef<number | null>(null);
   const stateRef = useRef(state);
   /** 视线跟随：(x, y) 归一化偏移在 rAF 中合并写入宠物热区的 CSS 变量 */
   const gazeRafRef = useRef<number | null>(null);
@@ -849,15 +857,12 @@ export function App() {
         mask && imageBox
           ? buildPetMaskRects(mask, imageBox, petFlippedRef.current)
           : [];
-      const petFallbackRect = visual instanceof HTMLVideoElement
-        ? null
-        : layoutBoxToInteractiveRect(measureLayoutBox(petRef.current));
+      // 遮罩未就绪（视频首帧、状态刚切换）时的兜底：用贴图元素自身的绘制盒。
+      // 既不会把整块透明窗口当成命中区，也不会让贴边计算退化成整窗基准
+      // （整窗基准会带上两侧透明留白，导致停靠后角色离屏幕边缘还有一段空隙）。
+      const mediaFallbackRect = layoutBoxToInteractiveRect(imageBox);
       const petRects: InteractiveRect[] =
-        maskRects.length > 0
-          ? maskRects
-          : petFallbackRect
-            ? [petFallbackRect]
-            : [];
+        maskRects.length > 0 ? maskRects : mediaFallbackRect ? [mediaFallbackRect] : [];
 
       const bubbleRect = layoutBoxToInteractiveRect(measureLayoutBox(bubbleRef.current));
       const menuRect = layoutBoxToInteractiveRect(measureLayoutBox(menuRef.current));
@@ -875,11 +880,13 @@ export function App() {
         // 热区上报失败仅影响穿透判定，下一帧会再次上报，无需打扰用户
       });
 
-      // 角色轮廓（而不是整块透明窗口）作为碰撞与贴边的基准
+      // 角色轮廓（而不是整块透明窗口）作为碰撞与贴边的基准。
+      // 遮罩未就绪时退到「贴图绘制盒」：它仍属于角色可见区域，
+      // 不会像整窗基准那样把两侧透明留白也算进去（那会让停靠位置离屏幕边缘差一段）。
       const visualBounds =
         mask && imageBox
           ? maskContentRect(mask, imageBox, petFlippedRef.current)
-          : null;
+          : mediaFallbackRect;
       const previousBounds = lastVisualBoundsRef.current;
       const boundsChanged =
         visualBounds === null
@@ -902,7 +909,7 @@ export function App() {
       // 普通台词气泡是临时浮层，不计入并集，避免宠物在边缘说话时被反复往屏幕内推。
       const contentBounds = unionRects(
         [
-          visualBounds ?? petFallbackRect,
+          visualBounds,
           bubbleChatOpenRef.current ? bubbleRect : null,
           menuRect,
         ].filter((rect): rect is InteractiveRect => rect !== null)
@@ -1416,6 +1423,10 @@ export function App() {
       stopActiveWalkRef.current = () => {};
       cancelAllWalkRef.current = () => {};
       ensureWalkScheduledRef.current = () => {};
+      if (dockAlignTimerRef.current !== null) {
+        window.clearTimeout(dockAlignTimerRef.current);
+        dockAlignTimerRef.current = null;
+      }
       setWalkDirection(null);
       setDockEdge(null);
       clearDock();
@@ -1448,6 +1459,10 @@ export function App() {
       if (walkStopTimer !== null) {
         window.clearTimeout(walkStopTimer);
         walkStopTimer = null;
+      }
+      if (dockAlignTimerRef.current !== null) {
+        window.clearTimeout(dockAlignTimerRef.current);
+        dockAlignTimerRef.current = null;
       }
       if (stepTimer !== null) {
         window.clearInterval(stepTimer);
@@ -1547,6 +1562,22 @@ export function App() {
       setDockEdge(inwardDir > 0 ? "left" : "right");
       persistWalkedPosition();
       dockAtEdge();
+      // 停靠贴图与漫步贴图宽高比不同，切换后角色在窗口内的水平位置会整体平移，
+      // 而落位只在漫步那一步夹紧过一次。这里等 dock 轮廓上报后再朝屏幕边缘走 1px，
+      // 让 Rust 侧按**当前**轮廓把内容重新夹到边缘上，保证左右两侧都真正贴住。
+      if (dockAlignTimerRef.current !== null) {
+        window.clearTimeout(dockAlignTimerRef.current);
+      }
+      const alignDir: -1 | 1 = inwardDir > 0 ? -1 : 1;
+      dockAlignTimerRef.current = window.setTimeout(() => {
+        dockAlignTimerRef.current = null;
+        if (cancelled || isDraggingRef.current || stateRef.current !== "dock") {
+          return;
+        }
+        void stepPetWalk(alignDir, 1).catch(() => {
+          // 对齐失败不影响停靠状态，下一次漫步会重新定位
+        });
+      }, 220);
       if (!cancelled && !isDraggingRef.current && stateRef.current !== "sleep") {
         scheduleNextWalk();
       }
@@ -1593,6 +1624,11 @@ export function App() {
     return () => {
       cancelled = true;
       clearAllWalkTimers();
+      // 停靠贴边对齐可能仍在等待中：卸载/重建漫步逻辑时一并取消
+      if (dockAlignTimerRef.current !== null) {
+        window.clearTimeout(dockAlignTimerRef.current);
+        dockAlignTimerRef.current = null;
+      }
       stopActiveWalkRef.current = () => {};
       cancelAllWalkRef.current = () => {};
       ensureWalkScheduledRef.current = () => {};
@@ -2300,10 +2336,16 @@ export function App() {
     "--accent-border": profile.theme.accentBorder,
   } as CSSProperties;
 
-  const effectiveFlipped =
-    (state === "walk" || state === "dock") && walkDirection !== null
+  // 贴边停靠的镜像只由「停在哪一侧」决定（停靠素材是贴着画布某一侧边缘绘制的，
+  // 与漫步方向无关）；其余状态沿用「漫步方向 / 用户镜像设置」的既有规则。
+  const walkFlip =
+    state === "walk" && walkDirection !== null
       ? shouldFlipForWalk(walkDirection, profile.walkNaturalFacing)
       : flipHorizontal;
+  const effectiveFlipped =
+    state === "dock"
+      ? shouldFlipForDock(dockEdge, profile.assets.dock?.edgeAnchor, walkFlip)
+      : walkFlip;
 
   // 遮罩坐标需要跟随当前镜像状态：在渲染阶段写入，供 rAF 中的热区上报读取
   petFlippedRef.current = effectiveFlipped;

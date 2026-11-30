@@ -4,6 +4,7 @@ import {
   getPetProfile,
   pickProactiveLine,
   resolveProactivePeriod,
+  shouldFlipForDock,
 } from "./petRegistry";
 import type { PetState } from "./types";
 
@@ -62,6 +63,26 @@ describe("角色状态素材与台词覆盖", () => {
     }
 
     expect(incomplete).toEqual([]);
+  });
+});
+
+describe("shouldFlipForDock", () => {
+  it("按停靠侧与素材绘制边决定镜像，而非漫步方向", () => {
+    // 素材贴着画布左边缘绘制：停左缘不镜像、停右缘镜像
+    expect(shouldFlipForDock("left", "left", false)).toBe(false);
+    expect(shouldFlipForDock("left", "left", true)).toBe(false);
+    expect(shouldFlipForDock("right", "left", false)).toBe(true);
+    expect(shouldFlipForDock("right", "left", true)).toBe(true);
+
+    // 素材贴着画布右边缘绘制时同理反之
+    expect(shouldFlipForDock("right", "right", false)).toBe(false);
+    expect(shouldFlipForDock("left", "right", false)).toBe(true);
+  });
+
+  it("未声明绘制边或未记录停靠侧时沿用兜底判定", () => {
+    expect(shouldFlipForDock("left", undefined, true)).toBe(true);
+    expect(shouldFlipForDock("right", undefined, false)).toBe(false);
+    expect(shouldFlipForDock(null, "left", true)).toBe(true);
   });
 });
 
