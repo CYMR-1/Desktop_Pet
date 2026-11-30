@@ -107,6 +107,107 @@ pub fn compute_walk_step(
     )
 }
 
+/// 停靠侧：角色贴向工作区的哪一条竖直边缘
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DockSide {
+    /// 贴工作区左边缘
+    Left,
+    /// 贴工作区右边缘
+    Right,
+}
+
+/// 停靠落位结果：需要下发的窗口新位置 + 该侧边缘在当前轮廓下的「已贴住」判定
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DockSnapResult {
+    /// 目标窗口左上角（物理像素，可直接用于 SetWindowPos / set_position）
+    pub position: (i32, i32),
+    /// 是否本来就已贴住（无需移动）
+    pub already_snapped: bool,
+    /// 目标侧是否真的落在工作区边缘（用于断言与日志）
+    pub snapped: bool,
+}
+
+/// 按「角色可见轮廓」把窗口一次性贴到工作区左 / 右边缘
+///
+/// 与 [`compute_walk_step`] 的本质区别：漫步步进只允许每帧挪 1~若干个像素并顺带判断触边，
+/// 它永远无法把「还差 12px」的窗口一次挪到边缘（提交 a411936 的停靠只等 220ms 再走 1px，
+/// 因此实测角色根本没贴住）。停靠是**一次性落位**：按轮廓尺寸直接算出唯一正确的窗口坐标，
+/// 不存在「走多少帧才到」的过程，也不会受步进上限影响。
+///
+/// 坐标契约（调用方必须遵守，否则贴边会偏）：
+/// - `window_position`、`content_offset`、`content_size`、`work_area` **全部是物理像素**。
+///   本函数不读取、也不关心缩放因子：调用方应先用当前显示器 DPI 把前端上报的逻辑轮廓
+///   换算成物理像素（参见 [`visual_rect_physical`]），于是 100% / 150% / 200% 缩放下
+///   同一套逻辑布局天然得到同一个视觉贴边结果。
+/// - `content_offset` 是**可见轮廓左上角**相对**窗口左上角**（外框原点，即 `set_position` 的坐标系）
+///   的偏移，而不是相对客户区；它允许为负（轮廓超出窗口左上角），此时目标坐标会相应反向外移，
+///   绝不能用 `saturating_sub` 之类的夹紧把它掩盖成 0。
+/// - `content_size` 必须是**当前停靠态**的 alpha 轮廓尺寸，而不是漫步态 / 其它状态的轮廓：
+///   不同状态的贴图留白不同，用错轮廓会让角色看起来离边缘有一段缝隙。
+/// - 副屏的 `work_area.x` / 右边界可以为负，全部计算在 i64 中完成，不回退到 0、不取绝对值。
+///
+/// 纵向不做「停靠」，只做越界保护：y 保持当前值，但必须落在
+/// `[work_area.y - content_offset.1, work_area.bottom() - content_offset.1 - content_size.1]` 内，
+/// 避免角色因为停靠而被顶出工作区上下边缘。
+///
+/// `snapped` 表示「算出来的位置真的让轮廓贴住了该侧边缘」：正常布局恒为 `true`；
+/// 轮廓宽度为 0 或轮廓比工作区还宽时，函数仍然返回按公式算出的位置，但标记 `snapped=false`，
+/// 调用方据此给出提示（例如记录日志并保持不动），而不是写一个贴不住的坐标。
+#[allow(dead_code)] // 由 lib.rs 的 dock_pet_to_edge 命令调用（另一处改动中接入）
+pub fn compute_dock_snap(
+    window_position: (i32, i32),
+    content_offset: (i32, i32),
+    content_size: (u32, u32),
+    work_area: PhysicalBounds,
+    side: DockSide,
+) -> DockSnapResult {
+    // 全程用 i64 参与计算：负坐标副屏与极端 DPI 下的相加都不会溢出
+    let area_x = i64::from(work_area.x);
+    let area_y = i64::from(work_area.y);
+    let area_w = i64::from(work_area.width);
+    let area_h = i64::from(work_area.height);
+    let offset_x = i64::from(content_offset.0);
+    let offset_y = i64::from(content_offset.1);
+    let content_w = i64::from(content_size.0);
+    let content_h = i64::from(content_size.1);
+
+    // 横向：轮廓左（右）边正好压在工作区边线上，反向解出窗口左上角。
+    // 左：轮廓左边界 = 窗口 x + offset → 窗口 x = 工作区左边界 - offset
+    // 右：轮廓右边界 = 窗口 x + offset + 轮廓宽 → 窗口 x = 工作区右边界 - offset - 轮廓宽
+    let target_x = match side {
+        DockSide::Left => area_x - offset_x,
+        DockSide::Right => area_x + area_w - offset_x - content_w,
+    };
+
+    // 纵向：保持当前位置，只保证轮廓不越出工作区上下边。
+    // 工作区比角色还矮时区间为空（min_y > max_y），此时取上界 min_y：
+    // 宁可让角色的脚底被裁掉一点，也不能把角色头顶顶出工作区上方。
+    let min_y = area_y - offset_y;
+    let max_y = area_y + area_h - offset_y - content_h;
+    let current_y = i64::from(window_position.1);
+    let target_y = if max_y < min_y {
+        min_y
+    } else {
+        current_y.clamp(min_y, max_y)
+    };
+
+    // 轮廓宽度为 0（尺寸还没测量出来）或轮廓比工作区更宽时，公式算出的位置贴不住边
+    let snapped = area_w > 0 && content_w > 0 && content_w <= area_w;
+
+    // 先按 i64 判定是否已经贴住，避免下面回退转换把「换算失败」误判成「已经到位」
+    let already_snapped =
+        i64::from(window_position.0) == target_x && i64::from(window_position.1) == target_y;
+
+    DockSnapResult {
+        position: (
+            i32::try_from(target_x).unwrap_or(window_position.0),
+            i32::try_from(target_y).unwrap_or(window_position.1),
+        ),
+        already_snapped,
+        snapped,
+    }
+}
+
 /// 窗口尺寸变化时保持底部中心点物理坐标不变，计算新的左上角物理位置
 pub fn compute_anchored_resize_position(
     current_x: i32,
@@ -222,10 +323,10 @@ pub fn visual_correction_to_work_area(visual: PhysicalBounds, work_area: Physica
 #[cfg(test)]
 mod tests {
     use super::{
-        clamp_position_to_work_area, compute_anchored_resize_position, compute_menu_resize_position,
-        compute_walk_step, is_correction_sane, is_point_in_rects, should_apply_position_change,
-        visual_correction_to_work_area, visual_rect_physical, InteractiveRect, MenuPanelSide,
-        PhysicalBounds, EDGE_SNAP_TOLERANCE_PX,
+        clamp_position_to_work_area, compute_anchored_resize_position, compute_dock_snap,
+        compute_menu_resize_position, compute_walk_step, is_correction_sane, is_point_in_rects,
+        should_apply_position_change, visual_correction_to_work_area, visual_rect_physical,
+        DockSide, InteractiveRect, MenuPanelSide, PhysicalBounds, EDGE_SNAP_TOLERANCE_PX,
     };
 
     #[test]
@@ -522,6 +623,246 @@ mod tests {
             ),
             (0, 400, true)
         );
+    }
+
+    #[test]
+    fn dock_snap_left_lands_exactly_on_work_area_left_edge_and_is_idempotent() {
+        // 1920×1040 主屏工作区；窗口 x=100、轮廓 offset 12、轮廓宽 220
+        let area = PhysicalBounds {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1040,
+        };
+
+        let first = compute_dock_snap((100, 500), (12, 0), (220, 330), area, DockSide::Left);
+        // 目标 x = 工作区左边界 - offset = 0 - 12 = -12（窗口透明留白允许探出屏幕）
+        assert_eq!(first.position, (-12, 500));
+        assert!(!first.already_snapped);
+        assert!(first.snapped);
+        // 轮廓左边界 = -12 + 12 = 0，正好压在工作区左边线上
+        assert_eq!(first.position.0 + 12, area.x);
+
+        // 幂等：以目标位置再算一次，位置不变且报告「已经贴住」
+        let second = compute_dock_snap(first.position, (12, 0), (220, 330), area, DockSide::Left);
+        assert_eq!(second.position, first.position);
+        assert!(second.already_snapped);
+        assert!(second.snapped);
+    }
+
+    #[test]
+    fn dock_snap_right_accounts_for_offset_and_content_width() {
+        let area = PhysicalBounds {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1040,
+        };
+
+        // 目标 x = 工作区右边界 - offset - 轮廓宽 = 1920 - 12 - 220 = 1688
+        let result = compute_dock_snap((1700, 500), (12, 0), (220, 330), area, DockSide::Right);
+        assert_eq!(result.position, (1688, 500));
+        assert!(!result.already_snapped);
+        assert!(result.snapped);
+        // 轮廓右边界 = 1688 + 12 + 220 = 1920，正好压在工作区右边线上
+        assert_eq!(result.position.0 + 12 + 220, area.x + area.width as i32);
+
+        // 同样具备幂等性
+        let again = compute_dock_snap(result.position, (12, 0), (220, 330), area, DockSide::Right);
+        assert_eq!(again.position, result.position);
+        assert!(again.already_snapped);
+    }
+
+    #[test]
+    fn dock_snap_regression_moves_far_more_than_one_walk_step() {
+        // 回归 a411936：停靠只等 220ms 再按「漫步步进」走 1px，实测根本贴不住边缘。
+        let area = PhysicalBounds {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1040,
+        };
+
+        // 左侧：轮廓左边界 = 0 + 12 = 12，离左边线还有 12px 余量
+        let left = compute_dock_snap((0, 500), (12, 0), (220, 330), area, DockSide::Left);
+        assert_eq!(left.position.0, -12);
+        // 位移 = 0 → -12，共 12px
+        assert!(left.position.0.abs() >= 12);
+
+        // 右侧：轮廓右边界 = 1676 + 12 + 220 = 1908，离右边线还有 12px 余量
+        let right = compute_dock_snap((1676, 500), (12, 0), (220, 330), area, DockSide::Right);
+        assert_eq!(right.position.0, 1688);
+        assert!((right.position.0 - 1676).abs() >= 12);
+
+        // 对照：同样的 12px 余量交给漫步步进，它一步只挪 1px 且认为自己没触边，
+        // 于是「每帧走 1px」的对齐方式永远差 11px 贴不住 —— 这正是 a411936 的根因。
+        let (walk_left, _, walk_left_hit) = compute_walk_step(
+            PhysicalBounds {
+                x: 12,
+                y: 500,
+                width: 220,
+                height: 330,
+            },
+            area,
+            -1,
+            1,
+        );
+        assert_eq!(walk_left, 11);
+        assert!(!walk_left_hit);
+
+        let (walk_right, _, walk_right_hit) = compute_walk_step(
+            PhysicalBounds {
+                x: 1688,
+                y: 500,
+                width: 220,
+                height: 330,
+            },
+            area,
+            1,
+            1,
+        );
+        assert_eq!(walk_right, 1689);
+        assert!(!walk_right_hit);
+    }
+
+    #[test]
+    fn dock_snap_keeps_negative_coordinates_on_secondary_monitor() {
+        // 副屏在主屏左侧：工作区 x=-1920、宽 1920，因此右边界 = 0
+        let area = PhysicalBounds {
+            x: -1920,
+            y: 0,
+            width: 1920,
+            height: 1040,
+        };
+
+        // 左侧：目标 x = -1920 - 12 = -1932，绝不能被夹到 0 或取绝对值
+        let left = compute_dock_snap((-1500, 400), (12, 0), (220, 330), area, DockSide::Left);
+        assert_eq!(left.position, (-1932, 400));
+        assert!(left.snapped);
+        assert_eq!(left.position.0 + 12, area.x);
+
+        // 右侧：目标 x = (-1920 + 1920) - 12 - 220 = -232
+        let right = compute_dock_snap((-1500, 400), (12, 0), (220, 330), area, DockSide::Right);
+        assert_eq!(right.position, (-232, 400));
+        assert!(right.snapped);
+        // 轮廓右边界 = -232 + 12 + 220 = 0，即副屏右边界
+        assert_eq!(right.position.0 + 12 + 220, area.x + area.width as i32);
+    }
+
+    #[test]
+    fn dock_snap_edge_results_hold_at_150_percent_dpi() {
+        // 同一套逻辑布局在 150% 缩放下：窗口 220×330 逻辑 → 330×495 物理，
+        // 轮廓 146.67×220 逻辑 → 220×330 物理，留白 8 逻辑 → 12 物理。
+        let area = PhysicalBounds {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1040,
+        };
+
+        let left = compute_dock_snap((150, 700), (12, 0), (220, 330), area, DockSide::Left);
+        assert_eq!(left.position.0, -12);
+        assert_eq!(left.position.0 + 12, area.x);
+        assert!(left.snapped);
+
+        let right = compute_dock_snap((1500, 700), (12, 0), (220, 330), area, DockSide::Right);
+        // 1920 - 12 - 220 = 1688
+        assert_eq!(right.position.0, 1688);
+        assert_eq!(right.position.0 + 12 + 220, area.x + area.width as i32);
+        assert!(right.snapped);
+
+        // 200% 缩放同理：轮廓与留白一起放大一倍（440×660，留白 24），依然贴边
+        let right_200 = compute_dock_snap((1200, 400), (24, 0), (440, 660), area, DockSide::Right);
+        // 1920 - 24 - 440 = 1456
+        assert_eq!(right_200.position.0, 1456);
+        assert_eq!(
+            right_200.position.0 + 24 + 440,
+            area.x + area.width as i32,
+            "缩放改变的是物理像素数量，贴边关系不变"
+        );
+    }
+
+    #[test]
+    fn dock_snap_never_pushes_content_out_vertically() {
+        // 工作区高 1080，轮廓高 1200：上下夹紧区间为空，取上界，y 落在 0 而不是 -120
+        let area = PhysicalBounds {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        };
+        let tall = compute_dock_snap((100, 500), (12, 0), (220, 1200), area, DockSide::Left);
+        assert_eq!(tall.position.1, area.y);
+        assert_eq!(tall.position.1, 0);
+        // 纵向被改成 0 说明这一次确实需要移动
+        assert!(!tall.already_snapped);
+
+        // 正常高度但窗口已探出下边缘：y 夹到 1080 - 0 - 330 = 750
+        let sunk = compute_dock_snap((100, 1000), (12, 0), (220, 330), area, DockSide::Right);
+        assert_eq!(sunk.position.1, 750);
+        assert_eq!(sunk.position.0, 1688);
+
+        // offset 参与纵向夹紧：min_y = 0 - 30 = -30，max_y = 1080 - 30 - 330 = 720
+        let offset_down = compute_dock_snap((100, 900), (12, 30), (220, 330), area, DockSide::Left);
+        assert_eq!(offset_down.position.1, 720);
+        // 轮廓下边界 = 720 + 30 + 330 = 1080，正好贴住工作区底边
+        assert_eq!(offset_down.position.1 + 30 + 330, area.y + area.height as i32);
+
+        // 轮廓位于窗口左上角之外（offset 为负）时同样按上界保护
+        let negative_offset = compute_dock_snap((100, 0), (12, -40), (220, 330), area, DockSide::Left);
+        assert_eq!(negative_offset.position.1, 40);
+        // 轮廓上边界 = 40 + (-40) = 0
+        assert_eq!(negative_offset.position.1 - 40, area.y);
+    }
+
+    #[test]
+    fn dock_snap_reports_not_snapped_for_unusable_content_size() {
+        let area = PhysicalBounds {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1040,
+        };
+
+        // 轮廓尺寸还是 0（尚未测量出来）：不 panic，照常返回公式结果，但标记贴不住
+        let zero = compute_dock_snap((100, 500), (12, 0), (0, 0), area, DockSide::Left);
+        assert_eq!(zero.position.0, -12);
+        assert!(!zero.snapped);
+        assert!(!zero.already_snapped);
+
+        // 轮廓比工作区还宽：左右两侧都贴不住，但位置仍按公式给出，交给调用方决定是否移动
+        let oversized_left = compute_dock_snap((100, 500), (12, 0), (2000, 330), area, DockSide::Left);
+        assert_eq!(oversized_left.position.0, -12);
+        assert!(!oversized_left.snapped);
+
+        let oversized_right =
+            compute_dock_snap((100, 500), (12, 0), (2000, 330), area, DockSide::Right);
+        // 1920 - 12 - 2000 = -92
+        assert_eq!(oversized_right.position.0, -92);
+        assert!(!oversized_right.snapped);
+    }
+
+    #[test]
+    fn dock_snap_handles_negative_content_offset_without_saturating() {
+        // 轮廓超出窗口左上角（offset 为负）：目标坐标必须反向外移，不能用 saturating_sub 抹成 0
+        let area = PhysicalBounds {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1040,
+        };
+
+        let left = compute_dock_snap((100, 500), (-8, -6), (220, 330), area, DockSide::Left);
+        // 0 - (-8) = 8
+        assert_eq!(left.position.0, 8);
+        assert_eq!(left.position.0 - 8, area.x);
+        assert!(left.snapped);
+
+        let right = compute_dock_snap((100, 500), (-8, -6), (220, 330), area, DockSide::Right);
+        // 1920 - (-8) - 220 = 1708
+        assert_eq!(right.position.0, 1708);
+        assert_eq!(right.position.0 - 8 + 220, area.x + area.width as i32);
+        assert!(right.snapped);
     }
 
     #[test]
