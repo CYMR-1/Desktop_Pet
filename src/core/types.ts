@@ -173,6 +173,8 @@ export type HorizontalFacing = "left" | "right";
 export interface PetAssetConfig {
   src: string;
   alt: string;
+  /** 待机微动作完整播放一轮所需的时间（毫秒） */
+  durationMs?: number;
 }
 
 /** 多模态对话消息中的图片负载（base64 PNG，不含 data URI 前缀） */

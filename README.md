@@ -31,8 +31,8 @@ Desktop_Pet/
 │   ├── assemble-portable.mjs  # Release 多文件便携目录与 ZIP 压缩包组装脚本
 │   └── convert_pet_assets_to_webp.py # PNG / GIF → WebP 素材转换脚本（.venv + Pillow）
 ├── src/
-│   ├── assets/pets/           # 正式宠物美术资源（WebP 静态 / 动态图，按角色 ID 分目录，发布时外置到 resources/pets/）
-│   │   ├── aemeath/           # 爱弥斯状态贴图（WebP）
+│   ├── assets/pets/           # 正式宠物美术资源（WebP / 透明 WebM，发布时外置到 resources/pets/）
+│   │   ├── aemeath/           # 爱弥斯状态贴图与长版微动作
 │   │   ├── hutao/             # 胡桃状态贴图（WebP）
 │   │   └── odette/            # 奥黛塔状态贴图（WebP）
 │   ├── components/            # 宠物精灵（PetSprite）、气泡、右键菜单、角色库（PetGallery）、设置窗口、快捷键录制器（ShortcutRecorder.tsx）与 AI 对话窗口（ChatWindow.tsx）
@@ -141,7 +141,7 @@ npm.cmd run build:portable
 
 ## 发布与安装程序
 
-- **外置多文件资源结构**：Release 构建不再将宠物贴图全数内联进主 `.exe`；主程序 `DesktopPet.exe` 体积更轻量，宠物目录与美术贴图拆分为独立外部文件（`resources/petCatalog.json` 与 `resources/pets/<pet-id>/`），由 Rust 端通过自定义 `petasset` 协议按需加载。所有界面素材统一为 **WebP**（静态图与动态图），素材目录体积从约 19.75 MB 降至约 4.59 MB；新增或替换素材请使用 `scripts/convert_pet_assets_to_webp.py`，格式约定详见 `AGENTS.md`。
+- **外置多文件资源结构**：主程序 `DesktopPet.exe` 通过 `petasset` 协议按需加载外置角色目录与贴图（`resources/petCatalog.json`、`resources/pets/<pet-id>/`）。常规静态图与动图使用 **WebP**，长版循环可使用带 alpha 的 **WebM**。爱弥斯的打哈欠、张望、伸懒腰和贴边探头已使用 4 秒透明 WebM。素材格式详见 `docs/EXTENDING.md`。
 - Windows 安装程序采用 NSIS 单文件安装向导（`*-setup.exe`），默认面向当前用户免管理员权限安装，安装目录同样保持 `DesktopPet.exe` + `resources/` 多文件结构，并内建 WebView2 引导检查；同时提供免安装多文件便携包 `DesktopPet-<version>-win-x64.zip`。
 - 仓库已配置 GitHub Actions 自动发版工作流（`.github/workflows/release.yml`）：推送 `v*` 版本标签（或在 GitHub Actions 页面手动触发并指定标签）后，会自动执行前端构建、`cargo clippy`、`cargo test`、Windows NSIS 打包与多文件便携包组装，并将产物上传至对应 GitHub Release。
 

@@ -414,7 +414,7 @@ html[data-window="pet"] .speech-bubble-capsule-actions {
   animation: pet-angry-shake 0.18s linear infinite;
 }
 
-/* 待机微动作：打哈欠 / 伸懒腰 / 张望（素材复用 idle，仅叠加形变）
+/* 静态贴图的待机微动作：打哈欠 / 伸懒腰 / 张望
    动画时长控制在状态最短持续时间（1.6s）以内，避免被状态复位中途截断 */
 .pet-state-yawn {
   animation: pet-yawn 1.5s ease-in-out;
@@ -462,6 +462,16 @@ html[data-window="pet"] .speech-bubble-capsule-actions {
 .pet-state-dock.pet-dock-right {
   --dock-shift: 2px;
   transform-origin: right bottom;
+}
+
+/* 视频已经绘制了完整动作，保持画布与贴边裁切线固定。 */
+:is(.pet-state-yawn, .pet-state-stretch, .pet-state-look, .pet-state-dock):has(> .pet-video) {
+  animation: none;
+}
+
+:is(.pet-state-yawn, .pet-state-stretch, .pet-state-look, .pet-state-dock) > .pet-video {
+  translate: none;
+  transition: none;
 }
 
 .pet-pat-effects {

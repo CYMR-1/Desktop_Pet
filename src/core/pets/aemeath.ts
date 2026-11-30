@@ -1,7 +1,7 @@
 import { resolvePetAssetUrl } from "../assetUrl";
 import type { PetAssetBundle } from "../types";
 
-/** 爱弥斯贴图资源与台词包（外置资源路径按需加载，统一使用 WebP） */
+/** 爱弥斯贴图、透明动画与台词包 */
 export const AEMEATH_ASSET_BUNDLE: PetAssetBundle = {
   assets: {
     idle: { src: resolvePetAssetUrl("pets/aemeath/idle.webp"), alt: "爱弥斯待机" },
@@ -10,17 +10,17 @@ export const AEMEATH_ASSET_BUNDLE: PetAssetBundle = {
     happy: { src: resolvePetAssetUrl("pets/aemeath/happy.webp"), alt: "爱弥斯开心" },
     sleep: { src: resolvePetAssetUrl("pets/aemeath/sleep.webp"), alt: "爱弥斯犯困" },
     angry: { src: resolvePetAssetUrl("pets/aemeath/angry.webp"), alt: "爱弥斯生气" },
-    // 待机微动作占位图（文字占位：后续用同名文件覆盖即可，无需改代码）
-    yawn: { src: resolvePetAssetUrl("pets/aemeath/yawn.webp"), alt: "爱弥斯打哈欠（占位图）" },
+    yawn: { src: resolvePetAssetUrl("pets/aemeath/yawn.webm"), alt: "爱弥斯打哈欠", durationMs: 4_000 },
     stretch: {
-      src: resolvePetAssetUrl("pets/aemeath/stretch.webp"),
-      alt: "爱弥斯伸懒腰（占位图）",
+      src: resolvePetAssetUrl("pets/aemeath/stretch.webm"),
+      alt: "爱弥斯伸懒腰",
+      durationMs: 4_000,
     },
-    look: { src: resolvePetAssetUrl("pets/aemeath/look.webp"), alt: "爱弥斯张望（占位图）" },
+    look: { src: resolvePetAssetUrl("pets/aemeath/look.webm"), alt: "爱弥斯张望", durationMs: 4_000 },
     // 摸头暂以开心表情作占位（后续可替换为专属 pat.webp，无需改代码）
     pat: { src: resolvePetAssetUrl("pets/aemeath/happy.webp"), alt: "爱弥斯被摸头" },
-    // 贴边停靠占位图（由用户提供的文字占位素材转换而来）
-    dock: { src: resolvePetAssetUrl("pets/aemeath/dock.webp"), alt: "爱弥斯贴边停靠" },
+    // 停在左缘时播放原片，停在右缘时随既有朝向规则镜像。
+    dock: { src: resolvePetAssetUrl("pets/aemeath/dock.webm"), alt: "爱弥斯贴边探头" },
   },
   lines: {
     idle: [

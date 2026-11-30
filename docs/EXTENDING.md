@@ -86,6 +86,8 @@ src/assets/pets/example_pet/
 >
 > 静态图用 `--quality 90`（透明通道默认 100），动图用 `--quality 85` 并保留原帧率与无限循环；转换后删除原 PNG / GIF。帧数极多、体积仍偏大的循环动画可改用带 alpha 通道的 WebM（VP9 + `yuva420p`，由 `<video autoplay loop muted playsinline>` 播放，`PetSprite` 会按 `.webm` 扩展名自动切换渲染分支）。
 
+打哈欠、伸懒腰和张望等长版微动作可在角色资源包的对应条目填写 `durationMs`，让状态机按动画时长返回待机。爱弥斯的这三个动作和贴边探头使用 4 秒、24 FPS 的透明 WebM。贴边素材的原生裁切方向要与停靠时的镜像规则一致。
+
 > 提示：请确认行走素材（`walk`）的**原生朝向**（人物默认面向左还是面向右），后续需在目录的 `walkNaturalFacing` 中准确填写 `"left"` 或 `"right"`，以便自主漫步时由 `shouldFlipForWalk` 自动计算水平镜像翻转。
 
 ### 第 2 步：在 `src/core/petCatalog.json` 注册角色元信息
@@ -230,7 +232,7 @@ export const PET_ASSET_BUNDLES: Record<string, PetAssetBundle> = {
   3. 在 `usePetStateMachine` 中增加对应的状态转换方法与计时器清理逻辑；
   4. 若需样式配合，可在 `src/styles/global.css` 为 `.pet-state-<state>` 补充动画效果。
 - 视线跟随：`src-tauri/src/lib.rs` 的热区轮询（60ms）在光标靠近主窗口时广播 `pet:cursor-look`（`{ x, y, active }`，窗口内逻辑像素坐标，离开范围时补发一次 `active: false`）；`src/App.tsx` 订阅后以宠物头部为锚点归一化到 `-1 ~ 1`，写入 `.pet-hit-area` 的 `--gaze-x` / `--gaze-y`，最终由 `.pet-image` 的 `translate` 属性生效（与镜像翻转的 `transform` 互不覆盖）。浏览器预览模式没有后台轮询，自动退化为窗口内 `pointermove` 监听。
-- 像素级命中与轮廓碰撞：`src/core/petHitMask.ts` 加载当前状态贴图（`crossOrigin="anonymous"`，依赖 `petasset` 响应里的 `Access-Control-Allow-Origin`），读取 alpha 生成归一化网格，输出「命中矩形」与「内容包围盒」；`App.tsx` 通过 `update_interactive_rects` 上报只覆盖角色实体的热区，通过 `update_pet_visual_bounds` 上报轮廓矩形，Rust 端据此执行漫步触边、拖拽夹紧与归位（贴图留白允许越界）。贴图镜像显示时遮罩与包围盒同步水平翻转；视频（`.webm`）或遮罩计算失败时自动回退整块矩形与整窗尺寸。新增角色无需额外配置，遮罩按状态贴图自动生成。
+- 像素级命中与轮廓碰撞：`src/core/petHitMask.ts` 加载当前状态贴图（`crossOrigin="anonymous"`，依赖 `petasset` 响应里的 `Access-Control-Allow-Origin`），读取 alpha 生成归一化网格，输出「命中矩形」与「内容包围盒」；`App.tsx` 通过 `update_interactive_rects` 上报只覆盖角色实体的热区，通过 `update_pet_visual_bounds` 上报轮廓矩形，Rust 端据此执行漫步触边、拖拽夹紧与归位（贴图留白允许越界）。贴图镜像显示时遮罩与包围盒同步水平翻转；WebM 播放时从解码帧读取 alpha 并同步命中区域。图片遮罩读取失败时使用既有布局回退，视频帧尚未就绪时暂不建立宠物热区。
 - 撞边行为：设置项 `edgeBehavior`（`bounce` / `dock`）决定漫步撞边后反弹还是进入 `dock` 贴边停靠；停靠台词通过 `lines.dock` 配置（缺省回退 idle），并有 3 分钟冷却。
 - 右键菜单净空（避免菜单遮挡角色，且位置绝对稳定）：打开菜单分三步，顺序不可调换——
   1. `get_context_menu_placement`（纯查询，不改窗口）按当前显示器工作区可用空间选一个能放下 `MENU_PANEL_WIDTH`（192 逻辑像素）的一侧（右侧优先），同时返回未展开时的窗口宽度 `nominalWidth`；

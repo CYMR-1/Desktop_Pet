@@ -24,7 +24,9 @@ function renderImagePet(profile: PetProfile, state: PetState, flipped: boolean):
   if (asset.src.toLowerCase().endsWith(".webm")) {
     return (
       <video
+        key={asset.src}
         className={`pet-video ${flippedClass}`}
+        crossOrigin="anonymous"
         src={asset.src}
         aria-label={asset.alt}
         autoPlay

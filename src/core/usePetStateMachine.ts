@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { DEFAULT_PET_ID, getPetProfile, pickPetLine, resolvePetId } from "./petRegistry";
+import { DEFAULT_PET_ID, getPetAsset, getPetProfile, pickPetLine, resolvePetId } from "./petRegistry";
 import type { PetId, PetState } from "./types";
 
 const DEFAULT_IDLE_SLEEP_SECONDS = 45;
@@ -175,11 +175,12 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
       if (!bubbleTextRef.current && Math.random() < MICRO_ACTION_LINE_CHANCE) {
         showBubble(pickPetLine(profile, mood));
       }
-      const duration =
+      const duration = getPetAsset(profile, mood).durationMs ?? (
         MICRO_ACTION_MIN_DURATION_MS +
         Math.floor(
           Math.random() * (MICRO_ACTION_MAX_DURATION_MS - MICRO_ACTION_MIN_DURATION_MS)
-        );
+        )
+      );
       stateResetTimerRef.current = window.setTimeout(() => {
         if (!isDraggingRef.current) {
           setState((prev) => (prev === mood ? "idle" : prev));

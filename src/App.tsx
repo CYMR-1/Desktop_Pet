@@ -18,6 +18,7 @@ import {
   isPointInPetMask,
   loadPetAlphaMask,
   maskContentRect,
+  watchPetVideoAlphaMask,
   type PetAlphaMask,
   type PetMaskBox,
   type PetMaskRect,
@@ -841,14 +842,16 @@ export function App() {
       // 宠物本体按贴图 alpha 轮廓上报热区：透明留白不再拦截鼠标
       // 注意：一律使用布局盒（measureLayoutBox），不能用 getBoundingClientRect，
       // 否则状态动画与视线位移会让几何数据每帧抖动，进而反复触发窗口夹紧。
-      const image = petRef.current?.querySelector("img") ?? null;
-      const imageBox = measureLayoutBox(image);
+      const visual = petRef.current?.querySelector<HTMLElement>("img, video") ?? null;
+      const imageBox = measureLayoutBox(visual);
       const mask = currentAlphaMask();
       const maskRects: PetMaskRect[] =
         mask && imageBox
           ? buildPetMaskRects(mask, imageBox, petFlippedRef.current)
           : [];
-      const petFallbackRect = layoutBoxToInteractiveRect(measureLayoutBox(petRef.current));
+      const petFallbackRect = visual instanceof HTMLVideoElement
+        ? null
+        : layoutBoxToInteractiveRect(measureLayoutBox(petRef.current));
       const petRects: InteractiveRect[] =
         maskRects.length > 0
           ? maskRects
@@ -966,19 +969,27 @@ export function App() {
     // 文本增量引起的尺寸变化由下方的 ResizeObserver 负责，避免流式期间反复重建观察器。
   }, [syncInteractiveRects, bubbleText, bubbleChatOpen, menuState.open, menuState.x, menuState.y, petId, state, scale, walkDirection, flipHorizontal]);
 
-  // 当前状态对应的贴图地址（用于 alpha 遮罩缓存与视频回退）
+  // 当前状态对应的贴图地址（用于跟踪 alpha 遮罩来源）
   const petAssetSrc = getPetAsset(profile, state).src;
   const isPetVideo = petAssetSrc.toLowerCase().endsWith(".webm");
   // rAF 回调里要判断「遮罩是否属于当前贴图」，渲染期同步更新（回调总是晚于本次渲染）
   petAssetSrcRef.current = petAssetSrc;
 
-  // 按贴图 alpha 计算命中遮罩与角色轮廓；同一资源只解码一次并缓存
+  // 图片复用缓存的轮廓，视频随解码画面读取轮廓。
   useEffect(() => {
     if (isPetVideo) {
+      const video = petRef.current?.querySelector("video");
       petAlphaMaskRef.current = null;
       petAlphaMaskSrcRef.current = null;
       syncInteractiveRects();
-      return;
+      if (!video) {
+        return;
+      }
+      return watchPetVideoAlphaMask(video, (mask) => {
+        petAlphaMaskRef.current = mask;
+        petAlphaMaskSrcRef.current = petAssetSrc;
+        syncInteractiveRects();
+      });
     }
 
     const cached = petMaskCacheRef.current.get(petAssetSrc);
@@ -1744,10 +1755,10 @@ export function App() {
    */
   const isPointOnPet = (x: number, y: number): boolean => {
     const mask = currentAlphaMask();
-    const image = petRef.current?.querySelector("img");
-    const rect = image?.getBoundingClientRect();
+    const visual = petRef.current?.querySelector("img, video");
+    const rect = visual?.getBoundingClientRect();
     if (!mask || !rect || rect.width <= 0 || rect.height <= 0) {
-      return true;
+      return !(visual instanceof HTMLVideoElement);
     }
     return isPointInPetMask(
       mask,

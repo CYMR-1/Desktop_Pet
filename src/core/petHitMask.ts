@@ -40,6 +40,7 @@ const ALPHA_THRESHOLD = 20;
 
 /** 采样画布的最长边，避免超大贴图带来无谓的解码与遍历开销 */
 const MAX_SAMPLE_EDGE = 512;
+const VIDEO_SAMPLE_EDGE = 168;
 
 function loadImage(src: string): Promise<HTMLImageElement | null> {
   return new Promise((resolve) => {
@@ -99,14 +100,73 @@ export async function loadPetAlphaMask(
   if (!context) {
     return null;
   }
-  context.clearRect(0, 0, width, height);
-  context.drawImage(image, 0, 0, width, height);
+  return sampleAlphaMask(context, image, cols, rows);
+}
 
+/** 在视频解码出新画面后读取当前帧，限制采样频率以配合穿透轮询。 */
+export function watchPetVideoAlphaMask(
+  video: HTMLVideoElement,
+  onMask: (mask: PetAlphaMask | null) => void
+): () => void {
+  const canvas = document.createElement("canvas");
+  const context = canvas.getContext("2d", { willReadFrequently: true });
+  if (!context) {
+    return () => {};
+  }
+
+  let lastSample = -Infinity;
+  let previous: PetAlphaMask | null | undefined;
+  const sample = (now: number) => {
+    if (
+      video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA ||
+      video.videoWidth === 0 ||
+      video.videoHeight === 0 ||
+      now - lastSample < 60
+    ) {
+      return;
+    }
+    lastSample = now;
+    const scale = VIDEO_SAMPLE_EDGE / Math.max(video.videoWidth, video.videoHeight);
+    const width = Math.max(56, Math.round(video.videoWidth * scale));
+    const height = Math.max(56, Math.round(video.videoHeight * scale));
+    if (canvas.width !== width || canvas.height !== height) {
+      canvas.width = width;
+      canvas.height = height;
+    }
+    const mask = sampleAlphaMask(context, video, 56, 56);
+    const previousCells = previous?.cells;
+    if (mask === previous ||
+        (mask && previousCells && mask.cells.every((cell, index) => cell === previousCells[index]))) {
+      return;
+    }
+    previous = mask;
+    onMask(mask);
+  };
+
+  let frameId: number;
+  const tick: VideoFrameRequestCallback = (now) => {
+    sample(now);
+    frameId = video.requestVideoFrameCallback(tick);
+  };
+  sample(performance.now());
+  frameId = video.requestVideoFrameCallback(tick);
+  return () => video.cancelVideoFrameCallback(frameId);
+}
+
+function sampleAlphaMask(
+  context: CanvasRenderingContext2D,
+  source: HTMLImageElement | HTMLVideoElement,
+  cols: number,
+  rows: number
+): PetAlphaMask | null {
+  const { width, height } = context.canvas;
+  context.clearRect(0, 0, width, height);
   let pixels: Uint8ClampedArray;
   try {
+    context.drawImage(source, 0, 0, width, height);
     pixels = context.getImageData(0, 0, width, height).data;
   } catch {
-    // 跨域污染：说明资源协议未放行 CORS，回退到矩形命中
+    // 读取未就绪或画布跨域时，交由调用方决定是否回退。
     return null;
   }
 
