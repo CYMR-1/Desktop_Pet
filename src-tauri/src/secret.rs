@@ -2,9 +2,10 @@
 //!
 //! 设计约束：
 //! 1. 大模型 API Key 落盘前用当前 Windows 用户凭据加密（DPAPI），避免 `%APPDATA%` 下的明文密钥被同机其他进程直接读取；
-//! 2. 加密/解密失败一律**自动回退**：加密失败保留明文，解密失败返回空串，绝不因加密能力不可用而丢失或损坏用户配置；
-//! 3. 兼容历史明文配置：不含 `dpapi:v1:` 前缀的值按明文原样返回，下一次保存时自动迁移为密文；
-//! 4. 配置文件损坏需要保留备份时，先剥离其中的密钥字段，避免明文密钥在 `.corrupt` 副本中长期残留。
+//! 2. 加密失败时**拒绝落盘**：序列化直接返回错误，由保存方保留旧配置并向用户报错，绝不降级为明文写入；
+//! 3. 读取侧仍兼容历史明文配置：不含 `dpapi:v1:` 前缀的值按明文原样返回，加载方随后尽量把整份配置升级为密文；
+//! 4. 解密失败返回空串并留下告警标记，避免把解不开的密文当成乱码密钥使用；
+//! 5. 配置文件损坏需要保留备份时，先剥离其中的密钥字段；截断的 JSON 也必须整体丢弃密钥残值，避免明文密钥在 `.corrupt` 副本中长期残留。
 
 /// 密文前缀，用于区分历史明文配置与 DPAPI 密文
 const DPAPI_PREFIX: &str = "dpapi:v1:";
@@ -18,16 +19,23 @@ pub fn take_decrypt_failure_flag() -> bool {
     SECRET_DECRYPT_FAILED.swap(false, std::sync::atomic::Ordering::SeqCst)
 }
 
-/// 将明文密钥转换为可落盘文本；加密不可用时原样返回明文（保证可用性优先）
-pub fn encrypt_secret(plain: &str) -> String {
+/// 将明文密钥转换为可落盘文本；加密不可用时返回错误，绝不降级为明文（安全优先）
+pub fn encrypt_secret(plain: &str) -> Result<String, String> {
     if plain.is_empty() {
-        return String::new();
+        return Ok(String::new());
     }
-    match platform_protect(plain.as_bytes()) {
-        Some(cipher) => format!("{DPAPI_PREFIX}{}", crate::screen_capture::base64_encode(&cipher)),
-        None => plain.to_string(),
+    match protect_plain(plain.as_bytes()) {
+        Some(cipher) => Ok(format!(
+            "{DPAPI_PREFIX}{}",
+            crate::screen_capture::base64_encode(&cipher)
+        )),
+        None => Err(ENCRYPT_FAILED_MESSAGE.to_string()),
     }
 }
+
+/// 加密失败时返回给调用方的错误文案（保存方据此保留旧配置并提示用户）
+const ENCRYPT_FAILED_MESSAGE: &str =
+    "API Key 加密失败（DPAPI 不可用），已取消本次写入以免密钥明文落盘，请稍后重试";
 
 /// 将落盘文本还原为明文密钥；历史明文配置原样返回，密文解不开时返回空串（不猜、不降级成乱码）
 pub fn decrypt_secret(stored: &str) -> String {
@@ -43,12 +51,16 @@ pub fn decrypt_secret(stored: &str) -> String {
     }
 }
 
-/// `AppSettings::llm.api_key` 的序列化钩子：落盘前加密
+/// `AppSettings::llm.api_key` 的序列化钩子：落盘前加密，加密失败则让整次序列化失败
 pub fn serialize_api_key<S>(value: &str, serializer: S) -> Result<S::Ok, S::Error>
 where
     S: serde::Serializer,
 {
-    serializer.serialize_str(&encrypt_secret(value))
+    match encrypt_secret(value) {
+        Ok(stored) => serializer.serialize_str(&stored),
+        // 序列化失败会让保存方保留磁盘上的旧配置，因此明文绝不会被写出去
+        Err(err) => Err(serde::ser::Error::custom(err)),
+    }
 }
 
 /// `AppSettings::llm.api_key` 的反序列化钩子：读取后解密
@@ -81,9 +93,26 @@ fn decrypt_secret_checked(stored: &str) -> Option<String> {
 
 /// 剥离配置文本中的密钥字段值，用于生成不含明文密钥的损坏备份
 pub fn redact_secret_fields(raw: &str) -> String {
+    scan_secret_fields(raw).text
+}
+
+/// 判断配置文本中是否还存在明文（未加密）密钥，供加载方在读取成功后尽量升级为密文
+pub fn contains_plaintext_secret(raw: &str) -> bool {
+    scan_secret_fields(raw).plaintext_found
+}
+
+/// 扫描结果：脱敏后的文本，以及原文中是否存在明文密钥
+struct SecretScan {
+    text: String,
+    plaintext_found: bool,
+}
+
+/// 单次扫描配置文本中的 `"apiKey"` 字段：替换字符串值为占位符，并识别明文密钥
+fn scan_secret_fields(raw: &str) -> SecretScan {
     const KEY: &str = "\"apiKey\"";
     let bytes = raw.as_bytes();
     let mut out = String::with_capacity(raw.len());
+    let mut plaintext_found = false;
     let mut cursor = 0usize;
 
     while let Some(relative) = raw[cursor..].find(KEY) {
@@ -103,9 +132,10 @@ pub fn redact_secret_fields(raw: &str) -> String {
         }
         // 保留键与值之间的原始分隔符（冒号与空白），只替换值本身
         out.push_str(&raw[cursor..probe]);
+        let value_start = probe + 1;
 
         // 定位字符串值的结束引号（跳过转义字符）
-        let mut end = probe + 1;
+        let mut end = value_start;
         let mut escaped = false;
         while end < bytes.len() {
             match bytes[end] {
@@ -121,17 +151,27 @@ pub fn redact_secret_fields(raw: &str) -> String {
             end += 1;
         }
         if end >= bytes.len() {
-            // 值未闭合（写盘中断产生的截断 JSON）：保留分隔符位置，避免重复拼接
-            cursor = probe;
-            break;
+            // 值未闭合（写盘中断产生的截断 JSON）：无法安全定位结尾，把密钥残值整体丢弃
+            out.push_str("\"***\"");
+            return SecretScan {
+                text: out,
+                plaintext_found,
+            };
         }
 
+        let value = &raw[value_start..end];
+        if !value.is_empty() && !value.starts_with(DPAPI_PREFIX) {
+            plaintext_found = true;
+        }
         out.push_str("\"***\"");
         cursor = end + 1;
     }
 
     out.push_str(&raw[cursor..]);
-    out
+    SecretScan {
+        text: out,
+        plaintext_found,
+    }
 }
 
 #[cfg(windows)]
@@ -175,6 +215,29 @@ mod platform_ffi {
     extern "system" {
         pub fn LocalFree(mem: *mut c_void) -> *mut c_void;
     }
+}
+
+// 测试专用：模拟 DPAPI 加密失败。
+// 使用线程局部变量，避免并行执行的测试用例互相干扰（每个用例在独立线程中运行）。
+#[cfg(test)]
+thread_local! {
+    /// 是否注入加密失败
+    static PROTECT_FAILURE_INJECTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// 测试专用：开启/关闭加密失败注入
+#[cfg(test)]
+pub(crate) fn set_protect_failure_for_test(injected: bool) {
+    PROTECT_FAILURE_INJECTED.with(|flag| flag.set(injected));
+}
+
+/// 加密入口：生产环境直接调用 DPAPI，测试环境可注入失败以覆盖错误分支
+fn protect_plain(plain: &[u8]) -> Option<Vec<u8>> {
+    #[cfg(test)]
+    if PROTECT_FAILURE_INJECTED.with(|flag| flag.get()) {
+        return None;
+    }
+    platform_protect(plain)
 }
 
 #[cfg(windows)]
@@ -303,13 +366,21 @@ fn base64_decode(input: &str) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::{
-        decrypt_secret, encrypt_secret, redact_secret_fields, take_decrypt_failure_flag,
+        contains_plaintext_secret, decrypt_secret, encrypt_secret, redact_secret_fields,
+        set_protect_failure_for_test, take_decrypt_failure_flag,
     };
 
     /// 用于验证 `deserialize_api_key` 钩子行为的探针结构
     #[derive(serde::Deserialize)]
     struct Probe {
         #[serde(rename = "apiKey", deserialize_with = "super::deserialize_api_key")]
+        api_key: String,
+    }
+
+    /// 用于验证 `serialize_api_key` 钩子行为的探针结构
+    #[derive(serde::Serialize)]
+    struct ProbeOut {
+        #[serde(rename = "apiKey", serialize_with = "super::serialize_api_key")]
         api_key: String,
     }
 
@@ -325,7 +396,7 @@ mod tests {
         // 历史明文与正常密文都不应触发告警
         let plain: Probe = serde_json::from_str(r#"{"apiKey":"sk-legacy"}"#).expect("明文失败");
         assert_eq!(plain.api_key, "sk-legacy");
-        let stored = encrypt_secret("sk-roundtrip");
+        let stored = encrypt_secret("sk-roundtrip").expect("加密失败");
         let roundtrip: Probe =
             serde_json::from_str(&format!(r#"{{"apiKey":"{stored}"}}"#)).expect("密文失败");
         assert_eq!(roundtrip.api_key, "sk-roundtrip");
@@ -335,11 +406,11 @@ mod tests {
     #[test]
     fn secret_roundtrip_never_loses_the_key() {
         let plain = "sk-test-0123456789";
-        let stored = encrypt_secret(plain);
+        let stored = encrypt_secret(plain).expect("加密失败");
         assert_eq!(decrypt_secret(&stored), plain);
 
         // 空值不应产生任何密文
-        assert_eq!(encrypt_secret(""), "");
+        assert_eq!(encrypt_secret("").expect("空值不应报错"), "");
         assert_eq!(decrypt_secret(""), "");
     }
 
@@ -369,5 +440,73 @@ mod tests {
         // 非字符串形态与缺失字段不应破坏原文
         assert_eq!(redact_secret_fields(r#"{"apiKey":null}"#), r#"{"apiKey":null}"#);
         assert_eq!(redact_secret_fields("{}"), "{}");
+    }
+
+    #[test]
+    fn redact_secret_fields_drops_truncated_api_key_residue() {
+        // 写盘中断：值缺少结束引号，密钥残值必须整体消失
+        let truncated = r#"{"llm":{"apiKey":"sk-test-truncated-residue"#;
+        let redacted = redact_secret_fields(truncated);
+        assert!(
+            !redacted.contains("sk-test-truncated"),
+            "截断的密钥残值不得残留：{redacted}"
+        );
+        assert!(redacted.contains("\"apiKey\":\"***\""));
+
+        // 值起始引号之后立即被截断（值只剩一个开头引号）
+        let cut_after_quote = "{\"apiKey\":\"";
+        let redacted_quote = redact_secret_fields(cut_after_quote);
+        assert!(redacted_quote.contains("\"apiKey\":\"***\""));
+
+        // 冒号后即被截断（尚未出现值）：没有密钥残值，原文保持不变
+        assert_eq!(redact_secret_fields("{\"apiKey\":"), "{\"apiKey\":");
+
+        // 值内含转义字符且未闭合
+        let escaped_unclosed = r#"{"apiKey":"sk-test-with-\"quote"#;
+        let redacted_escaped = redact_secret_fields(escaped_unclosed);
+        assert!(!redacted_escaped.contains("sk-test-with"));
+        assert!(redacted_escaped.contains("\"apiKey\":\"***\""));
+
+        // 键名本身被截断时不追加任何内容
+        assert_eq!(redact_secret_fields(r#"{"apiKe"#), r#"{"apiKe"#);
+    }
+
+    #[test]
+    fn contains_plaintext_secret_only_flags_unencrypted_values() {
+        assert!(contains_plaintext_secret(r#"{"apiKey":"sk-test-legacy"}"#));
+        assert!(!contains_plaintext_secret(r#"{"apiKey":"dpapi:v1:YWJj"}"#));
+        assert!(!contains_plaintext_secret(r#"{"apiKey":""}"#));
+        assert!(!contains_plaintext_secret("{}"));
+        // 截断值无法确认是否为密文，交由脱敏逻辑整体丢弃，不上报为待升级
+        assert!(!contains_plaintext_secret(r#"{"apiKey":"sk-test-cut"#));
+    }
+
+    #[test]
+    fn encrypt_secret_never_falls_back_to_plaintext_when_dpapi_fails() {
+        // 注入 DPAPI 加密失败：直连调用与 serde 序列化钩子都不得退化为明文
+        set_protect_failure_for_test(true);
+        let direct = encrypt_secret("sk-test-dpapi-failure");
+        let serialized = serde_json::to_string(&ProbeOut {
+            api_key: "sk-test-dpapi-failure".to_string(),
+        });
+        set_protect_failure_for_test(false);
+
+        let error = direct.expect_err("加密失败必须返回错误而不是明文");
+        assert!(error.contains("加密失败"), "错误文案需说明加密失败：{error}");
+        let serialize_error = serialized
+            .expect_err("序列化钩子必须失败，不能把明文写出去")
+            .to_string();
+        assert!(
+            !serialize_error.contains("sk-test-dpapi-failure"),
+            "错误信息不得回显密钥：{serialize_error}"
+        );
+
+        // 加密能力恢复后必须正常产出密文，且序列化结果不含明文
+        let recovered = serde_json::to_string(&ProbeOut {
+            api_key: "sk-test-dpapi-failure".to_string(),
+        })
+        .expect("加密能力恢复后序列化失败");
+        assert!(!recovered.contains("sk-test-dpapi-failure"));
+        assert!(recovered.contains("dpapi:v1:"), "应写出带前缀的密文：{recovered}");
     }
 }

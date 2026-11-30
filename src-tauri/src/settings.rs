@@ -483,25 +483,41 @@ pub fn load_settings_from_disk_path(path: &Path) -> (AppSettings, Option<String>
             let decrypt_warning = crate::secret::take_decrypt_failure_flag().then(|| {
                 "检测到本机保存的 API Key 无法解密（通常是因为配置文件来自其它 Windows 用户或其它电脑），请在「AI 对话」设置中重新填写密钥".to_string()
             });
-            (parsed.sanitized(), decrypt_warning)
+            let settings = parsed.sanitized();
+            // 历史明文配置读取成功后尽量就地升级为密文；升级失败（如 DPAPI 不可用）不影响本次读取
+            if !settings.llm.api_key.is_empty() && crate::secret::contains_plaintext_secret(&raw) {
+                let _ = save_settings_to_disk_path(path, &settings);
+            }
+            (settings, decrypt_warning)
         }
         Err(err) => {
             let corrupt_path = path.with_file_name(CORRUPT_SETTINGS_FILE_NAME);
             // 备份前先剥离密钥字段：损坏的原文里可能残留明文 API Key，不应长期留在磁盘上
             let redacted = crate::secret::redact_secret_fields(&raw);
-            if fs::write(&corrupt_path, redacted).is_ok() {
-                let _ = fs::remove_file(path);
-            } else {
-                // 极端情况下（磁盘只读/被占用）退化为移动原文件，至少保证配置能被重新生成
-                let _ = fs::rename(path, &corrupt_path);
+            // 只有脱敏内容真正写成功，才允许报告「已备份」并处理原文件；
+            // 写出失败时保留原文件并明确报错，绝不把原文件移走却又声称已生成脱敏备份
+            match fs::write(&corrupt_path, redacted) {
+                Ok(()) => match fs::remove_file(path) {
+                    Ok(()) => (
+                        AppSettings::default(),
+                        Some(format!(
+                            "检测到配置文件格式损坏（{err}），已备份脱敏后的原文件至 {CORRUPT_SETTINGS_FILE_NAME} 并恢复默认配置"
+                        )),
+                    ),
+                    Err(remove_err) => (
+                        AppSettings::default(),
+                        Some(format!(
+                            "检测到配置文件格式损坏（{err}），已备份脱敏后的原文件至 {CORRUPT_SETTINGS_FILE_NAME}，但未能移除原配置文件（{remove_err}），请手动删除原文件以免损坏配置反复触发告警"
+                        )),
+                    ),
+                },
+                Err(write_err) => (
+                    AppSettings::default(),
+                    Some(format!(
+                        "检测到配置文件格式损坏（{err}），但脱敏备份写入 {CORRUPT_SETTINGS_FILE_NAME} 失败（{write_err}），已保留原配置文件未做改动，请检查磁盘空间或文件占用后重启应用"
+                    )),
+                ),
             }
-            (
-                AppSettings::default(),
-                Some(format!(
-                    "检测到配置文件格式损坏（{err}），已备份脱敏后的原文件至 {} 并恢复默认配置",
-                    CORRUPT_SETTINGS_FILE_NAME
-                )),
-            )
         }
     }
 }
@@ -826,8 +842,8 @@ mod tests {
         save_settings_to_disk_path(&path, &settings).expect("保存带密钥的配置失败");
         let raw = fs::read_to_string(&path).expect("读取落盘配置失败");
 
-        // DPAPI 可用时磁盘上不得出现明文密钥；不可用时允许回退明文，但仍必须可无损还原
-        let dpapi_available = crate::secret::encrypt_secret("probe") != "probe";
+        // DPAPI 可用时磁盘上不得出现明文密钥（不可用时保存会直接报错，不再回退明文）
+        let dpapi_available = crate::secret::encrypt_secret("probe").is_ok();
         if dpapi_available {
             assert!(!raw.contains("sk-plaintext-probe"));
         }
@@ -836,6 +852,141 @@ mod tests {
         assert!(warning.is_none());
         assert_eq!(loaded.llm.api_key, "sk-plaintext-probe");
         assert_eq!(loaded.llm.model, "gpt-4o");
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    /// 生成独立的测试目录，避免读写真实用户配置目录
+    fn temp_workspace(tag: &str) -> std::path::PathBuf {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("test-tmp")
+            .join(format!("desktop-pet-{tag}-{}-{stamp}", std::process::id()));
+        fs::create_dir_all(&dir).expect("创建测试目录失败");
+        dir
+    }
+
+    #[test]
+    fn save_refuses_plaintext_when_encryption_fails_and_keeps_old_config() {
+        let temp_dir = temp_workspace("encrypt-failure");
+        let path = temp_dir.join("settings.json");
+
+        let original = AppSettings {
+            pet_id: "odette".to_string(),
+            llm: LlmSettings {
+                enabled: true,
+                base_url: "https://api.example.com/v1".to_string(),
+                model: "gpt-4o".to_string(),
+                api_key: "sk-test-kept".to_string(),
+                system_prompt: "测试人设".to_string(),
+                screen_view_enabled: false,
+            },
+            ..AppSettings::default()
+        };
+        save_settings_to_disk_path(&path, &original).expect("写入基线配置失败");
+        let before = fs::read_to_string(&path).expect("读取基线配置失败");
+
+        let next = AppSettings {
+            llm: LlmSettings {
+                api_key: "sk-test-should-never-persist".to_string(),
+                ..original.llm.clone()
+            },
+            ..AppSettings::default()
+        };
+
+        // 注入 DPAPI 加密失败：保存必须整体失败，磁盘上的旧配置保持原样
+        crate::secret::set_protect_failure_for_test(true);
+        let result = save_settings_to_disk_path(&path, &next);
+        crate::secret::set_protect_failure_for_test(false);
+
+        let error = result.expect_err("加密失败时保存必须返回错误");
+        assert!(error.contains("加密失败"), "错误文案需说明加密失败：{error}");
+        let after = fs::read_to_string(&path).expect("读取落盘配置失败");
+        assert_eq!(after, before, "加密失败时旧配置必须原样保留");
+        assert!(
+            !after.contains("sk-test-should-never-persist"),
+            "明文密钥绝不能落盘：{after}"
+        );
+
+        // 旧配置仍可正常读回，保证失败不影响已有数据
+        let (loaded, warning) = load_settings_from_disk_path(&path);
+        assert!(warning.is_none());
+        assert_eq!(loaded.llm.api_key, "sk-test-kept");
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn corrupt_backup_write_failure_keeps_original_and_reports_error() {
+        let temp_dir = temp_workspace("corrupt-backup-failure");
+        let path = temp_dir.join("settings.json");
+        let corrupt_path = temp_dir.join(CORRUPT_SETTINGS_FILE_NAME);
+        // 截断的损坏配置：密钥值缺少结束引号
+        let broken = r#"{"llm":{"apiKey":"sk-test-broken"#;
+        fs::write(&path, broken).expect("写入损坏配置失败");
+        // 在备份路径放置一个同名目录，使脱敏备份写入必然失败
+        fs::create_dir_all(&corrupt_path).expect("创建同名目录失败");
+
+        let (fallback, warning) = load_settings_from_disk_path(&path);
+        assert_eq!(fallback, AppSettings::default());
+        let message = warning.expect("脱敏备份写出失败必须给出可见错误");
+        assert!(message.contains("失败"), "错误文案需说明备份写入失败：{message}");
+        assert!(!message.contains("已备份"), "写失败时不得声称已备份：{message}");
+        assert!(path.is_file(), "写失败时必须保留原配置文件");
+        assert_eq!(
+            fs::read_to_string(&path).expect("读取原文件失败"),
+            broken,
+            "写失败时不得改写原配置文件"
+        );
+
+        // 备份写出成功后才允许报告已备份并移除原文件
+        fs::remove_dir_all(&corrupt_path).expect("删除同名目录失败");
+        let (fallback_ok, warning_ok) = load_settings_from_disk_path(&path);
+        assert_eq!(fallback_ok, AppSettings::default());
+        let ok_message = warning_ok.expect("必须返回告警");
+        assert!(ok_message.contains("已备份"), "成功备份后应报告已备份：{ok_message}");
+        assert!(!path.is_file(), "成功备份后应移除原文件");
+        let backup = fs::read_to_string(&corrupt_path).expect("读取脱敏备份失败");
+        assert!(!backup.contains("sk-test-broken"), "脱敏备份中不得残留密钥：{backup}");
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn legacy_plaintext_api_key_is_read_and_upgraded_to_ciphertext() {
+        let temp_dir = temp_workspace("legacy-upgrade");
+        let path = temp_dir.join("settings.json");
+        let legacy = r#"{
+            "petId": "odette",
+            "llm": {
+                "enabled": true,
+                "baseUrl": "https://api.example.com/v1",
+                "model": "gpt-4o",
+                "apiKey": "sk-test-legacy-plaintext"
+            }
+        }"#;
+        fs::write(&path, legacy).expect("写入历史明文配置失败");
+
+        let (loaded, warning) = load_settings_from_disk_path(&path);
+        assert!(warning.is_none());
+        // 历史明文密钥必须仍能读出，保证老用户升级后不丢配置
+        assert_eq!(loaded.llm.api_key, "sk-test-legacy-plaintext");
+        assert_eq!(loaded.pet_id, "odette");
+
+        // DPAPI 可用时，读取成功后应尽量就地升级为密文
+        if crate::secret::encrypt_secret("probe").is_ok() {
+            let upgraded = fs::read_to_string(&path).expect("读取升级后的配置失败");
+            assert!(
+                !upgraded.contains("sk-test-legacy-plaintext"),
+                "读取后应升级为密文：{upgraded}"
+            );
+            let (reloaded, _) = load_settings_from_disk_path(&path);
+            assert_eq!(reloaded.llm.api_key, "sk-test-legacy-plaintext");
+        }
 
         let _ = fs::remove_dir_all(&temp_dir);
     }
