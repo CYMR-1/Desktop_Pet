@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildPetMaskRects,
   isPointInPetMask,
+  isSameAlphaMask,
   maskContentRect,
   type PetAlphaMask,
   type PetMaskBox,
@@ -128,5 +129,37 @@ describe("镜像显示", () => {
       width: 10,
       height: 20,
     });
+  });
+});
+
+describe("动态帧轮廓去重", () => {
+  const frameA = maskFromRows(
+    [
+      [1, 1, 0, 0],
+      [0, 1, 0, 0],
+    ],
+    { left: 0, top: 0, right: 0.5, bottom: 1 }
+  );
+
+  it("同一帧不重复上报", () => {
+    expect(isSameAlphaMask(frameA, { ...frameA, cells: Uint8Array.from(frameA.cells) })).toBe(true);
+  });
+
+  it("逐帧边界变化必须被识别为不同帧", () => {
+    // 步行动画相邻帧的左边界不同（实测原图在 27–68 像素间变化），必须重新上报
+    const frameB = maskFromRows(
+      [
+        [0, 1, 1, 0],
+        [0, 0, 1, 0],
+      ],
+      { left: 0.25, top: 0, right: 0.75, bottom: 1 }
+    );
+    expect(isSameAlphaMask(frameA, frameB)).toBe(false);
+  });
+
+  it("缺帧（null）不与任何帧相等，便于暂停依赖轮廓的动作", () => {
+    expect(isSameAlphaMask(frameA, null)).toBe(false);
+    expect(isSameAlphaMask(null, frameA)).toBe(false);
+    expect(isSameAlphaMask(null, null)).toBe(false);
   });
 });

@@ -134,9 +134,7 @@ export function watchPetVideoAlphaMask(
       canvas.height = height;
     }
     const mask = sampleAlphaMask(context, video, 56, 56);
-    const previousCells = previous?.cells;
-    if (mask === previous ||
-        (mask && previousCells && mask.cells.every((cell, index) => cell === previousCells[index]))) {
+    if (mask === previous || isSameAlphaMask(previous, mask)) {
       return;
     }
     previous = mask;
@@ -151,6 +149,97 @@ export function watchPetVideoAlphaMask(
   sample(performance.now());
   frameId = video.requestVideoFrameCallback(tick);
   return () => video.cancelVideoFrameCallback(frameId);
+}
+
+/** 判断两帧 alpha 网格是否完全一致（用于逐帧采样去重，避免无谓上报） */
+export function isSameAlphaMask(
+  a: PetAlphaMask | null | undefined,
+  b: PetAlphaMask | null | undefined
+): boolean {
+  if (!a || !b) {
+    return false;
+  }
+  if (a.cols !== b.cols || a.rows !== b.rows) {
+    return false;
+  }
+  return a.cells.every((cell, index) => cell === b.cells[index]);
+}
+
+/** 图片（含动态 WebP）轮廓的采样节流间隔：动态 WebP 逐帧边界会变化，必须持续跟随 */
+export const IMAGE_MASK_SAMPLE_MS = 150;
+
+/**
+ * 持续跟随 `<img>` 当前可见帧的 alpha 轮廓
+ *
+ * 动态 WebP 由浏览器原生逐帧播放，只在加载时采样一次会把某一帧的边界当成整段动画的轮廓
+ * （实测胡桃步行动画左边界在 27–68 物理像素间变化）。这里按固定节流重复采样当前帧：
+ * - 采样结果与上次一致时不回调，避免无谓上报；
+ * - 采样失败（画布未就绪 / 临时解码失败）返回 null，但**不缓存失败结果**，下一次继续重试。
+ */
+export function watchPetImageAlphaMask(
+  image: HTMLImageElement,
+  onMask: (mask: PetAlphaMask | null) => void,
+  options: { intervalMs?: number; cols?: number; rows?: number } = {}
+): () => void {
+  if (typeof document === "undefined") {
+    return () => {};
+  }
+  const canvas = document.createElement("canvas");
+  const context = canvas.getContext("2d", { willReadFrequently: true });
+  if (!context) {
+    return () => {};
+  }
+  const cols = options.cols ?? 56;
+  const rows = options.rows ?? 56;
+  const interval = Math.max(50, options.intervalMs ?? IMAGE_MASK_SAMPLE_MS);
+  let lastSample = -Infinity;
+  let previous: PetAlphaMask | null | undefined;
+  let disposed = false;
+
+  const sample = (now: number) => {
+    if (disposed || now - lastSample < interval) {
+      return;
+    }
+    lastSample = now;
+    const naturalWidth = image.naturalWidth || image.width;
+    const naturalHeight = image.naturalHeight || image.height;
+    if (!image.complete || naturalWidth <= 0 || naturalHeight <= 0) {
+      return;
+    }
+    const sampleScale = Math.min(1, MAX_SAMPLE_EDGE / Math.max(naturalWidth, naturalHeight));
+    const width = Math.max(cols, Math.round(naturalWidth * sampleScale));
+    const height = Math.max(rows, Math.round(naturalHeight * sampleScale));
+    if (canvas.width !== width || canvas.height !== height) {
+      canvas.width = width;
+      canvas.height = height;
+    }
+    const mask = sampleAlphaMask(context, image, cols, rows);
+    if (mask === null) {
+      // 临时失败：回调一次让调用方暂停依赖轮廓的动作，随后继续轮询重试
+      if (previous !== null) {
+        previous = null;
+        onMask(null);
+      }
+      return;
+    }
+    if (isSameAlphaMask(previous, mask)) {
+      return;
+    }
+    previous = mask;
+    onMask(mask);
+  };
+
+  let frameId = 0;
+  const tick = (now: number) => {
+    sample(now);
+    frameId = window.requestAnimationFrame(tick);
+  };
+  sample(performance.now());
+  frameId = window.requestAnimationFrame(tick);
+  return () => {
+    disposed = true;
+    window.cancelAnimationFrame(frameId);
+  };
 }
 
 function sampleAlphaMask(

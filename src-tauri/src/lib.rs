@@ -2086,7 +2086,6 @@ fn step_pet_walk(
     // 全程只用一组几何读数，避免外框 / 客户区两个坐标系混用
     let pos = main_win.outer_position().map_err(|err| err.to_string())?;
     let outer_size = main_win.outer_size().map_err(|err| err.to_string())?;
-    let inner_pos = main_win.inner_position().map_err(|err| err.to_string())?;
     let inner_size = main_win.inner_size().map_err(|err| err.to_string())?;
     let area = monitor.work_area();
     let scale = monitor.scale_factor();
@@ -2116,22 +2115,16 @@ fn step_pet_walk(
         let (window_x, window_y) = mapping_window_position(&mapping, visual_x, visual_y);
         (window_x, window_y, hit)
     } else {
-        // 轮廓尺寸与当前窗口不一致时退到客户区：客户区即真实可见边界，不存在不可见留白。
-        // 注意 client 坐标要换算回窗口（外框）坐标，`set_position` 用的是外框坐标系。
-        let offset_x = inner_pos.x - pos.x;
-        let offset_y = inner_pos.y - pos.y;
-        let (client_x, client_y, hit) = compute_walk_step(
-            PhysicalBounds {
-                x: inner_pos.x,
-                y: inner_pos.y,
-                width: inner_size.width,
-                height: inner_size.height,
-            },
-            area_bounds,
-            dir,
-            step_px,
-        );
-        (client_x - offset_x, client_y - offset_y, hit)
+        // 轮廓缺失（贴图刚切换 / 遮罩临时解码失败）时**暂停**漫步与撞边判定。
+        // 过去这里退回客户区，等于把贴图矩形当角色边界：透明留白被算作可见区域，
+        // 撞边会提前触发，停靠也会停在看不见的留白上。前端会持续重采样轮廓，
+        // 恢复上报后本条漫步自动继续。
+        pos_trace("walk", "缺少角色轮廓，本轮暂停步进与撞边判定");
+        return Ok(WalkStepResult {
+            moved: false,
+            hit_edge: false,
+            direction: dir,
+        });
     };
 
     let moved = next_x != pos.x || next_y != pos.y;

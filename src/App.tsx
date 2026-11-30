@@ -22,8 +22,8 @@ import { type MenuAnchorRect, type MenuPanelSide } from "./core/menuLayout";
 import {
   buildPetMaskRects,
   isPointInPetMask,
-  loadPetAlphaMask,
   maskContentRect,
+  watchPetImageAlphaMask,
   watchPetVideoAlphaMask,
   type PetAlphaMask,
   type PetMaskBox,
@@ -863,16 +863,14 @@ export function App() {
       const visual = petRef.current?.querySelector<HTMLElement>("img, video") ?? null;
       const imageBox = measureLayoutBox(visual);
       const mask = currentAlphaMask();
+      // 轮廓缺失（贴图刚切换 / 遮罩临时解码失败）时**暂停**依赖轮廓的动作：
+      // 既不上报贴图矩形热区（否则透明留白也能点），也不上报碰撞边界
+      // （否则撞边判定用贴图矩形，会停在看不见的留白上）。
       const maskRects: PetMaskRect[] =
         mask && imageBox
           ? buildPetMaskRects(mask, imageBox, petFlippedRef.current)
           : [];
-      // 遮罩未就绪（视频首帧、状态刚切换）时的兜底：用贴图元素自身的绘制盒。
-      // 既不会把整块透明窗口当成命中区，也不会让贴边计算退化成整窗基准
-      // （整窗基准会带上两侧透明留白，导致停靠后角色离屏幕边缘还有一段空隙）。
-      const mediaFallbackRect = layoutBoxToInteractiveRect(imageBox);
-      const petRects: InteractiveRect[] =
-        maskRects.length > 0 ? maskRects : mediaFallbackRect ? [mediaFallbackRect] : [];
+      const petRects: InteractiveRect[] = maskRects;
 
       const bubbleRect = layoutBoxToInteractiveRect(measureLayoutBox(bubbleRef.current));
       const menuRect = layoutBoxToInteractiveRect(measureLayoutBox(menuRef.current));
@@ -891,12 +889,10 @@ export function App() {
       });
 
       // 角色轮廓（而不是整块透明窗口）作为碰撞与贴边的基准。
-      // 遮罩未就绪时退到「贴图绘制盒」：它仍属于角色可见区域，
-      // 不会像整窗基准那样把两侧透明留白也算进去（那会让停靠位置离屏幕边缘差一段）。
+      // 轮廓缺失时上报 null 主动作废后端缓存，明确告知「本轮没有可用轮廓」，
+      // 后端据此暂停撞边与停靠等依赖轮廓的动作，而不是退回整窗或贴图矩形。
       const visualBounds =
-        mask && imageBox
-          ? maskContentRect(mask, imageBox, petFlippedRef.current)
-          : mediaFallbackRect;
+        mask && imageBox ? maskContentRect(mask, imageBox, petFlippedRef.current) : null;
       const previousBounds = lastVisualBoundsRef.current;
       const boundsChanged =
         visualBounds === null
@@ -1010,29 +1006,34 @@ export function App() {
     }
 
     const cached = petMaskCacheRef.current.get(petAssetSrc);
-    if (cached !== undefined) {
+    if (cached) {
+      // 先复用已知轮廓，避免切换回来的瞬间出现「无轮廓」空档
       petAlphaMaskRef.current = cached;
       petAlphaMaskSrcRef.current = petAssetSrc;
       syncInteractiveRects();
-      return;
+    } else {
+      // 新遮罩就绪前先标记为「不属于当前贴图」，避免旧姿态的遮罩被当成本帧轮廓
+      petAlphaMaskSrcRef.current = null;
     }
 
-    // 新遮罩就绪前先标记为「不属于当前贴图」，避免旧姿态的遮罩被当成本帧轮廓
-    petAlphaMaskSrcRef.current = null;
-    let cancelled = false;
-    void loadPetAlphaMask(petAssetSrc).then((mask) => {
-      if (cancelled) {
-        return;
+    const image = petRef.current?.querySelector<HTMLImageElement>("img");
+    if (!image) {
+      return;
+    }
+    // 动态 WebP 的逐帧边界会变化：持续跟随当前可见帧，而不是按 URL 只采样一次。
+    // 采样失败（临时解码失败）时不清空缓存，只暂停依赖轮廓的命中与边界动作，下一帧继续重试。
+    return watchPetImageAlphaMask(image, (mask) => {
+      if (mask) {
+        petMaskCacheRef.current.set(petAssetSrc, mask);
+        petAlphaMaskRef.current = mask;
+        petAlphaMaskSrcRef.current = petAssetSrc;
+      } else {
+        petAlphaMaskRef.current = null;
+        petAlphaMaskSrcRef.current = null;
       }
-      petMaskCacheRef.current.set(petAssetSrc, mask);
-      petAlphaMaskRef.current = mask;
-      petAlphaMaskSrcRef.current = petAssetSrc;
-      // 遮罩就绪后立即按角色轮廓重报热区与碰撞边界
+      // 轮廓变化后立即按当前可见帧重报热区与碰撞边界
       syncInteractiveRects();
     });
-    return () => {
-      cancelled = true;
-    };
   }, [isPetVideo, petAssetSrc, syncInteractiveRects]);
 
   useEffect(() => {
