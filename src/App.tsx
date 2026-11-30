@@ -294,12 +294,22 @@ export function App() {
 
   /** 读取角色当前可见轮廓（窗口内逻辑像素），供右键菜单紧贴角色摆放 */
   const resolvePetAnchorRect = useCallback((): MenuAnchorRect | null => {
-    const bounds = lastVisualBoundsRef.current;
-    if (bounds) {
-      return { left: bounds.x, width: bounds.width };
+    // 现场用「贴图元素的当前布局盒 + alpha 遮罩」算真实轮廓：
+    // - 布局盒保证与当前窗口布局同步（菜单展开后内边距会让角色在窗口内位移）；
+    // - 遮罩保证菜单贴在角色实际像素边缘，而不是贴图透明留白的边缘。
+    // 不能复用 lastVisualBoundsRef：窗口尺寸变化会把它清空，导致这里退化到热区盒子、
+    // 菜单与角色之间凭空多出一段透明留白（实测间距会在 4px 与 50px 之间跳变）。
+    const media = petRef.current?.querySelector("img, video") as HTMLElement | null;
+    const imageBox = measureLayoutBox(media);
+    const mask = petAlphaMaskRef.current;
+    if (imageBox && mask) {
+      const content = maskContentRect(mask, imageBox, petFlippedRef.current);
+      if (content.width > 0) {
+        return { left: content.x, width: content.width };
+      }
     }
-    const fallback = layoutBoxToInteractiveRect(measureLayoutBox(petRef.current));
-    return fallback ? { left: fallback.x, width: fallback.width } : null;
+    const fallback = measureLayoutBox(petRef.current);
+    return fallback ? { left: fallback.left, width: fallback.width } : null;
   }, []);
 
   const {
