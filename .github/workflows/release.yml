@@ -60,6 +60,9 @@ jobs:
       - name: 前端类型检查与构建
         run: npm run build
 
+      - name: 前端单元测试（Vitest 发布门禁）
+        run: npm run test
+
       - name: Rust Clippy 静态检查
         run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 

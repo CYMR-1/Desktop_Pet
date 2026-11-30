@@ -143,5 +143,5 @@ npm.cmd run build:portable
 
 - **外置多文件资源结构**：主程序 `DesktopPet.exe` 通过 `petasset` 协议按需加载外置角色目录与贴图（`resources/petCatalog.json`、`resources/pets/<pet-id>/`）。常规静态图与动图使用 **WebP**，长版循环可使用带 alpha 的 **WebM**。爱弥斯的打哈欠、张望、伸懒腰和贴边探头已使用 4 秒透明 WebM。素材格式详见 `docs/EXTENDING.md`。
 - Windows 安装程序采用 NSIS 单文件安装向导（`*-setup.exe`），默认面向当前用户免管理员权限安装，安装目录同样保持 `DesktopPet.exe` + `resources/` 多文件结构，并内建 WebView2 引导检查；同时提供免安装多文件便携包 `DesktopPet-<version>-win-x64.zip`。
-- 仓库已配置 GitHub Actions 自动发版工作流（`.github/workflows/release.yml`）：推送 `v*` 版本标签（或在 GitHub Actions 页面手动触发并指定标签）后，会自动执行前端构建、`cargo clippy`、`cargo test`、Windows NSIS 打包与多文件便携包组装，并将产物上传至对应 GitHub Release。
+- 仓库已配置 GitHub Actions 自动发版工作流（`.github/workflows/release.yml`）：推送 `v*` 版本标签（或在 GitHub Actions 页面手动触发并指定标签）后，会自动执行前端构建、**前端单元测试（Vitest，`npm run test`，任一用例失败即中止发布）**、`cargo clippy`、`cargo test`、Windows NSIS 打包与多文件便携包组装，并将产物上传至对应 GitHub Release。`v*` 标签推送与手动触发共用同一个 `release-windows` job 及同一串步骤，门禁步骤只维护一处即可同时覆盖两条入口。
 
