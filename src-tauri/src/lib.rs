@@ -508,26 +508,65 @@ pub fn resolve_system_prompt_on_pet_change(
     }
 }
 
-/// 仅在开机自启状态变更时同步系统注册表自启项
-fn sync_autostart_if_needed(
-    app: &AppHandle,
-    prev_enabled: bool,
-    next_enabled: bool,
-) -> Result<(), String> {
-    if prev_enabled == next_enabled {
-        return Ok(());
-    }
+/// 切换 Windows 系统自启项（仅执行系统副作用，不落盘配置）
+fn set_autostart_enabled(app: &AppHandle, enabled: bool) -> Result<(), String> {
     let autolaunch = app.autolaunch();
-    if next_enabled {
+    if enabled {
         autolaunch
             .enable()
-            .map_err(|err| format!("启用开机自启失败: {err}"))?;
+            .map_err(|err| format!("启用开机自启失败: {err}"))
     } else {
         autolaunch
             .disable()
-            .map_err(|err| format!("关闭开机自启失败: {err}"))?;
+            .map_err(|err| format!("关闭开机自启失败: {err}"))
     }
-    Ok(())
+}
+
+/// 把「Windows 实际自启状态」转成可读文案（读取失败时如实说明未知）
+fn describe_autostart_state(state: Option<bool>) -> &'static str {
+    match state {
+        Some(true) => "已启用",
+        Some(false) => "已关闭",
+        None => "未知（读取失败）",
+    }
+}
+
+/// 先切换系统开机自启、再落盘配置；落盘失败时把系统自启补偿回原状态
+///
+/// 顺序问题：反过来的话「配置写失败 + 自启已切换」会让内存/磁盘停在旧值，
+/// 而 Windows 自启已经变了，开关与实际状态永久不一致。
+/// 抽成闭包参数便于用模拟的写入失败验证启用与禁用两个方向。
+fn commit_autostart_then_save(
+    prev_enabled: bool,
+    next_enabled: bool,
+    apply_autostart: &mut dyn FnMut(bool) -> Result<(), String>,
+    save_settings: &mut dyn FnMut() -> Result<(), String>,
+    read_actual: &dyn Fn() -> Option<bool>,
+) -> Result<bool, String> {
+    let autostart_changed = prev_enabled != next_enabled;
+    if autostart_changed {
+        // 自启本身失败时配置一律不落盘，保持三者一致
+        apply_autostart(next_enabled)?;
+    }
+
+    if let Err(save_err) = save_settings() {
+        if !autostart_changed {
+            return Err(save_err);
+        }
+        return match apply_autostart(prev_enabled) {
+            Ok(()) => Err(format!(
+                "保存设置失败：{save_err}；已把开机自启恢复为原来的「{}」",
+                describe_autostart_state(Some(prev_enabled))
+            )),
+            Err(revert_err) => Err(format!(
+                "保存设置失败：{save_err}；开机自启已切换为「{}」，但恢复原状态失败（{revert_err}）。Windows 当前实际状态：{}，请重新设置该开关后重试",
+                describe_autostart_state(Some(next_enabled)),
+                describe_autostart_state(read_actual())
+            )),
+        };
+    }
+
+    Ok(autostart_changed)
 }
 
 /// 位置追踪日志：仅在设置 `PET_POS_TRACE` 环境变量（指向日志文件）时写盘
@@ -941,8 +980,15 @@ where
     let candidate = mutator(&prev_settings)?;
     let sanitized = candidate.sanitized();
 
-    sync_autostart_if_needed(app, prev_settings.auto_start, sanitized.auto_start)?;
-    save_settings_to_disk(app, &sanitized)?;
+    // 先做可回滚的系统副作用（开机自启），再原子落盘；落盘失败会把自启补偿回原状态，
+    // 绝不能出现「前端提示保存失败，但 Windows 自启已经切换」的不一致。
+    commit_autostart_then_save(
+        prev_settings.auto_start,
+        sanitized.auto_start,
+        &mut |enabled| set_autostart_enabled(app, enabled),
+        &mut || save_settings_to_disk(app, &sanitized),
+        &|| app.autolaunch().is_enabled().ok(),
+    )?;
 
     let llm_changed = sanitized.llm != prev_settings.llm;
     let shortcuts_changed = sanitized.shortcuts != prev_settings.shortcuts;
@@ -3073,5 +3119,116 @@ mod tests {
 
         state.set_last_cursor_ignored(Some(false));
         assert_eq!(state.inner.lock().unwrap().last_cursor_ignored, Some(false));
+    }
+
+    #[test]
+    fn autostart_save_failure_reverts_both_directions() {
+        // 启用方向：自启先打开，落盘失败后必须再关回原状态
+        let mut applied: Vec<bool> = Vec::new();
+        let err = super::commit_autostart_then_save(
+            false,
+            true,
+            &mut |enabled| {
+                applied.push(enabled);
+                Ok(())
+            },
+            &mut || Err("磁盘写入失败".to_string()),
+            &|| Some(false),
+        )
+        .expect_err("落盘失败必须返回错误");
+        assert_eq!(applied, vec![true, false]);
+        assert!(err.contains("磁盘写入失败"));
+        assert!(err.contains("已把开机自启恢复为原来的「已关闭」"));
+
+        // 禁用方向：自启先关闭，落盘失败后必须再打开
+        let mut applied: Vec<bool> = Vec::new();
+        let err = super::commit_autostart_then_save(
+            true,
+            false,
+            &mut |enabled| {
+                applied.push(enabled);
+                Ok(())
+            },
+            &mut || Err("磁盘已满".to_string()),
+            &|| Some(true),
+        )
+        .expect_err("落盘失败必须返回错误");
+        assert_eq!(applied, vec![false, true]);
+        assert!(err.contains("已把开机自启恢复为原来的「已启用」"));
+    }
+
+    #[test]
+    fn autostart_compensation_failure_reports_actual_windows_state() {
+        let mut call = 0;
+        let err = super::commit_autostart_then_save(
+            false,
+            true,
+            &mut |_enabled| {
+                call += 1;
+                if call == 1 {
+                    Ok(())
+                } else {
+                    Err("注册表拒绝访问".to_string())
+                }
+            },
+            &mut || Err("磁盘写入失败".to_string()),
+            &|| None,
+        )
+        .expect_err("补偿失败必须返回错误");
+        // 补偿失败时如实报告实际状态未知，而不是谎称已恢复
+        assert!(err.contains("恢复原状态失败"));
+        assert!(err.contains("注册表拒绝访问"));
+        assert!(err.contains("未知（读取失败）"));
+    }
+
+    #[test]
+    fn autostart_unchanged_skips_system_and_save_failure_is_plain() {
+        // 自启没有变化：不调用系统接口，落盘失败原样返回
+        let mut applied: Vec<bool> = Vec::new();
+        let err = super::commit_autostart_then_save(
+            true,
+            true,
+            &mut |enabled| {
+                applied.push(enabled);
+                Ok(())
+            },
+            &mut || Err("磁盘写入失败".to_string()),
+            &|| Some(true),
+        )
+        .expect_err("落盘失败必须返回错误");
+        assert!(applied.is_empty(), "自启未变化时不应触碰系统设置");
+        assert_eq!(err, "磁盘写入失败");
+
+        // 正常路径：先应用自启、再落盘
+        let mut applied: Vec<bool> = Vec::new();
+        let changed = super::commit_autostart_then_save(
+            false,
+            true,
+            &mut |enabled| {
+                applied.push(enabled);
+                Ok(())
+            },
+            &mut || Ok(()),
+            &|| Some(true),
+        )
+        .expect("保存应成功");
+        assert!(changed);
+        assert_eq!(applied, vec![true]);
+
+        // 应用自启失败时绝不落盘
+        let mut saved = false;
+        let err = super::commit_autostart_then_save(
+            false,
+            true,
+            &mut |_enabled| Err("启用开机自启失败: 拒绝访问".to_string()),
+            &mut || {
+                saved = true;
+                Ok(())
+            },
+            &|| Some(false),
+        )
+        .expect_err("自启失败必须返回错误");
+        assert!(!saved, "系统自启失败时不得写入配置");
+        assert!(err.contains("拒绝访问"));
     }
 }

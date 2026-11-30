@@ -293,3 +293,15 @@ export const PET_ASSET_BUNDLES: Record<string, PetAssetBundle> = {
 - **按窗口拆分最小权限**：已按窗口职责将 capability 拆分为 `src-tauri/capabilities/main.json`（主宠物窗口，含拖拽与置顶查询）、`settings.json`（设置窗口）与 `chat.json`（AI 对话窗口）。后续若新增窗口操作、全局快捷键、文件读写或网络能力，必须按 **Tauri 2** 规范优先使用官方插件（`@tauri-apps/plugin-*`），在 `src-tauri/src/lib.rs` 注册插件与窗口来源校验，并在对应窗口的 capability 文件中声明最小权限。
 - **生产 CSP 与严禁 Tauri v1 用法**：`src-tauri/tauri.conf.json` 已启用严格的 `app.security.csp` 策略（放行 `petasset` / `ipc` 等必需协议并禁用内联脚本与外域连接）；禁止使用 Tauri v1 `allowlist` 或导入 `appWindow`，窗口操作统一使用 `@tauri-apps/api/window` 的 `getCurrentWindow()`。
 - **用户数据本机目录持久化与密钥安全**：所有敏感配置（如 `apiKey`）与用户个人数据（AI 聊天记录 `chat_history/<petId>.json`、自定义资源等）一律保存在本机 `%APPDATA%` 下的应用目录，严禁写入项目目录或仅依赖易失的 WebView2 `localStorage`；`apiKey` 落盘前经 `src-tauri/src/secret.rs` 使用 Windows DPAPI（`CryptProtectData`，当前用户凭据）加密为 `dpapi:v1:<base64>`，读取时自动解密并兼容历史明文配置，配置损坏需要保留备份时先剥离密钥字段；后端对外仅返回脱敏后的 `PublicLlmSettings`（`hasApiKey`）且不向前端回传明文密钥；大模型远程接口强制要求 `https://`（仅本机环回地址允许 `http://`），严禁将密钥硬编码到仓库代码中。
+
+### 6. 设置提交顺序与系统副作用补偿（开机自启）
+
+设置写盘不是单一动作，`mutate_and_commit_settings`（`src-tauri/src/lib.rs`）里同时有「改 Windows 注册表自启项」与「原子写 `settings.json`」两个副作用。**顺序与补偿规则**：
+
+1. 先执行系统自启切换（`set_autostart_enabled`）；
+2. 再原子落盘配置（`save_settings_to_disk`）；
+3. 落盘失败时把系统自启**补偿回原值**，并返回可读错误说明「已恢复原状态」；
+4. 补偿也失败时**回读** Windows 实际自启状态并把实际值写进错误文案（`未知（读取失败）` 也如实呈现），绝不能宣称已恢复；
+5. 系统自启切换本身失败时**一律不落盘**，避免内存/磁盘/系统三者不一致。
+
+这套编排被抽成纯函数 `commit_autostart_then_save`（闭包参数化），因此「配置写入失败」的启用与禁用两个方向都能用单测覆盖，不需要真的破坏本机注册表。后续若新增其它系统副作用（托盘、快捷键、计划任务），请沿用同一模式：先做可回滚副作用、失败后补偿、补偿失败则回读并如实报告。
