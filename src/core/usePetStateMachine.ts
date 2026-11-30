@@ -279,8 +279,9 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
   /**
    * 贴边停靠：漫步撞到工作区边缘后停在边缘进入 `dock` 状态
    *
-   * 停靠台词有 3 分钟冷却，避免每次撞边都说话；停靠不重置打盹计时，
-   * 宠物在边缘待着时仍会按正常空闲时长入睡。
+   * 停靠台词有 3 分钟冷却，避免每次撞边都说话；停靠**不重置**打盹计时，
+   * 宠物在边缘待着时仍会按正常空闲时长入睡（打盹计时由用户交互重置，
+   * 因此这里不能再调 `scheduleSleep`，否则每次撞边都会把倒计时清零）。
    */
   const dockAtEdge = useCallback(() => {
     if (isDraggingRef.current) {
@@ -296,9 +297,7 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
       lastDockLineAtRef.current = now;
       showBubble(pickPetLine(profile, "dock"));
     }
-
-    scheduleSleep();
-  }, [scheduleSleep, showBubble]);
+  }, [showBubble]);
 
   /** 退出贴边停靠回到待机（关闭自主漫步、锁定位置等场景） */
   const clearDock = useCallback(() => {
@@ -398,7 +397,9 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
       }
       clearTimer(stateResetTimerRef);
       if (!isDraggingRef.current) {
-        setState(mood);
+        // 睡眠态只能由打盹计时器进入、由用户交互唤醒：若允许按 sleep 台词切换，
+        // 这里不会挂复位定时器，宠物会永久卡在睡眠贴图上。
+        setState(mood === "sleep" ? "idle" : mood);
         if (mood !== "idle" && mood !== "sleep") {
           stateResetTimerRef.current = window.setTimeout(() => {
             if (!isDraggingRef.current) {

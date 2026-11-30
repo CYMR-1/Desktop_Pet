@@ -264,6 +264,14 @@ export function App() {
 
   /** 舞台根元素：右键菜单的「让位内边距」需要绕过 React 状态、同步写到它上面 */
   const stageRef = useRef<HTMLElement | null>(null);
+  /**
+   * 右键菜单的「期望打开状态」
+   *
+   * 打开/关闭都要发起异步 IPC，快速连点右键时会出现「旧会话的异步回调晚于新会话返回」：
+   * 旧会话若无条件收缩窗口 / 清空内联内边距，就会把新会话刚展开的净空抹掉，
+   * 表现为「菜单压住角色或被裁切」且无法自愈。异步回调只允许按这个**最新意图**收尾。
+   */
+  const menuOpenDesiredRef = useRef(false);
 
   /**
    * 把「右键菜单让位规则」写入舞台内联样式
@@ -301,7 +309,7 @@ export function App() {
     // 菜单与角色之间凭空多出一段透明留白（实测间距会在 4px 与 50px 之间跳变）。
     const media = petRef.current?.querySelector("img, video") as HTMLElement | null;
     const imageBox = measureLayoutBox(media);
-    const mask = petAlphaMaskRef.current;
+    const mask = currentAlphaMask();
     if (imageBox && mask) {
       const content = maskContentRect(mask, imageBox, petFlippedRef.current);
       if (content.width > 0) {
@@ -400,6 +408,8 @@ export function App() {
   const edgeBehaviorRef = useRef(edgeBehavior);
   /** 当前贴图的 alpha 命中遮罩（未就绪时回退整块矩形） */
   const petAlphaMaskRef = useRef<PetAlphaMask | null>(null);
+  /** 遮罩对应的贴图地址：与当前贴图不一致说明遮罩还没跟上（状态刚切换），不得使用 */
+  const petAlphaMaskSrcRef = useRef<string | null>(null);
   /** 按资源地址缓存遮罩，避免同一贴图在状态切换时重复解码 */
   const petMaskCacheRef = useRef<Map<string, PetAlphaMask | null>>(new Map());
   /** 上一次上报给后端的角色可视区域，用于去重 */
@@ -589,15 +599,22 @@ export function App() {
 
   // 从托盘隐藏后重新显示时刷新空闲计时：避免一显示就立刻冒泡
   useEffect(() => {
+    let cancelled = false;
     let unlisten: () => void = () => {};
     void subscribePetVisibilityChanged((visible) => {
       if (visible) {
         lastInteractionAtRef.current = Date.now();
       }
     }).then((stop) => {
+      // 订阅是异步建立的：若在 resolve 前就卸载了，必须立刻解绑，否则监听器泄漏
+      if (cancelled) {
+        stop();
+        return;
+      }
       unlisten = stop;
     });
     return () => {
+      cancelled = true;
       unlisten();
     };
   }, []);
@@ -667,19 +684,31 @@ export function App() {
     cancelBubbleDeltaFlush();
     bubbleStreamingTextRef.current = "";
     setBubbleStreaming(false);
+    // 截屏缓存（单张全屏 PNG 数 MB）随本轮对话结束一起释放，不长期驻留
+    screenFrameCacheRef.current = null;
   }, [cancelBubbleDeltaFlush]);
 
   const syncBubblePreviewFromHistory = useCallback(async (targetPetId: PetId) => {
-    const history = await loadChatHistory(targetPetId);
-    if (currentPetIdRef.current !== targetPetId) {
-      return;
+    // 读盘失败不能让气泡静默空着，也不能抛出未处理拒绝：只提示、不阻断输入
+    try {
+      const history = await loadChatHistory(targetPetId);
+      if (currentPetIdRef.current !== targetPetId) {
+        return;
+      }
+      const preview = extractLatestTurnPreview(history);
+      setBubbleLastUserText(preview.lastUserText);
+      setBubbleReplyText(preview.replyText);
+    } catch (error: unknown) {
+      if (currentPetIdRef.current === targetPetId) {
+        setBubbleErrorText(
+          `读取本地聊天记录失败：${normalizeChatErrorText(error)}`
+        );
+      }
     }
-    const preview = extractLatestTurnPreview(history);
-    setBubbleLastUserText(preview.lastUserText);
-    setBubbleReplyText(preview.replyText);
   }, []);
 
   const closeMenu = useCallback(() => {
+    menuOpenDesiredRef.current = false;
     setMenuState((prev) => (prev.open ? { ...prev, open: false } : prev));
   }, []);
 
@@ -786,6 +815,19 @@ export function App() {
 
   dragSettleRescheduleRef.current = scheduleDragSettle;
 
+  /** 当前贴图地址的实时镜像，供 rAF 回调判断遮罩是否已经跟上当前贴图 */
+  const petAssetSrcRef = useRef<string>("");
+
+  /** 遮罩是否与当前贴图匹配（状态刚切换、遮罩尚未解码完时不能使用） */
+  const currentAlphaMask = useCallback((): PetAlphaMask | null => {
+    if (petAlphaMaskSrcRef.current === null) {
+      return null;
+    }
+    return petAlphaMaskSrcRef.current === petAssetSrcRef.current
+      ? petAlphaMaskRef.current
+      : null;
+  }, []);
+
   /** 收集所有可见交互元件坐标并上报 Rust 后端控制穿透 */
   const syncInteractiveRects = useCallback(() => {
     // 同一帧内多次触发只上报一次：流式输出时气泡高度会逐 chunk 变化，
@@ -801,7 +843,7 @@ export function App() {
       // 否则状态动画与视线位移会让几何数据每帧抖动，进而反复触发窗口夹紧。
       const image = petRef.current?.querySelector("img") ?? null;
       const imageBox = measureLayoutBox(image);
-      const mask = petAlphaMaskRef.current;
+      const mask = currentAlphaMask();
       const maskRects: PetMaskRect[] =
         mask && imageBox
           ? buildPetMaskRects(mask, imageBox, petFlippedRef.current)
@@ -927,11 +969,14 @@ export function App() {
   // 当前状态对应的贴图地址（用于 alpha 遮罩缓存与视频回退）
   const petAssetSrc = getPetAsset(profile, state).src;
   const isPetVideo = petAssetSrc.toLowerCase().endsWith(".webm");
+  // rAF 回调里要判断「遮罩是否属于当前贴图」，渲染期同步更新（回调总是晚于本次渲染）
+  petAssetSrcRef.current = petAssetSrc;
 
   // 按贴图 alpha 计算命中遮罩与角色轮廓；同一资源只解码一次并缓存
   useEffect(() => {
     if (isPetVideo) {
       petAlphaMaskRef.current = null;
+      petAlphaMaskSrcRef.current = null;
       syncInteractiveRects();
       return;
     }
@@ -939,10 +984,13 @@ export function App() {
     const cached = petMaskCacheRef.current.get(petAssetSrc);
     if (cached !== undefined) {
       petAlphaMaskRef.current = cached;
+      petAlphaMaskSrcRef.current = petAssetSrc;
       syncInteractiveRects();
       return;
     }
 
+    // 新遮罩就绪前先标记为「不属于当前贴图」，避免旧姿态的遮罩被当成本帧轮廓
+    petAlphaMaskSrcRef.current = null;
     let cancelled = false;
     void loadPetAlphaMask(petAssetSrc).then((mask) => {
       if (cancelled) {
@@ -950,6 +998,7 @@ export function App() {
       }
       petMaskCacheRef.current.set(petAssetSrc, mask);
       petAlphaMaskRef.current = mask;
+      petAlphaMaskSrcRef.current = petAssetSrc;
       // 遮罩就绪后立即按角色轮廓重报热区与碰撞边界
       syncInteractiveRects();
     });
@@ -1000,11 +1049,22 @@ export function App() {
     let unlistenMainResized: () => void = () => {};
 
     // 启动时读取本地持久化配置
-    void getSettings().then((payload) => {
-      if (!disposed) {
-        applySettings(payload.settings, true);
-      }
-    });
+    void getSettings()
+      .then((payload) => {
+        if (!disposed) {
+          applySettings(payload.settings, true);
+        }
+      })
+      .catch((error: unknown) => {
+        if (disposed) {
+          return;
+        }
+        // 读配置失败时界面会停在默认值（角色/缩放/AI 配置都不对），必须让用户看见
+        setLlmConfigured(false);
+        setBubbleErrorText(
+          `读取本机配置失败，当前按默认设置运行：${normalizeChatErrorText(error)}`
+        );
+      });
 
     // 实时同步来自设置窗口、托盘或其他操作触发的配置变更
     void subscribeSettingsChanged((nextSettings) => {
@@ -1552,6 +1612,7 @@ export function App() {
 
   useEffect(() => {
     if (!menuState.open) {
+      menuOpenDesiredRef.current = false;
       setMenuLayout(null);
       // 收起顺序很关键：先清掉菜单渲染，再让后端收缩窗口。
       // 让位内边距由视口宽度推导，窗口一缩小它就自动归零（同一次布局完成），
@@ -1561,7 +1622,9 @@ export function App() {
           await setContextMenuOpen(false);
         } catch {
           // 收缩失败最多让窗口多留一块透明区域，关闭菜单本身不受影响
-        } finally {
+        }
+        // 期间若已重新打开菜单，净空归新会话所有，绝不能在这里清掉
+        if (!menuOpenDesiredRef.current) {
           applyMenuPanelToStage("none", 0);
         }
       })();
@@ -1579,27 +1642,42 @@ export function App() {
     void (async () => {
       try {
         const placement = await getContextMenuPlacement();
-        if (disposed) {
+        if (disposed || !menuOpenDesiredRef.current) {
           return;
         }
         applyMenuPanelToStage(placement.side, placement.nominalWidth);
-        await setContextMenuOpen(true);
-        if (disposed) {
-          // 期间菜单已被关闭：立刻把净空收回去，避免窗口卡在展开状态
+        const layout = await setContextMenuOpen(true);
+        if (disposed || !menuOpenDesiredRef.current) {
+          // 期间菜单确实被关闭了：把这次展开的净空收回去，避免窗口卡在展开尺寸
           try {
             await setContextMenuOpen(false);
           } catch {
             // 忽略：窗口大小最多多留一块透明区域
           }
-          applyMenuPanelToStage("none", 0);
+          if (!menuOpenDesiredRef.current) {
+            applyMenuPanelToStage("none", 0);
+          }
           return;
         }
-        setMenuLayout({ side: placement.side, panelWidth: placement.panelWidth });
+        // 以后端返回的**真实**布局为准：查询与展开之间窗口可能被夹紧，侧向会被重新决议
+        if (
+          layout.side !== placement.side ||
+          Math.abs(layout.panelWidth - placement.panelWidth) > 0.5
+        ) {
+          applyMenuPanelToStage(layout.side, placement.nominalWidth);
+        }
+        setMenuLayout(layout);
       } catch {
-        if (!disposed) {
-          // 后端不可用时退回「按光标位置显示」的旧行为
-          applyMenuPanelToStage("none", 0);
-          setMenuLayout({ side: "none", panelWidth: 0 });
+        if (disposed || !menuOpenDesiredRef.current) {
+          return;
+        }
+        // 后端不可用时退回「按光标位置显示」的旧行为；同时把可能已展开的净空收回
+        applyMenuPanelToStage("none", 0);
+        setMenuLayout({ side: "none", panelWidth: 0 });
+        try {
+          await setContextMenuOpen(false);
+        } catch {
+          // 忽略：失败时最多残留一块透明区域
         }
       }
     })();
@@ -1665,7 +1743,7 @@ export function App() {
    * 确保点击贴图空白区域不会触发拖拽、点击或右键菜单。
    */
   const isPointOnPet = (x: number, y: number): boolean => {
-    const mask = petAlphaMaskRef.current;
+    const mask = currentAlphaMask();
     const image = petRef.current?.querySelector("img");
     const rect = image?.getBoundingClientRect();
     if (!mask || !rect || rect.width <= 0 || rect.height <= 0) {
@@ -1844,6 +1922,8 @@ export function App() {
     }
     stopActiveWalkRef.current();
     wakeUp();
+    // 记录最新意图：后续异步收尾（扩窗 / 清内边距）都要以它为准
+    menuOpenDesiredRef.current = true;
     setMenuState({
       open: true,
       x: event.clientX,
@@ -1857,43 +1937,70 @@ export function App() {
         currentPetIdRef.current = nextPetId;
         switchPet(nextPetId);
       }
-      void setCurrentPet(nextPetId);
+      void setCurrentPet(nextPetId).catch((error: unknown) => {
+        notifyCommandFailure("切换角色", error);
+      });
     },
     [switchPet]
   );
 
+  // 托盘 / 菜单开关一律「乐观更新 + 失败回滚」：invoke 失败时把本地状态改回去，
+// 否则界面会显示与后端/托盘不一致的勾选状态，直到下一次任意设置变更才被纠正。
   const handleToggleAlwaysOnTop = () => {
     const next = !alwaysOnTop;
     setAlwaysOnTop(next);
-    void setAlwaysOnTopEnabled(next);
+    void setAlwaysOnTopEnabled(next).catch(() => {
+      setAlwaysOnTop(!next);
+    });
   };
 
   const handleTogglePassthrough = () => {
     const next = !passthroughLocked;
     setPassthroughLockedState(next);
-    void setPassthroughLocked(next);
+    void setPassthroughLocked(next).catch(() => {
+      setPassthroughLockedState(!next);
+    });
   };
 
   const handleToggleLockPosition = () => {
     const next = !lockPosition;
     setLockPosition(next);
-    void setLockPositionRemote(next);
+    void setLockPositionRemote(next).catch(() => {
+      setLockPosition(!next);
+    });
   };
 
   const handleToggleAutoWalk = () => {
     const next = !autoWalkEnabled;
     setAutoWalkEnabled(next);
-    void setAutoWalkEnabledRemote(next);
+    void setAutoWalkEnabledRemote(next).catch(() => {
+      setAutoWalkEnabled(!next);
+    });
+  };
+
+  /** 命令失败时用台词气泡提示，避免「点了没反应」的静默失败 */
+  const notifyCommandFailure = (action: string, error: unknown) => {
+    const reason =
+      error instanceof Error && error.message.trim()
+        ? error.message.trim()
+        : typeof error === "string" && error.trim()
+          ? error.trim()
+          : "未知错误";
+    sayLine(`${action}失败：${reason}`, "angry");
   };
 
   const handleOpenPetLibrary = () => {
-    void openSettingsWindow("pets");
+    void openSettingsWindow("pets").catch((error: unknown) => {
+      notifyCommandFailure("打开角色库", error);
+    });
   };
 
   const handleOpenChat = () => {
     // 打开独立对话窗口同样视为用户活跃，避免对话途中被空闲提醒打断
     lastInteractionAtRef.current = Date.now();
-    void openChatWindow();
+    void openChatWindow().catch((error: unknown) => {
+      notifyCommandFailure("打开对话窗口", error);
+    });
   };
 
   const executeBubbleChatRequest = useCallback(
@@ -2062,11 +2169,15 @@ export function App() {
     cancelActiveBubbleRequest();
     bubbleReplyReceivedRef.current = false;
     setBubbleChatOpen(false);
-    void openChatWindow();
+    void openChatWindow().catch((error: unknown) => {
+      notifyCommandFailure("打开对话窗口", error);
+    });
   }, [cancelActiveBubbleRequest]);
 
   const handleOpenAiSettings = useCallback(() => {
-    void openSettingsWindow("llm");
+    void openSettingsWindow("llm").catch((error: unknown) => {
+      notifyCommandFailure("打开 AI 设置", error);
+    });
   }, []);
 
   const handleBubbleInputChange = useCallback((value: string) => {
@@ -2146,11 +2257,15 @@ export function App() {
   }, [bubbleLastUserText, bubbleStreaming, executeBubbleChatRequest, llmConfigured]);
 
   const handleOpenSettings = () => {
-    void openSettingsWindow();
+    void openSettingsWindow().catch((error: unknown) => {
+      notifyCommandFailure("打开设置窗口", error);
+    });
   };
 
   const handleHidePet = () => {
-    void togglePetVisibility();
+    void togglePetVisibility().catch((error: unknown) => {
+      notifyCommandFailure("隐藏宠物", error);
+    });
   };
 
   const handleExitApp = () => {
@@ -2253,7 +2368,9 @@ export function App() {
         onToggleLockPosition={handleToggleLockPosition}
         onToggleAutoWalk={handleToggleAutoWalk}
         onResetPosition={() => {
-          void resetPetPosition();
+          void resetPetPosition().catch((error: unknown) => {
+            notifyCommandFailure("重置位置", error);
+          });
         }}
         onOpenChat={handleOpenChat}
         onOpenBubbleChat={handleOpenBubbleChat}
