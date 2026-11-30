@@ -61,6 +61,8 @@ src/assets/pets/example_pet/
 └── dock.webp    # 可选：贴边停靠姿态（缺省回退 idle）
 ```
 
+> 各内置角色当前的素材到位情况（哪些状态有正式素材、哪些是显式占位、哪些尚未登记）见 [`docs/ASSET_AUDIT.md`](./ASSET_AUDIT.md) 的状态矩阵；新增角色后可照该清单核对缺口。
+>
 > **素材格式约定**：界面用图统一使用 WebP，禁止新增 PNG / GIF 贴图（Tauri 打包必需的 `src-tauri/icons/` 图标除外）。手头只有 PNG / GIF 时，用项目脚本转换（`.venv` 需安装 Pillow）：
 >
 > ```powershell
