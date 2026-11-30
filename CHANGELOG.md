@@ -2,6 +2,16 @@
 
 本项目遵循[语义化版本规范 (SemVer)](https://semver.org/lang/zh-CN/)。
 
+## [v0.11.0] - 2026-12-01
+
+### Added
+- 爱弥斯新增四段透明 WebM 循环动画，替换此前的文字占位素材：`yawn`（打哈欠）、`stretch`（伸懒腰）、`look`（张望）、`dock`（贴边探头）。`PetAssetConfig` 增加可选 `durationMs`，状态机据此让微动作**完整播放一轮**（四段动画均为 4 秒），而不是按 1.6–2.4 秒的随机时长半途截断。
+- 视频状态也纳入像素级轮廓命中：新增 `watchPetVideoAlphaMask`，随解码帧实时采样 alpha（采样间隔 ≥60ms、按网格去重）生成命中遮罩与角色轮廓，取代此前 `.webm` 一律回退整块矩形的限制；`<video>` 补充 `crossOrigin="anonymous"` 与 `key`，保证 canvas 可读且切换动画时不复用旧元素。
+
+### Changed
+- 爱弥斯 `drag`（被拎起）与 `sleep`（打盹）替换为修正后的正式贴图。
+- 素材体积相应变化：新增 4 个 WebM（506 KB / 2.77 MB / 2.92 MB / 2.95 MB），移除对应占位 WebP；单文件仍控制在 3 MB 以内，行走动画维持原 WebP。安装包与便携包体积会因此增加约 9 MB。
+
 ## [v0.10.0] - 2026-11-30
 
 ### Added
