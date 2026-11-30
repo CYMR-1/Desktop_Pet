@@ -20,6 +20,11 @@ import {
 } from "./core/petRegistry";
 import { type MenuAnchorRect, type MenuPanelSide } from "./core/menuLayout";
 import {
+  EMPTY_BUBBLE_MIRROR,
+  reduceBubbleMirror,
+  type BubbleMirrorState,
+} from "./core/bubbleMirror";
+import {
   buildPetMaskRects,
   isPointInPetMask,
   maskContentRect,
@@ -379,6 +384,8 @@ export function App() {
   const bubbleHistoryRevisionRef = useRef<number>(0);
   /** 独立对话窗口的流式镜像是否正在进行（期间不允许历史同步覆盖实时文本） */
   const mirrorStreamActiveRef = useRef(false);
+  /** 气泡镜像状态机（请求 ID / 文本 / 流式态 / 错误） */
+  const bubbleMirrorRef = useRef<BubbleMirrorState>(EMPTY_BUBBLE_MIRROR);
   /** 热区上报的帧合并句柄，避免同一帧重复 invoke */
   const rectSyncRafRef = useRef<number | null>(null);
   /** 上次漫步落点落盘时间戳（节流用） */
@@ -1261,47 +1268,33 @@ export function App() {
     });
 
     // 订阅独立对话窗口的实时流式镜像：让桌面气泡与对话窗口同步显示同一轮内容
-    let mirroredRequestId: string | null = null;
     void subscribeChatBubbleStream((event) => {
-      if (
-        disposed ||
-        event.petId !== currentPetIdRef.current ||
-        // 本窗口自己有进行中的气泡请求时以本地为准，避免两路增量互相污染
+      if (disposed || event.petId !== currentPetIdRef.current) {
+        return;
+      }
+      // 状态转移统一交给 reduceBubbleMirror：断流 / 解析失败 / 总超时 / 用户取消
+      // 都会按请求 ID 把气泡从「正在生成」复位，不会再卡住。
+      // 本窗口自己有进行中的气泡请求时以本地为准，避免两路增量互相污染。
+      const next = reduceBubbleMirror(
+        bubbleMirrorRef.current,
+        {
+          requestId: event.requestId,
+          delta: event.delta,
+          done: event.done,
+          error: event.error,
+        },
         activeBubbleReqRef.current !== null
-      ) {
+      );
+      if (next === bubbleMirrorRef.current) {
         return;
       }
-      // 新一轮请求（requestId 变化）时清空上一轮累加内容
-      if (mirroredRequestId !== event.requestId) {
-        mirroredRequestId = event.requestId;
-        bubbleStreamingTextRef.current = "";
-        setBubbleReplyText("");
-        setBubbleErrorText(null);
-      }
-      if (event.error) {
-        mirrorStreamActiveRef.current = false;
-        setBubbleErrorText(event.error);
-        setBubbleStreaming(false);
-        return;
-      }
-      if (event.delta) {
-        // 标记镜像进行中：期间的历史落盘广播可能先于最后一段增量到达，需保留实时文本
-        mirrorStreamActiveRef.current = true;
-        // 后端每次只推送增量片段，这里持续累加以还原完整回复
-        const accumulated = bubbleStreamingTextRef.current + event.delta;
-        bubbleStreamingTextRef.current = accumulated;
-        setBubbleReplyText(accumulated);
-        setBubbleStreaming(!event.done);
-        if (event.done) {
-          mirrorStreamActiveRef.current = false;
-        }
-        return;
-      }
-      if (event.done) {
-        // 结束时不丢弃已累积的文本，仅解除流式态
-        setBubbleStreaming(false);
-        mirrorStreamActiveRef.current = false;
-      }
+      bubbleMirrorRef.current = next;
+      // 镜像进行中：期间的历史落盘广播可能先于最后一段增量到达，需保留实时文本
+      mirrorStreamActiveRef.current = next.active;
+      bubbleStreamingTextRef.current = next.text;
+      setBubbleReplyText(next.text);
+      setBubbleStreaming(next.streaming);
+      setBubbleErrorText(next.error);
     }).then((unlisten) => {
       if (disposed) {
         unlisten();
@@ -2115,6 +2108,7 @@ export function App() {
       bubbleStreamingTextRef.current = "";
       // 本窗口接管流式输出，解除对话窗口镜像态，避免残留标记拦截后续历史同步
       mirrorStreamActiveRef.current = false;
+      bubbleMirrorRef.current = EMPTY_BUBBLE_MIRROR;
       setBubbleReplyText("");
       setBubbleErrorText(null);
       setBubbleStreaming(true);
