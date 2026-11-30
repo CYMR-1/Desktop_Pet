@@ -8,6 +8,13 @@ export const ODETTE_ASSET_BUNDLE: PetAssetBundle = {
     walk: { src: resolvePetAssetUrl("pets/odette/walk.webp"), alt: "奥黛塔漫步" },
     drag: { src: resolvePetAssetUrl("pets/odette/drag.webp"), alt: "奥黛塔被拎起" },
     happy: { src: resolvePetAssetUrl("pets/odette/happy.webp"), alt: "奥黛塔谢幕" },
+    // 打盹与生气占位图（文字占位：此前缺图会静默回退到 idle，导致功能不可见）
+    sleep: { src: resolvePetAssetUrl("pets/odette/sleep.webp"), alt: "奥黛塔打盹（占位图）" },
+    angry: { src: resolvePetAssetUrl("pets/odette/angry.webp"), alt: "奥黛塔生气（占位图）" },
+    // 待机微动作占位图（文字占位：后续用同名文件覆盖即可，无需改代码）
+    yawn: { src: resolvePetAssetUrl("pets/odette/yawn.webp"), alt: "奥黛塔打哈欠（占位图）" },
+    stretch: { src: resolvePetAssetUrl("pets/odette/stretch.webp"), alt: "奥黛塔伸懒腰（占位图）",},
+    look: { src: resolvePetAssetUrl("pets/odette/look.webp"), alt: "奥黛塔张望（占位图）" },
     // 摸头暂以谢幕表情作占位（后续可替换为专属 pat.webp，无需改代码）
     pat: { src: resolvePetAssetUrl("pets/odette/happy.webp"), alt: "奥黛塔被摸头" },
     // 贴边停靠占位图（由用户提供的文字占位素材转换而来）

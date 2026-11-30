@@ -10,6 +10,10 @@ export const HUTAO_ASSET_BUNDLE: PetAssetBundle = {
     happy: { src: resolvePetAssetUrl("pets/hutao/happy.webp"), alt: "胡桃开心" },
     sleep: { src: resolvePetAssetUrl("pets/hutao/sleep.webp"), alt: "胡桃犯困" },
     angry: { src: resolvePetAssetUrl("pets/hutao/angry.webp"), alt: "胡桃生气" },
+    // 待机微动作占位图（文字占位：后续用同名文件覆盖即可，无需改代码）
+    yawn: { src: resolvePetAssetUrl("pets/hutao/yawn.webp"), alt: "胡桃打哈欠（占位图）" },
+    stretch: { src: resolvePetAssetUrl("pets/hutao/stretch.webp"), alt: "胡桃伸懒腰（占位图）",},
+    look: { src: resolvePetAssetUrl("pets/hutao/look.webp"), alt: "胡桃张望（占位图）" },
     // 摸头暂以开心表情作占位（后续可替换为专属 pat.webp，无需改代码）
     pat: { src: resolvePetAssetUrl("pets/hutao/happy.webp"), alt: "胡桃被摸头" },
     // 贴边停靠占位图（由用户提供的文字占位素材转换而来）

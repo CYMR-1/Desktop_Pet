@@ -10,6 +10,13 @@ export const AEMEATH_ASSET_BUNDLE: PetAssetBundle = {
     happy: { src: resolvePetAssetUrl("pets/aemeath/happy.webp"), alt: "爱弥斯开心" },
     sleep: { src: resolvePetAssetUrl("pets/aemeath/sleep.webp"), alt: "爱弥斯犯困" },
     angry: { src: resolvePetAssetUrl("pets/aemeath/angry.webp"), alt: "爱弥斯生气" },
+    // 待机微动作占位图（文字占位：后续用同名文件覆盖即可，无需改代码）
+    yawn: { src: resolvePetAssetUrl("pets/aemeath/yawn.webp"), alt: "爱弥斯打哈欠（占位图）" },
+    stretch: {
+      src: resolvePetAssetUrl("pets/aemeath/stretch.webp"),
+      alt: "爱弥斯伸懒腰（占位图）",
+    },
+    look: { src: resolvePetAssetUrl("pets/aemeath/look.webp"), alt: "爱弥斯张望（占位图）" },
     // 摸头暂以开心表情作占位（后续可替换为专属 pat.webp，无需改代码）
     pat: { src: resolvePetAssetUrl("pets/aemeath/happy.webp"), alt: "爱弥斯被摸头" },
     // 贴边停靠占位图（由用户提供的文字占位素材转换而来）

@@ -1,5 +1,46 @@
 import { describe, expect, it } from "vitest";
-import { getPetProfile, pickProactiveLine, resolveProactivePeriod } from "./petRegistry";
+import {
+  PET_LIST,
+  getPetProfile,
+  pickProactiveLine,
+  resolveProactivePeriod,
+} from "./petRegistry";
+import type { PetState } from "./types";
+
+/** 状态机当前使用的全部行为状态（新增状态时需同步此清单） */
+const ALL_PET_STATES: PetState[] = [
+  "idle",
+  "walk",
+  "drag",
+  "happy",
+  "sleep",
+  "angry",
+  "yawn",
+  "stretch",
+  "look",
+  "pat",
+  "dock",
+];
+
+describe("角色状态素材与台词覆盖", () => {
+  it("每个角色的全部状态都显式登记了贴图与台词，不依赖静默回退", () => {
+    const missing: string[] = [];
+
+    for (const pet of PET_LIST) {
+      for (const state of ALL_PET_STATES) {
+        if (!pet.assets[state]) {
+          missing.push(`${pet.id}.assets.${state}`);
+        }
+        const lines = pet.lines[state];
+        if (!lines || lines.length === 0) {
+          missing.push(`${pet.id}.lines.${state}`);
+        }
+      }
+    }
+
+    expect(missing).toEqual([]);
+  });
+});
 
 describe("resolveProactivePeriod", () => {
   it("按小时划分清晨问候 / 白天提醒 / 深夜劝睡", () => {
