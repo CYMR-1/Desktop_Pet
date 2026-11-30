@@ -850,6 +850,28 @@ fn build_single_message_value(msg: &ChatRequestMessage) -> Result<Value, String>
     }))
 }
 
+/// 按「查看屏幕」的当前授权状态收口图片负载
+///
+/// 前端可能在采集完成之后才关闭该功能（缓存与待发送附件需要作废），因此发送边界必须
+/// 以后端**最新**配置重新判断：功能关闭时清空所有消息附带的画面，只发文字。
+/// 抽成纯函数便于单测，并保证判断只存在一处，避免漏改某个分支。
+pub fn enforce_screen_view_authorization(
+    messages: &mut [ChatRequestMessage],
+    screen_view_enabled: bool,
+) -> bool {
+    if screen_view_enabled {
+        return false;
+    }
+    let mut stripped = false;
+    for msg in messages.iter_mut() {
+        if !msg.images.is_empty() {
+            msg.images.clear();
+            stripped = true;
+        }
+    }
+    stripped
+}
+
 /// 严格校验 base64 字符集（仅允许标准字母表、`+`、`/` 与结尾填充 `=`）
 fn is_plain_base64(value: &str) -> bool {
     let bytes = value.as_bytes();
@@ -908,6 +930,12 @@ pub async fn send_llm_chat(
         return Err("AI 对话功能尚未启用，请先在设置中开启".to_string());
     }
 
+    // 「查看屏幕」授权在发送边界按后端最新配置重新校验：
+    // 前端可能在采集完成之后才关闭该功能，此时已附带的画面绝不能再发出去。
+    let mut messages = messages;
+    let screen_view_stripped =
+        enforce_screen_view_authorization(&mut messages, settings.llm.screen_view_enabled);
+
     let endpoint = normalize_chat_completions_url(&settings.llm.base_url)?;
     let parsed_endpoint = Url::parse(&endpoint).map_err(|_| "大模型接口地址无效".to_string())?;
     let model = settings.llm.model.trim().to_string();
@@ -949,6 +977,19 @@ pub async fn send_llm_chat(
         request_id: req_id_trimmed.clone(),
         token: cancel_token.clone(),
     };
+
+    // 已附画面被发送边界拦下时给出**非致命**提示：本轮仍按纯文字正常回复，
+    // 但必须让用户知道画面没有发出去，否则会误以为宠物「看过」了屏幕。
+    if screen_view_stripped {
+        emit_chat_delta(
+            &app,
+            &target_window,
+            &req_id_trimmed,
+            String::new(),
+            false,
+            Some("已在设置中关闭「查看屏幕」，本轮不会发送屏幕画面".to_string()),
+        );
+    }
 
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(CONNECT_TIMEOUT_SECS))
@@ -1768,6 +1809,38 @@ mod tests {
         assert!(should_emit_reply_bubble("chat"));
         assert!(!should_emit_reply_bubble("main"));
         assert!(!should_emit_reply_bubble("settings"));
+    }
+
+    #[test]
+    fn enforce_screen_view_authorization_strips_images_once_feature_is_off() {
+        let mut messages = vec![
+            ChatRequestMessage {
+                role: "user".to_string(),
+                content: "帮我看看屏幕".to_string(),
+                images: vec![ChatImagePayload {
+                    mime_type: "image/png".to_string(),
+                    data_base64: "QUJD".to_string(),
+                }],
+            },
+            ChatRequestMessage {
+                role: "user".to_string(),
+                content: "纯文字追问".to_string(),
+                images: Vec::new(),
+            },
+        ];
+
+        // 功能仍开启：不影响已附画面
+        assert!(!enforce_screen_view_authorization(&mut messages, true));
+        assert_eq!(messages[0].images.len(), 1);
+
+        // 采集完成之后才关闭功能：发送边界必须清空画面，文字保持原样
+        assert!(enforce_screen_view_authorization(&mut messages, false));
+        assert!(messages[0].images.is_empty());
+        assert_eq!(messages[0].content, "帮我看看屏幕");
+        assert_eq!(messages[1].content, "纯文字追问");
+
+        // 本来就没有画面时不算「拦下了画面」
+        assert!(!enforce_screen_view_authorization(&mut messages, false));
     }
 
     #[test]

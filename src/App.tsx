@@ -745,6 +745,11 @@ export function App() {
       setWalkSpeed(nextSettings.walkSpeed);
       setLlmEnabled(nextSettings.llm.enabled);
       setScreenViewEnabled(nextSettings.llm.screenViewEnabled);
+      // 「查看屏幕」一旦关闭，立即作废缓存画面：后续追问不得再复用旧截图
+      screenViewEnabledRef.current = nextSettings.llm.screenViewEnabled;
+      if (!nextSettings.llm.screenViewEnabled) {
+        screenFrameCacheRef.current = null;
+      }
       setLlmConfigured(
         Boolean(
           nextSettings.llm.enabled &&
@@ -2075,6 +2080,10 @@ export function App() {
           content: item.content,
         }));
 
+      // 记录本轮**采集开始前**的配置修订号：采集期间设置可能被改动（例如关闭「查看屏幕」），
+      // 必须用旧修订号让后端在发送边界重新校验授权
+      const requestRevision = latestRevisionRef.current;
+
       // 「查看屏幕」指令：仅当用户本轮显式要求且已开启该能力时采集一次画面（失败不阻断文字对话）
       const screenOutcome = await attachScreenFrameForLatestUserMessage({
         history,
@@ -2084,6 +2093,8 @@ export function App() {
         setFrameCache: (next) => {
           screenFrameCacheRef.current = next;
         },
+        // 采集结束后再次确认授权：功能在采集期间被关闭时本轮画面必须作废
+        isScreenViewEnabled: () => screenViewEnabledRef.current,
       });
       if (screenOutcome.error && activeBubbleReqRef.current?.requestId === requestId) {
         setBubbleErrorText(screenOutcome.error);
@@ -2091,12 +2102,19 @@ export function App() {
       if (activeBubbleReqRef.current?.requestId !== requestId) {
         return;
       }
+      // 兜底：功能已关闭时清空附件与缓存，避免任何路径把画面发出去
+      if (!screenViewEnabledRef.current) {
+        for (const message of requestMessages) {
+          delete message.images;
+        }
+        screenFrameCacheRef.current = null;
+      }
 
       try {
         const fullReply = await sendLlmChat({
           requestId,
           petId: targetPetId,
-          expectedRevision: latestRevisionRef.current,
+          expectedRevision: requestRevision,
           messages: requestMessages,
         });
         if (activeBubbleReqRef.current?.requestId !== requestId) {

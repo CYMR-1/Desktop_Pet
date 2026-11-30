@@ -2351,6 +2351,33 @@ async fn capture_pet_screen(
     .map_err(|err| err.to_string())?
 }
 
+/// 查询宠物当前所在显示器标识（不采集画面，仅供前端校验截图缓存是否仍属于当前屏幕）
+///
+/// 与 `capture_pet_screen` 一样只允许在已开启「查看屏幕」时调用：
+/// 功能关闭后前端不得再以任何形式探测或复用屏幕画面。
+#[tauri::command]
+async fn get_pet_display_id(
+    window: WebviewWindow,
+    app: AppHandle,
+    state: State<'_, PetWindowState>,
+) -> Result<String, String> {
+    ensure_window_label(&window, &["main", "chat"])?;
+
+    let screen_view_enabled = {
+        let guard = match state.inner.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.settings.llm.screen_view_enabled
+    };
+    if !screen_view_enabled {
+        return Err("尚未在设置中开启「允许宠物查看屏幕」".to_string());
+    }
+
+    let target = app.get_webview_window("main").unwrap_or(window);
+    screen_capture::current_display_id(&target).map_err(|err| err.to_message())
+}
+
 /// 光标视线跟随事件载荷（`pet:cursor-look`，窗口内逻辑像素坐标）
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -2892,7 +2919,8 @@ pub fn run() {
             get_pet_visibility,
             is_primary_mouse_button_down,
             get_double_click_time,
-            capture_pet_screen
+            capture_pet_screen,
+            get_pet_display_id
         ])
         .run(tauri::generate_context!())
         .expect("运行 Desktop Pet 时发生错误");

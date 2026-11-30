@@ -270,6 +270,26 @@ export async function capturePetScreen(): Promise<ScreenCaptureResult> {
 }
 
 /**
+ * 查询宠物当前所在显示器的标识（不做任何画面采集）
+ *
+ * 复用缓存的屏幕画面之前必须先确认宠物仍在同一块屏幕：
+ * 只按时间判断会把 A 屏的旧画面直接当成 B 屏的实时内容发给模型。
+ * 查询失败返回 null，调用方据此放弃复用缓存并重新采集。
+ */
+export async function getPetDisplayId(): Promise<string | null> {
+  if (!isTauriRuntime()) {
+    return null;
+  }
+  try {
+    const displayId = await invoke<string>("get_pet_display_id");
+    const trimmed = typeof displayId === "string" ? displayId.trim() : "";
+    return trimmed ? trimmed : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * 查询鼠标左键是否仍处于按下状态
  *
  * 原生窗口拖拽期间若用户停顿，前端收不到 `moved` 事件，仅靠静默超时会误判拖拽已结束，

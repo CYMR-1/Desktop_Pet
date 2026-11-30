@@ -74,6 +74,31 @@ pub fn current_unix_millis() -> i64 {
     }
 }
 
+/// 计算显示器标识字符串（采集结果与缓存校验共用同一格式，避免两处拼接规则不一致）
+pub fn format_display_id(x: i32, y: i32, width: u32, height: u32) -> String {
+    format!("{x}:{y}:{width}x{height}")
+}
+
+/// 查询窗口当前所在显示器标识（**不采集画面**，仅用于校验截图缓存是否仍属于当前屏幕）
+///
+/// 复用缓存前必须先确认宠物没有换屏：只按时间判断会把 A 屏的旧画面当成 B 屏的实时内容发给模型。
+pub fn current_display_id(window: &WebviewWindow) -> Result<String, CaptureError> {
+    let monitor = window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| window.primary_monitor().ok().flatten())
+        .ok_or(CaptureError::MonitorUnavailable)?;
+    let position = monitor.position();
+    let size = monitor.size();
+    Ok(format_display_id(
+        position.x,
+        position.y,
+        size.width,
+        size.height,
+    ))
+}
+
 #[cfg(windows)]
 mod win32 {
     use std::ffi::c_void;
@@ -82,8 +107,8 @@ mod win32 {
     use tauri::WebviewWindow;
 
     use super::{
-        base64_encode, current_unix_millis, is_capture_size_allowed, CaptureError,
-        ScreenCaptureResult, MAX_CAPTURE_PNG_BYTES, MIN_CAPTURE_EDGE,
+        base64_encode, current_unix_millis, format_display_id, is_capture_size_allowed,
+        CaptureError, ScreenCaptureResult, MAX_CAPTURE_PNG_BYTES, MIN_CAPTURE_EDGE,
     };
 
     const SRCCOPY: u32 = 0x00CC_0020;
@@ -242,7 +267,7 @@ mod win32 {
             return Err(CaptureError::TooLarge);
         }
 
-        let display_id = format!("{}:{}:{}x{}", position.x, position.y, width, height);
+        let display_id = format_display_id(position.x, position.y, width, height);
         let display_name = monitor
             .name()
             .map(|name| name.trim().to_string())
@@ -394,7 +419,29 @@ pub fn capture_screen(window: &WebviewWindow) -> Result<ScreenCaptureResult, Cap
 
 #[cfg(test)]
 mod tests {
-    use super::{base64_encode, is_capture_size_allowed, CaptureError, MAX_CAPTURE_PIXELS};
+    use super::{
+        base64_encode, format_display_id, is_capture_size_allowed, CaptureError, MAX_CAPTURE_PIXELS,
+    };
+
+    #[test]
+    fn display_id_encodes_position_and_size_uniquely() {
+        // 同一块屏幕的采集标识与缓存校验标识必须完全一致
+        assert_eq!(format_display_id(0, 0, 1920, 1080), "0:0:1920x1080");
+        // 负坐标副屏必须能区分，不能退化成同一标识
+        assert_eq!(
+            format_display_id(-1920, 0, 1920, 1080),
+            "-1920:0:1920x1080"
+        );
+        assert_ne!(
+            format_display_id(-1920, 0, 1920, 1080),
+            format_display_id(0, 0, 1920, 1080)
+        );
+        // 同原点但分辨率不同的两块屏也必须区分
+        assert_ne!(
+            format_display_id(0, 0, 2560, 1440),
+            format_display_id(0, 0, 1920, 1080)
+        );
+    }
 
     #[test]
     fn base64_encode_matches_rfc4648_vectors() {
