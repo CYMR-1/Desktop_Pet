@@ -1,3 +1,4 @@
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -18,8 +19,15 @@ pub const MAX_CHAT_HISTORY_BYTES: usize = 1024 * 1024;
 /// 读取前允许的最大磁盘文件长度，超过即视为异常文件并转存备份
 const MAX_CHAT_HISTORY_FILE_BYTES: u64 = 8 * 1024 * 1024;
 const CHAT_HISTORY_DIR_NAME: &str = "chat_history";
+/// 跨窗口同步事件名
+const CHAT_HISTORY_EVENT: &str = "pet:chat-history-changed";
 
 static CHAT_TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
+/// 记录文件级别的进程内串行锁：保证「读取当前内容 → 合并去重 → 裁剪 → 原子写盘」整体不被交错
+///
+/// 命令层另有 `ChatHistoryState` 的单临界区；这把锁用于兜住直接调用文件层函数的并发
+/// （单元测试与未来的内部调用），两层锁的获取顺序始终是「状态锁 → 文件锁」，不会互相等待。
+static CHAT_HISTORY_IO_LOCK: Mutex<()> = Mutex::new(());
 
 /// 持久化聊天消息条目（与前端 `ChatMessage` 对齐）
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -32,17 +40,55 @@ pub struct ChatMessage {
 }
 
 /// 跨窗口聊天记录同步事件载荷（事件名：`pet:chat-history-changed`）
+///
+/// `revision` 为该角色本次提交的单调修订号，前端据此丢弃迟到的旧事件。
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatHistoryChangedEvent {
     pub pet_id: String,
     pub messages: Vec<ChatMessage>,
+    pub revision: u64,
 }
 
-/// 聊天记录文件读写串行锁，防止多窗口并发写入互相覆盖
+/// 追加消息命令的返回值：追加并裁剪后的完整记录 + 本次提交修订号
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatHistoryAppendResult {
+    pub messages: Vec<ChatMessage>,
+    pub revision: u64,
+}
+
+/// 临界区内的可变状态：每个角色最近一次提交的修订号
+#[derive(Default)]
+struct ChatHistoryInner {
+    revisions: HashMap<String, u64>,
+}
+
+/// 聊天记录写入的单一临界区：追加、整份覆盖、清空与修订号递增都在这把锁内完成
+///
+/// 前端不再需要「先读整份、再提交整份」，因此不会再出现两端读到同一快照后互相覆盖、
+/// 或排队中的旧快照在清空之后把历史写回（复活）的问题。
 #[derive(Default)]
 pub struct ChatHistoryState {
-    lock: Mutex<()>,
+    inner: Mutex<ChatHistoryInner>,
+}
+
+impl ChatHistoryState {
+    /// 在唯一临界区内执行闭包；锁中毒时沿用内部数据继续，避免一次 panic 永久拒绝写入
+    fn with_lock<T>(&self, f: impl FnOnce(&mut ChatHistoryInner) -> T) -> T {
+        let mut guard = match self.inner.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        f(&mut guard)
+    }
+
+    /// 递增并返回该角色的提交修订号（从 1 开始单调递增，与磁盘内容无必然关系）
+    fn next_revision(inner: &mut ChatHistoryInner, pet_id: &str) -> u64 {
+        let entry = inner.revisions.entry(pet_id.to_string()).or_insert(0);
+        *entry += 1;
+        *entry
+    }
 }
 
 /// 校验并净化角色 ID，仅允许 ASCII 字母、数字、下划线与连字符，防止路径遍历
@@ -100,6 +146,27 @@ fn sanitize_messages(messages: &[ChatMessage]) -> Vec<ChatMessage> {
     kept
 }
 
+/// 在文件锁内执行闭包；锁中毒时沿用内部数据继续
+fn with_io_lock<T>(f: impl FnOnce() -> T) -> T {
+    let _guard = match CHAT_HISTORY_IO_LOCK.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    f()
+}
+
+/// 按 id 去重：同一条消息（同 id）只保留首次出现的条目，重复追加幂等
+fn dedupe_by_id(messages: &[ChatMessage]) -> Vec<ChatMessage> {
+    let mut seen: HashSet<&str> = HashSet::with_capacity(messages.len());
+    let mut unique: Vec<ChatMessage> = Vec::with_capacity(messages.len());
+    for msg in messages {
+        if seen.insert(msg.id.as_str()) {
+            unique.push(msg.clone());
+        }
+    }
+    unique
+}
+
 /// 解析指定角色的本机聊天记录文件路径（位于 `<app_config_dir>/chat_history/<pet_id>.json`）
 pub fn resolve_chat_history_path(app: &AppHandle, pet_id: &str) -> Result<PathBuf, String> {
     let safe_id = sanitize_pet_id(pet_id)?;
@@ -112,48 +179,91 @@ pub fn resolve_chat_history_path(app: &AppHandle, pet_id: &str) -> Result<PathBu
         .join(format!("{safe_id}.json")))
 }
 
-/// 从指定路径读取聊天记录；文件损坏时自动备份为 `<pet_id>.json.corrupt` 并返回空数组
-pub fn load_chat_history_from_path(path: &Path) -> Vec<ChatMessage> {
+/// 读取记录文件的实际内容（不加锁的内部实现）
+///
+/// 三种情形严格区分，不再混成同一个「空历史」：
+/// - 文件不存在 → `Ok(vec![])`，首次使用属正常；
+/// - 读取失败（IO、权限、被占用等）→ `Err(...)`，绝不静默当成空历史；
+/// - 内容损坏（非法 UTF-8、JSON 解析失败、超过 8 MB 上限）→ 先备份为 `<file>.corrupt`，
+///   备份成功后才按空记录继续；备份失败返回 `Err`，原文件保持原样。
+fn read_messages_tolerant(path: &Path) -> Result<Vec<ChatMessage>, String> {
     if !path.exists() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
 
-    // 超大文件直接按损坏处理：避免一次性把异常大小的内容读进内存
-    if let Ok(meta) = fs::metadata(path) {
-        if meta.len() > MAX_CHAT_HISTORY_FILE_BYTES {
-            backup_corrupt_file(path);
-            return Vec::new();
-        }
+    // 超大文件按损坏处理：先备份留档，避免一次性把异常大小的内容读进内存
+    let meta = fs::metadata(path).map_err(|err| format!("读取聊天记录失败：{err}"))?;
+    if meta.len() > MAX_CHAT_HISTORY_FILE_BYTES {
+        backup_corrupt_file(path)?;
+        return Ok(Vec::new());
     }
 
-    let Ok(raw) = fs::read_to_string(path) else {
-        return Vec::new();
+    let raw_bytes = fs::read(path).map_err(|err| format!("读取聊天记录失败：{err}"))?;
+    let Ok(raw) = String::from_utf8(raw_bytes) else {
+        // 非法 UTF-8 属于内容损坏：先备份留档，再按空记录继续
+        backup_corrupt_file(path)?;
+        return Ok(Vec::new());
     };
 
     match serde_json::from_str::<Vec<ChatMessage>>(&raw) {
-        Ok(list) => sanitize_messages(&list),
+        Ok(list) => Ok(sanitize_messages(&list)),
         Err(_) => {
-            backup_corrupt_file(path);
-            Vec::new()
+            backup_corrupt_file(path)?;
+            Ok(Vec::new())
         }
     }
 }
 
-/// 将损坏的聊天记录文件移动（失败则复制）为 `.corrupt` 备份，避免反复解析失败
-fn backup_corrupt_file(path: &Path) {
-    let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
-        return;
-    };
-    let corrupt_path = path.with_file_name(format!("{file_name}.corrupt"));
-    let _ = fs::remove_file(&corrupt_path);
-    if fs::rename(path, &corrupt_path).is_err() {
-        let _ = fs::copy(path, &corrupt_path);
-        let _ = fs::remove_file(path);
-    }
+/// 从指定路径读取聊天记录
+///
+/// 文件不存在返回空记录；读取失败返回错误；内容损坏时自动备份为 `<pet_id>.json.corrupt`
+/// 并按空记录继续（备份失败则返回错误且保留原文件）。
+pub fn load_chat_history_from_path(path: &Path) -> Result<Vec<ChatMessage>, String> {
+    with_io_lock(|| read_messages_tolerant(path))
 }
 
-/// 将聊天记录原子写入指定路径（唯一临时文件 + `sync_all` + `rename`），最多保留最近 60 条
-pub fn save_chat_history_to_path(
+/// 将损坏的聊天记录文件移动（失败则复制）为 `.corrupt` 备份，避免反复解析失败
+///
+/// 备份是删除原文件的前置条件：只有确认备份文件存在且长度与原文件一致，才允许删除原文件。
+fn backup_corrupt_file(path: &Path) -> Result<(), String> {
+    let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
+        return Err("无法解析聊天记录文件名，尚未备份损坏文件".to_string());
+    };
+    let corrupt_path = path.with_file_name(format!("{file_name}.corrupt"));
+    let original_len = fs::metadata(path)
+        .map_err(|err| format!("无法读取损坏聊天记录的大小，已保留原文件：{err}"))?
+        .len();
+
+    // 清理上一次的备份（清理失败不必报错，交给后续 rename/copy 判定）
+    let _ = fs::remove_file(&corrupt_path);
+
+    if fs::rename(path, &corrupt_path).is_ok() {
+        return Ok(());
+    }
+
+    // rename 失败时退化为复制：必须校验备份完整，未校验通过绝不删除原文件
+    if let Err(err) = fs::copy(path, &corrupt_path) {
+        return Err(format!("备份损坏聊天记录失败，已保留原文件：{err}"));
+    }
+    let copied_len = fs::metadata(&corrupt_path)
+        .map_err(|err| format!("无法校验损坏聊天记录备份，已保留原文件：{err}"))?
+        .len();
+    if copied_len != original_len {
+        return Err(format!(
+            "损坏聊天记录备份不完整（原文件 {original_len} 字节，备份 {copied_len} 字节），已保留原文件"
+        ));
+    }
+    if let Err(err) = fs::remove_file(path) {
+        return Err(format!(
+            "损坏聊天记录已备份到 {}，但未能移除原文件：{err}",
+            corrupt_path.display()
+        ));
+    }
+    Ok(())
+}
+
+/// 原子写盘的内部实现（不加锁，便于被保存与追加复用）：唯一临时文件 + `sync_all` + `rename`
+fn write_messages_atomic(
     path: &Path,
     messages: &[ChatMessage],
 ) -> Result<Vec<ChatMessage>, String> {
@@ -194,18 +304,47 @@ pub fn save_chat_history_to_path(
     Ok(trimmed)
 }
 
+/// 将聊天记录原子写入指定路径（唯一临时文件 + `sync_all` + `rename`），最多保留最近 60 条
+///
+/// 这是「整份覆盖」语义，仅供兼容旧调用；新代码应使用 `append_messages_to_path`。
+pub fn save_chat_history_to_path(
+    path: &Path,
+    messages: &[ChatMessage],
+) -> Result<Vec<ChatMessage>, String> {
+    with_io_lock(|| write_messages_atomic(path, messages))
+}
+
+/// 在同一临界区内把 messages 追加到 path 指向的记录：先读取当前内容，跳过 id 已存在的消息，再裁剪并原子写盘
+///
+/// 返回值 = 追加并裁剪后的完整记录。该函数只信任磁盘上的当前内容，不依赖调用方持有的快照，
+/// 因此清空之后到达的迟到写入只会写入自身消息，旧记录不会被写回（复活）。
+/// 读取失败时必须报错而不是按空记录继续，否则会用新增消息覆盖掉读不出来的原记录。
+pub fn append_messages_to_path(
+    path: &Path,
+    messages: &[ChatMessage],
+) -> Result<Vec<ChatMessage>, String> {
+    with_io_lock(|| {
+        // 读取与写入必须在同一把锁内完成，否则两个并发追加会各自读到旧内容后互相覆盖
+        let mut merged = read_messages_tolerant(path)?;
+        merged.extend(messages.iter().cloned());
+        let merged = dedupe_by_id(&merged);
+        write_messages_atomic(path, &merged)
+    })
+}
+
 /// 删除指定路径的聊天记录文件
 pub fn clear_chat_history_at_path(path: &Path) -> Result<(), String> {
-    match fs::remove_file(path) {
+    with_io_lock(|| match fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(err) => Err(err.to_string()),
-    }
+    })
 }
 
 /// 读取指定角色的本机持久化聊天记录
 ///
-/// 读取需与写入共用同一把文件锁，放到阻塞线程池执行，避免写入方 fsync 时阻塞 IPC 主线程。
+/// 读取需与写入共用同一把锁，放到阻塞线程池执行，避免写入方 fsync 时阻塞 IPC 主线程。
+/// 读取失败（IO、权限、被占用等）会原样透出错误，不再静默当作空历史。
 #[tauri::command]
 pub async fn get_chat_history(
     pet_id: String,
@@ -218,19 +357,57 @@ pub async fn get_chat_history(
     let app_for_read = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let state = app_for_read.state::<ChatHistoryState>();
-        let _guard = match state.lock.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        load_chat_history_from_path(&path)
+        state.with_lock(|_inner| load_chat_history_from_path(&path))
     })
     .await
-    .map_err(|err| err.to_string())
+    .map_err(|err| err.to_string())?
 }
 
-/// 保存指定角色的聊天记录到本地文件，并向所有窗口广播同步事件
+/// 将前端消息追加到指定角色的聊天记录，并向所有窗口广播带修订号的完整记录
 ///
-/// 落盘包含 `sync_all`，必须放到阻塞线程池执行，避免阻塞 IPC 主线程。
+/// 读取、去重、裁剪、落盘与修订号递增全部发生在同一临界区内，落盘包含 `sync_all`，
+/// 因此整体放到阻塞线程池执行，避免阻塞 IPC 主线程。
+#[tauri::command]
+pub async fn append_chat_messages(
+    pet_id: String,
+    messages: Vec<ChatMessage>,
+    window: WebviewWindow,
+    app: AppHandle,
+) -> Result<ChatHistoryAppendResult, String> {
+    ensure_window_label(&window, &["main", "chat", "settings"])?;
+    let safe_id = sanitize_pet_id(&pet_id)?;
+    let path = resolve_chat_history_path(&app, &safe_id)?;
+
+    let pet_id_for_lock = safe_id.clone();
+    let app_for_append = app.clone();
+    let (saved, revision) = tauri::async_runtime::spawn_blocking(move || {
+        let state = app_for_append.state::<ChatHistoryState>();
+        state.with_lock(|inner| -> Result<(Vec<ChatMessage>, u64), String> {
+            let saved = append_messages_to_path(&path, &messages)?;
+            let revision = ChatHistoryState::next_revision(inner, &pet_id_for_lock);
+            Ok((saved, revision))
+        })
+    })
+    .await
+    .map_err(|err| err.to_string())??;
+
+    let _ = app.emit(
+        CHAT_HISTORY_EVENT,
+        ChatHistoryChangedEvent {
+            pet_id: safe_id,
+            messages: saved.clone(),
+            revision,
+        },
+    );
+    Ok(ChatHistoryAppendResult {
+        messages: saved,
+        revision,
+    })
+}
+
+/// 保存指定角色的整份聊天记录到本地文件，并向所有窗口广播同步事件
+///
+/// 兼容旧的整份覆盖调用；落盘包含 `sync_all`，必须放到阻塞线程池执行，避免阻塞 IPC 主线程。
 #[tauri::command]
 pub async fn save_chat_history(
     pet_id: String,
@@ -242,29 +419,34 @@ pub async fn save_chat_history(
     let safe_id = sanitize_pet_id(&pet_id)?;
     let path = resolve_chat_history_path(&app, &safe_id)?;
 
+    let pet_id_for_lock = safe_id.clone();
     let app_for_write = app.clone();
-    let saved = tauri::async_runtime::spawn_blocking(move || {
+    let (saved, revision) = tauri::async_runtime::spawn_blocking(move || {
         let state = app_for_write.state::<ChatHistoryState>();
-        let _guard = match state.lock.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        save_chat_history_to_path(&path, &messages)
+        state.with_lock(|inner| -> Result<(Vec<ChatMessage>, u64), String> {
+            let saved = save_chat_history_to_path(&path, &messages)?;
+            let revision = ChatHistoryState::next_revision(inner, &pet_id_for_lock);
+            Ok((saved, revision))
+        })
     })
     .await
     .map_err(|err| err.to_string())??;
 
     let _ = app.emit(
-        "pet:chat-history-changed",
+        CHAT_HISTORY_EVENT,
         ChatHistoryChangedEvent {
             pet_id: safe_id,
             messages: saved.clone(),
+            revision,
         },
     );
     Ok(saved)
 }
 
 /// 清空指定角色的本地聊天记录文件，并向所有窗口广播空列表事件
+///
+/// 删除文件、递增修订号与广播都在同一临界区内完成，因此清空之后的迟到写入只会追加
+/// 自身消息（读盘时已看不到旧记录），不会把清空前的历史写回。
 #[tauri::command]
 pub fn clear_chat_history(
     pet_id: String,
@@ -275,22 +457,21 @@ pub fn clear_chat_history(
     ensure_window_label(&window, &["main", "chat", "settings"])?;
     let safe_id = sanitize_pet_id(&pet_id)?;
     let path = resolve_chat_history_path(&app, &safe_id)?;
-    {
-        let _guard = match state.lock.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        clear_chat_history_at_path(&path)?;
-    }
 
-    let _ = app.emit(
-        "pet:chat-history-changed",
-        ChatHistoryChangedEvent {
-            pet_id: safe_id,
-            messages: Vec::new(),
-        },
-    );
-    Ok(())
+    state.with_lock(|inner| -> Result<(), String> {
+        // 删除失败（非 NotFound）直接报错：不递增修订号、不广播，避免前端误以为已清空
+        clear_chat_history_at_path(&path)?;
+        let revision = ChatHistoryState::next_revision(inner, &safe_id);
+        let _ = app.emit(
+            CHAT_HISTORY_EVENT,
+            ChatHistoryChangedEvent {
+                pet_id: safe_id.clone(),
+                messages: Vec::new(),
+                revision,
+            },
+        );
+        Ok(())
+    })
 }
 
 #[cfg(test)]
@@ -299,8 +480,9 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use super::{
-        clear_chat_history_at_path, load_chat_history_from_path, sanitize_pet_id,
-        save_chat_history_to_path, ChatMessage, MAX_CHAT_HISTORY_MESSAGES,
+        append_messages_to_path, clear_chat_history_at_path, load_chat_history_from_path,
+        sanitize_pet_id, save_chat_history_to_path, ChatHistoryInner, ChatHistoryState, ChatMessage,
+        MAX_CHAT_HISTORY_MESSAGES,
     };
 
     fn make_temp_dir(tag: &str) -> std::path::PathBuf {
@@ -316,6 +498,15 @@ mod tests {
                 "desktop-pet-chat-history-{tag}-{}-{stamp}",
                 std::process::id()
             ))
+    }
+
+    fn make_msg(id: &str, created_at: i64) -> ChatMessage {
+        ChatMessage {
+            id: id.to_string(),
+            role: "user".to_string(),
+            content: format!("内容 {id}"),
+            created_at,
+        }
     }
 
     #[test]
@@ -352,12 +543,12 @@ mod tests {
         assert_eq!(saved.first().unwrap().id, "msg-15");
         assert_eq!(saved.last().unwrap().id, "msg-74");
 
-        let loaded = load_chat_history_from_path(&path);
+        let loaded = load_chat_history_from_path(&path).expect("读取聊天记录失败");
         assert_eq!(loaded, saved);
 
         // 模拟文件损坏，验证自动备份为 .corrupt 并返回空数组
         fs::write(&path, "{ corrupt json").expect("写入损坏文件失败");
-        let fallback = load_chat_history_from_path(&path);
+        let fallback = load_chat_history_from_path(&path).expect("损坏文件应备份后按空记录继续");
         assert!(fallback.is_empty());
         assert!(dir.join("hutao.json.corrupt").is_file());
 
@@ -369,5 +560,190 @@ mod tests {
         clear_chat_history_at_path(&path).expect("重复清空应幂等成功");
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn 并发追加两条消息不会互相覆盖() {
+        let dir = make_temp_dir("concurrent-append");
+        let path = dir.join("hutao.json");
+
+        let left_path = path.clone();
+        let right_path = path.clone();
+        let left = std::thread::spawn(move || {
+            append_messages_to_path(&left_path, &[make_msg("msg-a", 1700000001)])
+        });
+        let right = std::thread::spawn(move || {
+            append_messages_to_path(&right_path, &[make_msg("msg-b", 1700000002)])
+        });
+
+        left.join().expect("左侧追加线程崩溃").expect("左侧追加失败");
+        right
+            .join()
+            .expect("右侧追加线程崩溃")
+            .expect("右侧追加失败");
+
+        let loaded = load_chat_history_from_path(&path).expect("读取聊天记录失败");
+        let ids: Vec<&str> = loaded.iter().map(|msg| msg.id.as_str()).collect();
+        assert_eq!(loaded.len(), 2, "两条并发追加的消息都必须落盘，实际为 {ids:?}");
+        assert!(ids.contains(&"msg-a"), "缺少 msg-a，实际为 {ids:?}");
+        assert!(ids.contains(&"msg-b"), "缺少 msg-b，实际为 {ids:?}");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn 重复追加同一条消息只保留一条() {
+        let dir = make_temp_dir("dedupe-append");
+        let path = dir.join("hutao.json");
+        let msg = make_msg("msg-dup", 1700000003);
+
+        let first = append_messages_to_path(&path, std::slice::from_ref(&msg)).expect("首次追加失败");
+        assert_eq!(first.len(), 1);
+
+        let second =
+            append_messages_to_path(&path, std::slice::from_ref(&msg)).expect("重复追加失败");
+        assert_eq!(second.len(), 1, "同 id 消息重复追加必须幂等");
+        assert_eq!(second[0].id, "msg-dup");
+
+        let loaded = load_chat_history_from_path(&path).expect("读取聊天记录失败");
+        assert_eq!(loaded, second, "磁盘内容应与返回值一致");
+        assert_eq!(loaded.len(), 1);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn 清空后旧快照追加不会复活历史() {
+        let dir = make_temp_dir("clear-then-append");
+        let path = dir.join("hutao.json");
+
+        let old = append_messages_to_path(
+            &path,
+            &[make_msg("msg-old-1", 1700000004), make_msg("msg-old-2", 1700000005)],
+        )
+        .expect("首次追加失败");
+        assert_eq!(old.len(), 2);
+
+        clear_chat_history_at_path(&path).expect("清空聊天记录失败");
+        assert!(!path.exists());
+
+        // 模拟排队中的「旧快照」写入：追加语义只并入本次消息，不信任调用方快照
+        let after = append_messages_to_path(&path, &[make_msg("msg-new-1", 1700000006)])
+            .expect("清空后追加失败");
+        assert_eq!(after.len(), 1, "清空后的追加不得带回旧记录");
+        assert_eq!(after[0].id, "msg-new-1");
+
+        let loaded = load_chat_history_from_path(&path).expect("读取聊天记录失败");
+        assert_eq!(loaded, after);
+        assert!(loaded.iter().all(|msg| msg.id == "msg-new-1"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn 追加会先备份损坏文件再按空记录继续() {
+        let dir = make_temp_dir("append-corrupt");
+        let path = dir.join("hutao.json");
+        fs::create_dir_all(&dir).expect("创建测试目录失败");
+        fs::write(&path, "{ corrupt json").expect("写入损坏文件失败");
+
+        let appended = append_messages_to_path(&path, &[make_msg("msg-after-corrupt", 1)])
+            .expect("损坏文件上的追加失败");
+        assert_eq!(appended.len(), 1);
+        assert_eq!(appended[0].id, "msg-after-corrupt");
+        assert!(
+            dir.join("hutao.json.corrupt").is_file(),
+            "损坏文件必须先备份再继续"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn 读取不存在的记录文件返回空且不报错() {
+        let dir = make_temp_dir("load-missing");
+        let path = dir.join("hutao.json");
+        assert!(!path.exists(), "测试前置：记录文件不应存在");
+
+        let loaded = load_chat_history_from_path(&path).expect("文件不存在属正常情形，不应报错");
+        assert!(loaded.is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn 记录路径读取失败时返回错误而不是空历史() {
+        let dir = make_temp_dir("load-unreadable");
+        fs::create_dir_all(&dir).expect("创建测试目录失败");
+
+        // Windows 上稳定的构造方式：把记录路径做成目录，按文件读取必定失败。
+        // 相比「只读属性 / 独占打开」，这个办法不依赖进程权限与杀软行为，CI 上结果一致。
+        let path = dir.join("hutao.json");
+        fs::create_dir(&path).expect("创建同名目录失败");
+
+        let err = load_chat_history_from_path(&path).expect_err("读取目录必须返回错误");
+        assert!(
+            err.contains("读取聊天记录失败"),
+            "错误信息应可读，实际为 {err}"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn 损坏记录备份成功后才删除原文件() {
+        let dir = make_temp_dir("corrupt-backup-ok");
+        fs::create_dir_all(&dir).expect("创建测试目录失败");
+        let path = dir.join("hutao.json");
+        fs::write(&path, "{ corrupt json").expect("写入损坏文件失败");
+
+        let loaded = load_chat_history_from_path(&path).expect("损坏文件应备份后按空记录继续");
+        assert!(loaded.is_empty());
+
+        let backup = dir.join("hutao.json.corrupt");
+        assert!(backup.is_file(), "损坏文件必须留档为 .corrupt");
+        assert_eq!(
+            fs::read_to_string(&backup).expect("读取备份失败"),
+            "{ corrupt json",
+            "备份内容应与原文件一致"
+        );
+        assert!(!path.exists(), "备份确认完整后原文件才允许移除");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn 备份失败时保留原文件并返回错误() {
+        let dir = make_temp_dir("corrupt-backup-fail");
+        fs::create_dir_all(&dir).expect("创建测试目录失败");
+        let path = dir.join("hutao.json");
+        fs::write(&path, "{ corrupt json").expect("写入损坏文件失败");
+
+        // 用与备份文件同名的目录让 rename 与 copy 同时失败（Windows 上稳定，不依赖文件锁或权限）
+        fs::create_dir(dir.join("hutao.json.corrupt")).expect("创建占位目录失败");
+
+        let err = load_chat_history_from_path(&path).expect_err("备份失败必须返回错误");
+        assert!(err.contains("备份"), "错误信息应说明备份失败，实际为 {err}");
+        assert!(path.is_file(), "备份失败时绝不能删除原文件");
+        assert_eq!(
+            fs::read_to_string(&path).expect("读取原文件失败"),
+            "{ corrupt json",
+            "原文件内容必须保持原样"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn 修订号按角色单调递增() {
+        let mut inner = ChatHistoryInner::default();
+
+        assert_eq!(ChatHistoryState::next_revision(&mut inner, "hutao"), 1);
+        assert_eq!(ChatHistoryState::next_revision(&mut inner, "hutao"), 2);
+        assert_eq!(ChatHistoryState::next_revision(&mut inner, "hutao"), 3);
+
+        // 不同角色的修订号互相独立
+        assert_eq!(ChatHistoryState::next_revision(&mut inner, "odette"), 1);
+        assert_eq!(ChatHistoryState::next_revision(&mut inner, "hutao"), 4);
     }
 }
