@@ -19,8 +19,21 @@ const HEAD_PAT_DURATION_MS = 2_600;
 /** 贴边停靠台词的冷却时间：避免每次撞边都说话 */
 const DOCK_LINE_COOLDOWN_MS = 180_000;
 
-/** 随机穿插在待机中的短时微动作（素材复用 idle，仅叠加位移/缩放变体） */
-const MICRO_ACTION_STATES: PetState[] = ["yawn", "stretch", "look"];
+/** 所有角色共享的待机微动作（每个角色都登记了对应贴图） */
+const SHARED_MICRO_ACTION_STATES: PetState[] = ["yawn", "stretch", "look"];
+/**
+ * 角色专属彩蛋状态：只有该角色自己声明了对应贴图时才会被抽中，
+ * 因此这里可以安全地列出所有已知的彩蛋状态（不是每个角色都有）。
+ */
+const EXCLUSIVE_MICRO_ACTION_STATES: PetState[] = ["cool", "surprised", "snowman"];
+
+/** 按当前角色实际拥有的贴图筛选可用微动作候选池 */
+function resolveMicroActionPool(petId: PetId): PetState[] {
+  const profile = getPetProfile(petId);
+  return [...SHARED_MICRO_ACTION_STATES, ...EXCLUSIVE_MICRO_ACTION_STATES].filter(
+    (microState) => Boolean(profile.assets[microState])
+  );
+}
 
 export interface PetStateMachineOptions {
   initialPetId?: PetId;
@@ -130,12 +143,16 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
   }, [showBubble]);
 
   /**
-   * 排期一次待机微动作（打哈欠 / 伸懒腰 / 张望）
+   * 排期一次待机微动作（打哈欠 / 伸懒腰 / 张望，以及角色专属的得意 / 惊讶 / 堆雪人）
    * 微动作由宠物自发触发，不重置无操作打盹计时器，避免「越动越不困」
    */
   const scheduleMicroAction = useCallback(() => {
     clearTimer(microActionTimerRef);
     if (!enableMicroActionsRef.current) {
+      return;
+    }
+    const pool = resolveMicroActionPool(petIdRef.current);
+    if (pool.length === 0) {
       return;
     }
     const delay =
@@ -146,8 +163,11 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
       if (isDraggingRef.current || stateRef.current !== "idle") {
         return;
       }
-      const mood =
-        MICRO_ACTION_STATES[Math.floor(Math.random() * MICRO_ACTION_STATES.length)] ?? "yawn";
+      const currentPool = resolveMicroActionPool(petIdRef.current);
+      if (currentPool.length === 0) {
+        return;
+      }
+      const mood = currentPool[Math.floor(Math.random() * currentPool.length)] ?? "look";
       const profile = getPetProfile(petIdRef.current);
       clearTimer(stateResetTimerRef);
       setState(mood);

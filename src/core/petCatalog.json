@@ -1,6 +1,6 @@
 {
   "catalogVersion": 1,
-  "defaultPetId": "hutao",
+  "defaultPetId": "aemeath",
   "categories": [
     { "id": "genshin", "name": "原神", "description": "提瓦特大陆角色系列", "order": 1 },
     { "id": "hsr", "name": "崩坏：星穹铁道", "description": "星穹列车与银河群星角色系列", "order": 2 },

@@ -191,7 +191,7 @@ mod tests {
     fn catalog_loads_successfully_with_default_and_builtin_pets() {
         let catalog = pet_catalog();
         assert!(catalog.catalog_version >= 1);
-        assert_eq!(default_pet_id(), "hutao");
+        assert_eq!(default_pet_id(), "aemeath");
         assert!(is_valid_pet_id("hutao"));
         assert!(is_valid_pet_id("odette"));
         assert!(is_valid_pet_id("aemeath"));
@@ -222,7 +222,7 @@ mod tests {
         assert_eq!(tray_tooltip_for_pet("hutao"), "Desktop Pet · 胡桃");
         assert_eq!(tray_tooltip_for_pet("odette"), "Desktop Pet · 奥黛塔");
         assert_eq!(tray_tooltip_for_pet("aemeath"), "Desktop Pet · 爱弥斯");
-        assert_eq!(tray_tooltip_for_pet("unknown"), "Desktop Pet · 胡桃");
+        assert_eq!(tray_tooltip_for_pet("unknown"), "Desktop Pet · 爱弥斯");
     }
 
     #[test]

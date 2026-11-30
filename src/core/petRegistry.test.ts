@@ -7,7 +7,7 @@ import {
 } from "./petRegistry";
 import type { PetState } from "./types";
 
-/** 状态机当前使用的全部行为状态（新增状态时需同步此清单） */
+/** 状态机当前使用的全部「每个角色都必须具备」的行为状态（新增状态时需同步此清单） */
 const ALL_PET_STATES: PetState[] = [
   "idle",
   "walk",
@@ -22,8 +22,14 @@ const ALL_PET_STATES: PetState[] = [
   "dock",
 ];
 
+/**
+ * 角色专属彩蛋状态：这类状态**不是每个角色都有**，因此不要求全员具备，
+ * 但一旦登记了贴图就必须同时登记台词，避免出现「只接了一半」的状态。
+ */
+const EXCLUSIVE_STATES: PetState[] = ["cool", "surprised", "snowman"];
+
 describe("角色状态素材与台词覆盖", () => {
-  it("每个角色的全部状态都显式登记了贴图与台词，不依赖静默回退", () => {
+  it("每个角色的全部基础状态都显式登记了贴图与台词，不依赖静默回退", () => {
     const missing: string[] = [];
 
     for (const pet of PET_LIST) {
@@ -39,6 +45,23 @@ describe("角色状态素材与台词覆盖", () => {
     }
 
     expect(missing).toEqual([]);
+  });
+
+  it("角色专属彩蛋状态只要登记了贴图，就必须同时登记台词", () => {
+    const incomplete: string[] = [];
+
+    for (const pet of PET_LIST) {
+      for (const state of EXCLUSIVE_STATES) {
+        const hasAsset = Boolean(pet.assets[state]);
+        const lines = pet.lines[state];
+        const hasLines = Boolean(lines && lines.length > 0);
+        if (hasAsset !== hasLines) {
+          incomplete.push(`${pet.id}.${state}`);
+        }
+      }
+    }
+
+    expect(incomplete).toEqual([]);
   });
 });
 

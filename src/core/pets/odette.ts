@@ -15,6 +15,8 @@ export const ODETTE_ASSET_BUNDLE: PetAssetBundle = {
     yawn: { src: resolvePetAssetUrl("pets/odette/yawn.webp"), alt: "奥黛塔打哈欠（占位图）" },
     stretch: { src: resolvePetAssetUrl("pets/odette/stretch.webp"), alt: "奥黛塔伸懒腰（占位图）",},
     look: { src: resolvePetAssetUrl("pets/odette/look.webp"), alt: "奥黛塔张望（占位图）" },
+    // 奥黛塔专属彩蛋状态：冬日堆雪人的小剧场（待机时按概率随机穿插）
+    snowman: { src: resolvePetAssetUrl("pets/odette/snowman.webp"), alt: "奥黛塔的雪人杰作" },
     // 摸头暂以谢幕表情作占位（后续可替换为专属 pat.webp，无需改代码）
     pat: { src: resolvePetAssetUrl("pets/odette/happy.webp"), alt: "奥黛塔被摸头" },
     // 贴边停靠占位图（由用户提供的文字占位素材转换而来）
@@ -30,6 +32,7 @@ export const ODETTE_ASSET_BUNDLE: PetAssetBundle = {
     yawn: ["……抱歉，方才有些走神。", "哈啊……请允许我稍作休整。"],
     stretch: ["稍作舒展，也是礼数的一部分。", "伸展一下，让仪态保持从容。"],
     look: ["那边的风景，似乎值得注目。", "我在看着你所注视的方向。"],
+    snowman: ["雪人堆好了。……勉强算件作品吧。", "请别把雪人弄塌，那可是今日的得意之作。"],
     pat: ["……只此一次，允许你这样亲近。", "嗯……轻一点，谢谢。"],
     dock: ["靠着边缘稍作歇息，也是雅事。", "就让我在这里安静待一会儿吧。"],
   },

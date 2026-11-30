@@ -40,6 +40,11 @@
 | `look` 张望 | 待机微动作 | ▲ look.webp（新） | ▲ look.webp（新） | ▲ look.webp（新） |
 | `pat` 摸头 | 长按 500ms | △ happy.webp + 爱心 | △ happy.webp + 爱心 | △ happy.webp + 爱心 |
 | `dock` 贴边停靠 | 漫步撞边后停靠 | ▲ dock.webp | ▲ dock.webp | ▲ dock.webp |
+| `cool` 得意（**角色专属**） | 待机彩蛋 | ✅ cool.webp（墨镜） | — 未登记 | — 未登记 |
+| `surprised` 惊讶（**角色专属**） | 待机彩蛋 | ✅ surprised.webp | — 未登记 | — 未登记 |
+| `snowman` 堆雪人（**角色专属**） | 待机彩蛋 | — 未登记 | ✅ snowman.webp | — 未登记 |
+
+> 角色专属状态（`cool` / `surprised` / `snowman`）**不是每个角色都必须具备**的状态：只有声明了对应贴图的角色才会被状态机抽中待机彩蛋，未登记的角色（表格中的 `—`）完全不受影响。
 
 ---
 
@@ -79,15 +84,17 @@
 | `pat` | 指向各自 `happy.webp`，另叠加 3 颗爱心 SVG 与下压动画 | 摸头与点击开心共用同一表情；奥黛塔的 `happy` 是「谢幕」姿态，被摸头的观感偏违和 |
 | `dock` | 方形的文字图（如「胡桃 / 贴边」） | 停靠时角色本体消失、原地变成文字块；遮罩取自该图，热区会缩成文字笔画形状；左右两侧只有同一张图靠水平镜像 + 2px 位移区分 |
 
-### D. 未登记的死资源
+### D. 未登记的死资源 —— 已作为「角色专属彩蛋状态」接入
 
-| 文件 | 尺寸 | 情况 |
+| 文件 | 尺寸 | 接入方式 |
 | --- | --- | --- |
-| `src/assets/pets/hutao/cool.webp` | 848×932 | 从未被任何资源包引用 |
-| `src/assets/pets/hutao/surprised.webp` | 948×912 | 同上 |
-| `src/assets/pets/odette/snowman.webp` | 932×744 | 同上 |
+| `src/assets/pets/hutao/cool.webp` | 848×932 | 胡桃专属状态 `cool`（得意 / 戴墨镜），待机彩蛋随机穿插 |
+| `src/assets/pets/hutao/surprised.webp` | 948×912 | 胡桃专属状态 `surprised`（惊讶），待机彩蛋随机穿插 |
+| `src/assets/pets/odette/snowman.webp` | 932×744 | 奥黛塔专属状态 `snowman`（堆雪人），待机彩蛋随机穿插 |
 
-`src-tauri/tauri.conf.json` 把整个 `../src/assets/pets/` 映射为 `resources/pets/`，这三个文件**会被打进安装包与便携包**却永远不显示。它们可作为「得意 / 惊讶 / 玩雪」的表情素材，但当前状态机没有对应状态，直接改名接入会破坏语义——要么删掉，要么先规划新状态。
+`src-tauri/tauri.conf.json` 把整个 `../src/assets/pets/` 映射为 `resources/pets/`，这三个文件此前**会被打进安装包与便携包**却永远不显示。
+
+现在它们以**角色专属状态**的形式接入：`PetState` 中新增 `cool` / `surprised` / `snowman` 三个状态键，但**不要求每个角色都具备**——只有声明了对应 `assets` 的角色才会进入待机彩蛋抽取池（`usePetStateMachine` 的 `resolveMicroActionPool` 按 `profile.assets` 过滤），未登记的角色完全不受影响；若登记了贴图却漏登记台词，`src/core/petRegistry.test.ts` 会直接报错。
 
 ---
 
@@ -114,7 +121,7 @@
 | **P1** | 三角色 `pat.webp` | 仍复用 `happy`，摸头与单击开心同图 |
 | **P2** | 三角色 `yawn` / `stretch` / `look` 正式素材 | 已占位，待美术覆盖 |
 | **P3** | 三角色 `dock.webp` 正式停靠姿态（含左右两侧方案） | 已占位，待美术覆盖 |
-| **P4** | 清理 `cool` / `surprised` / `snowman` 三个死资源，或为其规划新状态 | 未处理 |
+| ~~**P4**~~ | `cool` / `surprised` / `snowman` 三个死资源 | ✅ 已作为角色专属彩蛋状态接入（胡桃 `cool`+`surprised`、奥黛塔 `snowman`） |
 
 ---
 
@@ -136,6 +143,9 @@
 
 ## 八、自动化校验（已落地）
 
-`src/core/petRegistry.test.ts` 新增用例「每个角色的全部状态都显式登记了贴图与台词，不依赖静默回退」：遍历 `PET_LIST` × 11 个状态，断言 `assets[state]` 与 `lines[state]` 均已存在，缺失时以 `petId.assets.state` 形式列出并让 `npm.cmd test` 失败。
+`src/core/petRegistry.test.ts` 现有两条用例：
 
-这样占位也必须是**显式**的（例如 `pat` 指向 `happy.webp` 并在注释里说明），后续新增角色或状态时不会再因为「静默回退 `idle`」而在构建期毫无提示。若新增了 `PetState`，记得同步该用例顶部的 `ALL_PET_STATES` 清单。
+1. 「每个角色的全部状态都显式登记了贴图与台词，不依赖静默回退」：遍历 `PET_LIST` × 11 个核心/共享状态（`ALL_PET_STATES`），断言 `assets[state]` 与 `lines[state]` 均已存在，缺失时以 `petId.assets.state` 形式列出并让 `npm.cmd test` 失败。
+2. 「角色专属彩蛋状态只要登记了贴图，就必须同时登记台词」：遍历 `EXCLUSIVE_STATES`（`cool` / `surprised` / `snowman`），允许角色没有这些状态，但**不允许只接一半**（有贴图无台词或反之）。
+
+这样占位也必须是**显式**的（例如 `pat` 指向 `happy.webp` 并在注释里说明），后续新增角色或状态时不会再因为「静默回退 `idle`」而在构建期毫无提示。若新增了角色专属状态，记得同步 `EXCLUSIVE_STATES` 与 `usePetStateMachine` 的 `EXCLUSIVE_MICRO_ACTION_STATES`。

@@ -14,6 +14,9 @@ export const HUTAO_ASSET_BUNDLE: PetAssetBundle = {
     yawn: { src: resolvePetAssetUrl("pets/hutao/yawn.webp"), alt: "胡桃打哈欠（占位图）" },
     stretch: { src: resolvePetAssetUrl("pets/hutao/stretch.webp"), alt: "胡桃伸懒腰（占位图）",},
     look: { src: resolvePetAssetUrl("pets/hutao/look.webp"), alt: "胡桃张望（占位图）" },
+    // 角色专属彩蛋表情：待机时按概率随机穿插（见 usePetStateMachine 的微动作池）
+    cool: { src: resolvePetAssetUrl("pets/hutao/cool.webp"), alt: "胡桃戴墨镜得意" },
+    surprised: { src: resolvePetAssetUrl("pets/hutao/surprised.webp"), alt: "胡桃惊讶" },
     // 摸头暂以开心表情作占位（后续可替换为专属 pat.webp，无需改代码）
     pat: { src: resolvePetAssetUrl("pets/hutao/happy.webp"), alt: "胡桃被摸头" },
     // 贴边停靠占位图（由用户提供的文字占位素材转换而来）
@@ -29,6 +32,8 @@ export const HUTAO_ASSET_BUNDLE: PetAssetBundle = {
     yawn: ["唔……哈欠——本堂主也是会困的好吗。", "啊……再打个哈欠，精神精神。"],
     stretch: ["伸个懒腰，筋骨都松快啦！", "活动活动，待会儿干活才有劲嘛。"],
     look: ["嗯？那边好像有什么有趣的东西。", "本堂主在认真观察你的桌面哦。"],
+    cool: ["哼哼，这副墨镜配上本堂主，是不是很有品味？", "别看了，帅是当然的嘛。"],
+    surprised: ["哇——！你什么时候冒出来的？！", "欸？！这也太突然了吧，本堂主都被吓到了！"],
     pat: ["诶嘿～摸头可以，收费就免了哦。", "唔……手法还不错嘛，继续保持！"],
     dock: ["靠着边歇会儿，本堂主也是有累的时候嘛。", "就趴这儿看看风景，挺好。"],
   },
