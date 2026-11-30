@@ -193,13 +193,20 @@ export function ChatWindow() {
         setInputText(draftByPetRef.current[nextPetId] ?? "");
         messagesRef.current = [];
         setMessages([]);
-        void loadChatHistory(nextPetId).then((nextHistory) => {
-          if (currentPetIdRef.current !== nextPetId) {
-            return;
-          }
-          messagesRef.current = nextHistory;
-          setMessages(nextHistory);
-        });
+        void loadChatHistory(nextPetId)
+          .then((nextHistory) => {
+            if (currentPetIdRef.current !== nextPetId) {
+              return;
+            }
+            messagesRef.current = nextHistory;
+            setMessages(nextHistory);
+          })
+          .catch((error: unknown) => {
+            // 读取失败（IO/权限/被占用）不能静默当成空历史：明确告知用户
+            if (currentPetIdRef.current === nextPetId) {
+              setErrorText(`读取本地聊天记录失败：${normalizeChatErrorText(error)}`);
+            }
+          });
       }
     },
     [cancelPendingDeltaFlush]
@@ -215,22 +222,35 @@ export function ChatWindow() {
     let unlistenDelta: () => void = () => {};
     let unlistenHistory: () => void = () => {};
 
-    void getSettings().then(async (payload) => {
-      if (disposed || payload.settings.revision < latestRevisionRef.current) {
-        return;
-      }
-      latestRevisionRef.current = payload.settings.revision;
-      const targetPetId = payload.settings.petId;
-      currentPetIdRef.current = targetPetId;
-      setSettings(payload.settings);
-      setInputText(draftByPetRef.current[targetPetId] ?? "");
-      const loaded = await loadChatHistory(targetPetId);
-      if (disposed || currentPetIdRef.current !== targetPetId) {
-        return;
-      }
-      messagesRef.current = loaded;
-      setMessages(loaded);
-    });
+    void getSettings()
+      .then(async (payload) => {
+        if (disposed || payload.settings.revision < latestRevisionRef.current) {
+          return;
+        }
+        latestRevisionRef.current = payload.settings.revision;
+        const targetPetId = payload.settings.petId;
+        currentPetIdRef.current = targetPetId;
+        setSettings(payload.settings);
+        setInputText(draftByPetRef.current[targetPetId] ?? "");
+        // 读取失败必须让用户看见（区分「没有历史」和「读不出来」）
+        const loaded = await loadChatHistory(targetPetId).catch((error: unknown) => {
+          if (!disposed && currentPetIdRef.current === targetPetId) {
+            setErrorText(`读取本地聊天记录失败：${normalizeChatErrorText(error)}`);
+          }
+          return [] as ChatMessage[];
+        });
+        if (disposed || currentPetIdRef.current !== targetPetId) {
+          return;
+        }
+        messagesRef.current = loaded;
+        setMessages(loaded);
+      })
+      .catch((error: unknown) => {
+        // 读取配置失败时不能停在默认角色上而无提示
+        if (!disposed) {
+          setErrorText(`读取本机配置失败，当前按默认设置运行：${normalizeChatErrorText(error)}`);
+        }
+      });
 
     void subscribeSettingsChanged((incoming) => {
       if (!disposed) {
