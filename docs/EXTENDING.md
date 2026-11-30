@@ -73,7 +73,7 @@ src/assets/pets/example_pet/
 
 > 没有美术产能时可以先放**文字占位图**（黑字白底、角色名 + 状态名两行，与内置角色同款），但**必须在资源包里显式登记**并在注释里写明「占位」——不要依赖 `getPetAsset` 对缺失状态静默回退 `idle`，否则功能触发时看起来毫无反应。
 
-> 各内置角色当前的素材到位情况（哪些状态有正式素材、哪些是显式占位、哪些尚未登记）见 [`docs/ASSET_AUDIT.md`](./ASSET_AUDIT.md) 的状态矩阵；新增角色后可照该清单核对缺口。
+> 各内置角色当前的素材到位情况以 `src/core/pets/<pet-id>.ts` 里的显式登记为准：每个已上线状态都必须登记 `assets` 与 `lines`（`src/core/petRegistry.test.ts` 会校验），角色专属状态（`cool` / `surprised` / `snowman`）则只要求「贴图与台词成对出现」。
 >
 > **素材格式约定**：界面用图统一使用 WebP，禁止新增 PNG / GIF 贴图（Tauri 打包必需的 `src-tauri/icons/` 图标除外）。手头只有 PNG / GIF 时，用项目脚本转换（`.venv` 需安装 Pillow）：
 >
@@ -239,7 +239,7 @@ export const PET_ASSET_BUNDLES: Record<string, PetAssetBundle> = {
   2. 前端把让位内边距**同步**写进舞台内联样式：`padding = calc(12px + max(0px, 100vw - var(--pet-region-width)))`。此刻窗口还没变宽，内边距仍为 0，角色不动；等 `set_context_menu_open` 扩窗时，浏览器会在**同一次布局**里按新视口宽度补齐内边距，与窗口位移互相抵消；
   3. `set_context_menu_open` 用 `compute_menu_resize_position` 固定对侧边缘与底边，并通过 `game_compat::set_window_bounds_atomic`（单次 `SetWindowPos`）同时下发位置与尺寸，避免「先尺寸后位置」留下的中间帧；命令返回 `{ side, panelWidth }` 后前端才渲染菜单，菜单按 `core/menuLayout.ts` 紧贴角色轮廓（`MENU_PET_GAP = 6px`）摆放。
   两侧都放不下时返回 `side: "none"` 退回「按光标位置显示」。关闭（含失焦 / 游戏兼容隐藏等被动路径）统一走 `collapse_menu_panel`：**先清空面板宽度、保留面板侧**，让窗口按常态尺寸原子收缩（角色不横向跳动），再清侧面状态；菜单展开期间不落盘窗口坐标。
-- 位置与夹紧不变量（改动窗口行为前务必遵守，详见 `docs/POSITION_DRIFT_AUDIT.md`）：
+- 位置与夹紧不变量（改动窗口行为前务必遵守）：
   1. 命中矩形、角色轮廓、可见内容并集一律用 **布局盒**（`measureLayoutBox`，基于 `offsetLeft/offsetTop/offsetWidth/offsetHeight`），**禁止**用 `getBoundingClientRect()`——它会把状态动画与视线位移算进去，导致几何每帧抖动、反复触发夹紧。
   2. 夹紧只允许叠加「越界位移量」，不得重算绝对坐标；内容在工作区内时修正量必须为 `(0, 0)`。
   3. `update_pet_visual_bounds` / `update_window_content_bounds` 上报的坐标与窗口尺寸绑定，窗口尺寸变化后旧数据立即作废，前端需在 `pet:main-window-resized` 后强制重报。
