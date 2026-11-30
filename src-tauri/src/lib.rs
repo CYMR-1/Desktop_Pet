@@ -73,18 +73,46 @@ pub struct WalkStepResult {
     pub direction: i32,
 }
 
+/// 上报轮廓 / 内容坐标时的布局基准
+///
+/// 客户区物理尺寸 **或** 显示器缩放因子任一变化，窗口内逻辑坐标都会整体错位，
+/// 因此两者必须一起参与「这批坐标是否仍然有效」的判定（只比尺寸会漏掉跨屏 DPI 变化）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct LayoutKey {
+    width: u32,
+    height: u32,
+    scale_factor: f64,
+}
+
+impl LayoutKey {
+    /// 从窗口几何信息构造布局基准；取不到尺寸时返回 `None`
+    fn from_window(window: &WebviewWindow) -> Option<Self> {
+        let size = window.inner_size().ok()?;
+        let scale = window.scale_factor().unwrap_or(1.0);
+        Some(Self {
+            width: size.width,
+            height: size.height,
+            scale_factor: if scale.is_finite() && scale > 0.0 {
+                scale
+            } else {
+                1.0
+            },
+        })
+    }
+}
+
 #[derive(Default)]
 struct PetWindowInner {
     /// 以 `Arc` 持有，热区轮询线程每 tick 只做一次引用计数克隆，避免 60ms 频率下的堆分配
     rects: Arc<Vec<InteractiveRect>>,
     /// 角色实际轮廓在窗口内的逻辑区域（由前端按 alpha 包围盒上报），用于碰撞与贴边
     visual_bounds: Option<InteractiveRect>,
-    /// 上报 `visual_bounds` 时的客户区尺寸；尺寸变化后旧轮廓立即失效
-    visual_bounds_inner: Option<(u32, u32)>,
+    /// 上报 `visual_bounds` 时的布局基准；布局变了旧轮廓立即失效
+    visual_bounds_key: Option<LayoutKey>,
     /// 当前可见内容（角色 + 气泡聊天界面 / 右键菜单）的并集区域，用于窗口夹紧
     content_bounds: Option<InteractiveRect>,
-    /// 上报 `content_bounds` 时的客户区尺寸；尺寸变化后旧并集立即失效
-    content_bounds_inner: Option<(u32, u32)>,
+    /// 上报 `content_bounds` 时的布局基准；布局变了旧并集立即失效
+    content_bounds_key: Option<LayoutKey>,
     passthrough_locked: bool,
     dragging: bool,
     menu_open: bool,
@@ -121,9 +149,9 @@ impl PetWindowState {
             inner: Mutex::new(PetWindowInner {
                 rects: Arc::new(Vec::new()),
                 visual_bounds: None,
-                visual_bounds_inner: None,
+                visual_bounds_key: None,
                 content_bounds: None,
-                content_bounds_inner: None,
+                content_bounds_key: None,
                 passthrough_locked,
                 dragging: false,
                 menu_open: false,
@@ -152,9 +180,9 @@ impl PetWindowState {
         guard.rects = Arc::new(Vec::new());
         // 尺寸变化后旧的可视区域坐标已失效，清空并由前端按新布局重新上报
         guard.visual_bounds = None;
-        guard.visual_bounds_inner = None;
+        guard.visual_bounds_key = None;
         guard.content_bounds = None;
-        guard.content_bounds_inner = None;
+        guard.content_bounds_key = None;
         guard.last_cursor_ignored = None;
         guard.passthrough_locked
     }
@@ -200,27 +228,27 @@ impl PetWindowState {
 
     /// 获取角色实际轮廓在窗口内的逻辑区域（未上报时返回 None，回退到整窗内容尺寸）
     ///
-    /// 只在「上报时的客户区尺寸」与当前窗口尺寸一致时才返回：窗口缩放 / 气泡展开后
-    /// 旧坐标会整体错位，若仍拿它做夹紧就会把角色拽到别处，因此尺寸不匹配时一律
-    /// 视为「未知」，等前端按新布局重新上报。
-    pub fn snapshot_visual_bounds(&self, inner_size: (u32, u32)) -> Option<InteractiveRect> {
+    /// 只在「上报时的布局基准」（客户区尺寸 + 显示器缩放）与当前布局一致时才返回：
+    /// 窗口缩放 / 气泡展开 / 跨屏 DPI 变化后旧坐标会整体错位，若仍拿它做夹紧就会把
+    /// 角色拽到别处，因此基准不匹配时一律视为「未知」，等前端按新布局重新上报。
+    fn snapshot_visual_bounds(&self, key: LayoutKey) -> Option<InteractiveRect> {
         let guard = match self.inner.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        if guard.visual_bounds_inner != Some(inner_size) {
+        if guard.visual_bounds_key != Some(key) {
             return None;
         }
         guard.visual_bounds.clone()
     }
 
     /// 获取当前可见内容并集区域（角色 + 气泡聊天界面 / 右键菜单），用于窗口夹紧
-    pub fn snapshot_content_bounds(&self, inner_size: (u32, u32)) -> Option<InteractiveRect> {
+    fn snapshot_content_bounds(&self, key: LayoutKey) -> Option<InteractiveRect> {
         let guard = match self.inner.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        if guard.content_bounds_inner != Some(inner_size) {
+        if guard.content_bounds_key != Some(key) {
             return None;
         }
         guard.content_bounds.clone()
@@ -410,12 +438,16 @@ fn reconcile_game_compat_state(
 
     game_compat::set_window_no_activate(window, want_no_activate);
 
-    if do_blur_menu {
+    // 菜单净空与气泡聊天可能同时处于展开态：先收起菜单面板（内部按旧面板侧把窗口收回），
+    // 若它已经完整回收过尺寸，就不再重复 apply 一次气泡收缩（避免同一 tick 两次
+    // invalidate + 两次 pet:main-window-resized 让前端连排两次重排）。
+    let menu_collapsed = if do_blur_menu {
         let _ = app.emit("pet:window-blurred", ());
-        // 关闭菜单同时回收它占用的窗口净空（内部按旧面板侧还原，角色位置不跳动）
-        collapse_menu_panel(app, window);
-    }
-    if do_shrink_bubble {
+        collapse_menu_panel(app, window)
+    } else {
+        false
+    };
+    if do_shrink_bubble && !menu_collapsed {
         apply_main_window_scale(window, scale, false);
     }
     if let Some(aot) = do_set_always_on_top {
@@ -550,7 +582,6 @@ fn mapping_window_position(mapping: &VisualMapping, visual_x: i32, visual_y: i32
 }
 
 /// 内部夹紧主窗口位置到当前显示器工作区内部
-/// 内部夹紧主窗口位置到当前显示器工作区内部
 ///
 /// 设计约束（位置自移动防护）：
 /// 1. 只计算「越界了多少」并按该位移量平移窗口，绝不重新推导绝对坐标，
@@ -584,8 +615,13 @@ fn clamp_window_position_inner(window: &WebviewWindow) -> Result<(), String> {
     };
 
     let state = window.state::<PetWindowState>();
-    let content_bounds = state.snapshot_content_bounds((inner_size.width, inner_size.height));
-    let visual_bounds = state.snapshot_visual_bounds((inner_size.width, inner_size.height));
+    let layout_key = LayoutKey {
+        width: inner_size.width,
+        height: inner_size.height,
+        scale_factor: safe_scale,
+    };
+    let content_bounds = state.snapshot_content_bounds(layout_key);
+    let visual_bounds = state.snapshot_visual_bounds(layout_key);
 
     // 夹紧基准：优先用可见内容并集，其次角色轮廓，最后才退到整个客户区
     let (reference, reference_kind) = match (content_bounds, visual_bounds) {
@@ -717,7 +753,10 @@ pub fn compute_main_window_logical_size(
 ///
 /// 角色在屏幕上的位置保持不变：展开 / 收起右键菜单面板时按面板所在侧固定对侧边缘，
 /// 其余场景沿用既有的「底部中心锚点」行为。
-fn apply_main_window_scale(window: &WebviewWindow, scale: f64, bubble_chat_open: bool) {
+///
+/// 返回窗口尺寸是否**确实**已等于目标值：写入失败时调用方不应再清空轮廓或广播尺寸变化，
+/// 否则前端会按错误的布局重排，留下「让位内边距与真实窗口尺寸不一致」的错位。
+fn apply_main_window_scale(window: &WebviewWindow, scale: f64, bubble_chat_open: bool) -> bool {
     let state = window.state::<PetWindowState>();
     let (menu_panel_side, menu_panel_width, menu_min_height) = {
         let guard = match state.inner.lock() {
@@ -731,35 +770,32 @@ fn apply_main_window_scale(window: &WebviewWindow, scale: f64, bubble_chat_open:
         )
     };
 
-    let old_pos = window.outer_position().ok();
-    let old_size = window.outer_size().ok();
     let (width, height) =
         compute_main_window_logical_size(scale, bubble_chat_open, menu_panel_width, menu_min_height);
 
-    // 菜单净空路径（含收起）：位置与尺寸必须**一次性**下发。
-    // 「先改尺寸再移动」或「先移动再改尺寸」都会留下一个中间帧，
-    // 表现为角色在打开/关闭菜单的瞬间左右闪一下。
-    let resized_atomically =
-        menu_panel_side != MenuPanelSide::None && resize_window_atomically(window, width, height, menu_panel_side);
-    if !resized_atomically {
-        let _ = window.set_size(Size::Logical(LogicalSize::new(width, height)));
-        if let (Some(pos), Some(old_sz)) = (old_pos, old_size) {
-            if let Ok(new_sz) = window.outer_size() {
-                let (next_x, next_y) = compute_menu_resize_position(
-                    pos.x,
-                    pos.y,
-                    (old_sz.width, old_sz.height),
-                    (new_sz.width, new_sz.height),
-                    menu_panel_side,
-                );
-                if next_x != pos.x || next_y != pos.y {
-                    let _ = window.set_position(Position::Physical(PhysicalPosition::new(
-                        next_x, next_y,
-                    )));
-                }
-            }
-        }
+    // 菜单净空路径（含收起）优先走「位置 + 尺寸」一次性下发：
+    // 分两笔写会留下一帧中间态，表现为角色在开/关菜单瞬间左右闪一下。
+    let written = if menu_panel_side != MenuPanelSide::None {
+        resize_window_atomically(window, width, height, menu_panel_side)
+            || resize_window_stepped(window, width, height, menu_panel_side)
+    } else {
+        resize_window_stepped(window, width, height, menu_panel_side)
+    };
+
+    if !written || !window_size_matches(window, width, height) {
+        pos_trace(
+            "resize-failed",
+            &format!(
+                "target={width}x{height} written={written} actual={:?}",
+                window
+                    .outer_size()
+                    .map(|size| (size.width, size.height))
+                    .ok()
+            ),
+        );
+        return false;
     }
+
     // 尺寸变化后旧的轮廓 / 内容坐标已失效：先清空。
     // 若此前存在可见内容并集，则不做整窗夹紧（否则会把贴边角色往屏幕内拽），
     // 交由前端按新布局重新上报后夹紧；否则回退整窗夹紧保证窗口不越界。
@@ -774,13 +810,14 @@ fn apply_main_window_scale(window: &WebviewWindow, scale: f64, bubble_chat_open:
         state.set_last_cursor_ignored(Some(false));
     }
     let _ = window.emit("pet:main-window-resized", ());
+    true
 }
 
-/// 以单次 `SetWindowPos` 同时下发位置与尺寸（消除中间帧）
+/// 分步写入窗口尺寸与位置（先尺寸、后位置），任一步失败返回 `false`
 ///
-/// 逻辑尺寸需按当前显示器 DPI 折算成物理像素；无法取得窗口几何信息时返回 `false`，
-/// 调用方退回「先尺寸后位置」的分步实现。
-fn resize_window_atomically(
+/// 取不到当前几何信息时直接放弃本次改动：否则窗口会以左上角为锚变大，
+/// 角色在屏幕上一次性偏移且没有纠正路径。
+fn resize_window_stepped(
     window: &WebviewWindow,
     width: f64,
     height: f64,
@@ -789,26 +826,89 @@ fn resize_window_atomically(
     let (Ok(pos), Ok(old_size)) = (window.outer_position(), window.outer_size()) else {
         return false;
     };
+    if window
+        .set_size(Size::Logical(LogicalSize::new(width, height)))
+        .is_err()
+    {
+        return false;
+    }
+    let Ok(new_size) = window.outer_size() else {
+        return false;
+    };
+    let (next_x, next_y) = compute_menu_resize_position(
+        pos.x,
+        pos.y,
+        (old_size.width, old_size.height),
+        (new_size.width, new_size.height),
+        side,
+    );
+    if next_x == pos.x && next_y == pos.y {
+        return true;
+    }
+    window
+        .set_position(Position::Physical(PhysicalPosition::new(next_x, next_y)))
+        .is_ok()
+}
+
+/// 校验窗口当前外框尺寸是否与目标逻辑尺寸一致（允许 2px 取整误差）
+fn window_size_matches(window: &WebviewWindow, logical_width: f64, logical_height: f64) -> bool {
+    let Ok(size) = window.outer_size() else {
+        return false;
+    };
+    let dpi = window.scale_factor().unwrap_or(1.0);
+    let safe_dpi = if dpi.is_finite() && dpi > 0.0 {
+        dpi
+    } else {
+        1.0
+    };
+    let expected_w = (logical_width * safe_dpi).round();
+    let expected_h = (logical_height * safe_dpi).round();
+    (f64::from(size.width) - expected_w).abs() <= 2.0
+        && (f64::from(size.height) - expected_h).abs() <= 2.0
+}
+
+/// 以单次 `SetWindowPos` 同时下发位置与尺寸（消除中间帧）
+///
+/// 逻辑尺寸需按当前显示器 DPI 折算成物理像素，并补上「外框 - 客户区」的差值：
+/// `SetWindowPos` 作用于窗口外框，而目标尺寸是客户区尺寸，二者在有边框或阴影时并不相等。
+/// 无法取得窗口几何信息时返回 `false`，调用方退回分步实现。
+fn resize_window_atomically(
+    window: &WebviewWindow,
+    width: f64,
+    height: f64,
+    side: MenuPanelSide,
+) -> bool {
+    let (Ok(pos), Ok(outer_size), Ok(inner_size)) = (
+        window.outer_position(),
+        window.outer_size(),
+        window.inner_size(),
+    ) else {
+        return false;
+    };
     let dpi_scale = window.scale_factor().unwrap_or(1.0);
     let safe_dpi = if dpi_scale.is_finite() && dpi_scale > 0.0 {
         dpi_scale
     } else {
         1.0
     };
-    let new_width = (width * safe_dpi).round().max(1.0) as i32;
-    let new_height = (height * safe_dpi).round().max(1.0) as i32;
+    let frame_w = i32::try_from(outer_size.width).unwrap_or(0)
+        - i32::try_from(inner_size.width).unwrap_or(0);
+    let frame_h = i32::try_from(outer_size.height).unwrap_or(0)
+        - i32::try_from(inner_size.height).unwrap_or(0);
+    let new_width = ((width * safe_dpi).round() as i32).max(1) + frame_w;
+    let new_height = ((height * safe_dpi).round() as i32).max(1) + frame_h;
     let (next_x, next_y) = compute_menu_resize_position(
         pos.x,
         pos.y,
-        (old_size.width, old_size.height),
-        (new_width as u32, new_height as u32),
+        (outer_size.width, outer_size.height),
+        (new_width.max(1) as u32, new_height.max(1) as u32),
         side,
     );
 
     if next_x == pos.x
         && next_y == pos.y
-        && new_width == old_size.width as i32
-        && new_height == old_size.height as i32
+        && new_width == outer_size.width as i32
+        && new_height == outer_size.height as i32
     {
         return true;
     }
@@ -995,9 +1095,19 @@ fn persist_main_window_position(app: &AppHandle, window: &WebviewWindow) {
     }
 
     let state = app.state::<PetWindowState>();
-    let _write_guard = match state.write_lock.lock() {
+    // 用 try_lock 而不是 lock：设置保存路径（mutate_and_commit_settings）持有写锁期间
+    // 可能间接走到这里（夹紧 → 归位 → 落盘），std 的 Mutex 不可重入，同线程二次加锁会永久卡死。
+    // 坐标落盘本身是尽力而为，拿不到锁就跳过，下一次拖拽 / 漫步结束会再落一次。
+    let _write_guard = match state.write_lock.try_lock() {
         Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => {
+            pos_trace(
+                "persist-skipped",
+                "write lock busy (可能是设置保存路径持有的写锁)",
+            );
+            return;
+        }
     };
 
     let candidate = {
@@ -1235,15 +1345,14 @@ fn update_pet_visual_bounds(
     state: State<'_, PetWindowState>,
 ) -> Result<(), String> {
     ensure_window_label(&window, &["main"])?;
+    // 先取几何信息再进锁：窗口查询需要主线程派发，持锁等待会与主线程事件处理器交叉阻塞
+    let layout_key = LayoutKey::from_window(&window);
     let mut guard = match state.inner.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     };
-    // 记录上报时的客户区尺寸：窗口尺寸一旦变化，旧轮廓必须整体作废
-    guard.visual_bounds_inner = window
-        .inner_size()
-        .ok()
-        .map(|size| (size.width, size.height));
+    // 记录上报时的布局基准：窗口尺寸或 DPI 一旦变化，旧轮廓必须整体作废
+    guard.visual_bounds_key = layout_key;
     guard.visual_bounds = match bounds {
         Some(rect)
             if rect.x.is_finite()
@@ -1272,15 +1381,14 @@ fn update_window_content_bounds(
     state: State<'_, PetWindowState>,
 ) -> Result<(), String> {
     ensure_window_label(&window, &["main"])?;
+    // 同上：先取几何信息再进锁
+    let layout_key = LayoutKey::from_window(&window);
     let mut guard = match state.inner.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     };
-    // 同上：内容并集必须带着「测量时的窗口尺寸」一起存，避免用旧布局夹紧窗口
-    guard.content_bounds_inner = window
-        .inner_size()
-        .ok()
-        .map(|size| (size.width, size.height));
+    // 内容并集必须带着「测量时的布局基准」一起存，避免用旧布局夹紧窗口
+    guard.content_bounds_key = layout_key;
     guard.content_bounds = match bounds {
         Some(rect)
             if rect.x.is_finite()
@@ -1353,7 +1461,7 @@ pub struct ContextMenuPlacement {
 /// 同时计算窗口需要补到的高度：菜单约 370 逻辑像素高，而常态窗口只有 330，
 /// 因此需要在窗口上方（底边固定，向上生长）补出差额；补多少受「窗口上方到工作区顶部」
 /// 的可用空间限制，放不下的部分由菜单自身滚动兜底，绝不把角色顶出屏幕。
-fn resolve_menu_panel_layout(window: &WebviewWindow, scale: f64) -> (MenuPanelSide, f64, f64) {
+fn resolve_menu_panel_layout(window: &WebviewWindow, pet_scale: f64) -> (MenuPanelSide, f64, f64) {
     let (Ok(pos), Ok(size)) = (window.outer_position(), window.outer_size()) else {
         return (MenuPanelSide::None, 0.0, 0.0);
     };
@@ -1366,13 +1474,23 @@ fn resolve_menu_panel_layout(window: &WebviewWindow, scale: f64) -> (MenuPanelSi
         return (MenuPanelSide::None, 0.0, 0.0);
     };
 
-    let safe_scale = if scale.is_finite() && scale > 0.0 {
-        scale
+    // 这里有两套完全无关的「缩放」，绝不能混用：
+    // - `pet_scale`：角色视觉缩放（0.2–1.8），只影响窗口的逻辑尺寸；
+    // - `dpi`：显示器缩放因子，负责物理像素 ↔ 逻辑像素换算。
+    // 工作区与窗口位置都是物理像素，因此比较空间必须用 dpi 折算。
+    let dpi_scale = window.scale_factor().unwrap_or(1.0);
+    let safe_dpi = if dpi_scale.is_finite() && dpi_scale > 0.0 {
+        dpi_scale
     } else {
         1.0
     };
-    let panel_px = (MENU_PANEL_WIDTH * safe_scale).round().max(0.0) as i64;
-    let margin_px = (MENU_PANEL_EDGE_MARGIN * safe_scale).round().max(0.0) as i64;
+    let safe_pet_scale = if pet_scale.is_finite() && pet_scale > 0.0 {
+        pet_scale
+    } else {
+        1.0
+    };
+    let panel_px = (MENU_PANEL_WIDTH * safe_dpi).round().max(0.0) as i64;
+    let margin_px = (MENU_PANEL_EDGE_MARGIN * safe_dpi).round().max(0.0) as i64;
 
     let area = monitor.work_area();
     let work_left = i64::from(area.position.x);
@@ -1395,18 +1513,20 @@ fn resolve_menu_panel_layout(window: &WebviewWindow, scale: f64) -> (MenuPanelSi
     }
 
     // 高度：常态窗口高度与菜单下限的差额，最多补到「窗口上方可用空间」为止
-    let normal_height = compute_main_window_logical_size(scale, false, 0.0, 0.0).1;
+    let normal_height = compute_main_window_logical_size(safe_pet_scale, false, 0.0, 0.0).1;
     let deficit = (MENU_PANEL_MIN_HEIGHT - normal_height).max(0.0);
-    let room_above = (i64::from(pos.y) - work_top - margin_px).max(0) as f64 / safe_scale;
+    let room_above = (i64::from(pos.y) - work_top - margin_px).max(0) as f64 / safe_dpi;
     let min_height = normal_height + deficit.min(room_above);
 
     (side, MENU_PANEL_WIDTH, min_height)
 }
 
 /// 收起右键菜单面板并把窗口尺寸还原（失焦 / 隐藏等被动关闭路径共用）
-fn collapse_menu_panel(app: &AppHandle, window: &WebviewWindow) {
+///
+/// 返回是否实际执行了一次尺寸回收（调用方可据此避免重复 apply）。
+fn collapse_menu_panel(app: &AppHandle, window: &WebviewWindow) -> bool {
     let state = app.state::<PetWindowState>();
-    let (panel_side, panel_width, scale, bubble_chat_open) = {
+    let (panel_side, panel_width, panel_min_height, menu_open, scale, bubble_chat_open) = {
         let guard = match state.inner.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
@@ -1414,18 +1534,20 @@ fn collapse_menu_panel(app: &AppHandle, window: &WebviewWindow) {
         (
             guard.menu_panel_side,
             guard.menu_panel_width,
+            guard.menu_panel_min_height,
+            guard.menu_open,
             guard.settings.scale,
             guard.bubble_chat_open,
         )
     };
 
-    if panel_width <= 0.0 {
-        return;
+    if !menu_open && panel_width <= 0.0 && panel_min_height <= 0.0 {
+        return false;
     }
 
-    // 关键顺序：先清空「面板宽度 / 高度下限」，让 apply 算出的目标尺寸回到常态；
-    // 但**保留** `menu_panel_side`，因为 apply 需要按旧面板侧固定对侧边缘，
-    // 否则窗口收缩时角色会横向跳动。apply 完成后再把侧向清掉。
+    // 「菜单打开」标记必须无条件清掉：两侧都放不下时 `panel_width` 恒为 0，
+    // 若在这里提前返回，`menu_open` 会永久为 true —— 依赖它的
+    // `WS_EX_NOACTIVATE` 防抢焦点与游戏上方保活都会永久失效，只能重启恢复。
     {
         let mut guard = match state.inner.lock() {
             Ok(guard) => guard,
@@ -1435,15 +1557,33 @@ fn collapse_menu_panel(app: &AppHandle, window: &WebviewWindow) {
         guard.menu_panel_width = 0.0;
         guard.menu_panel_min_height = 0.0;
     }
-    if panel_side != MenuPanelSide::None {
-        apply_main_window_scale(window, scale, bubble_chat_open);
+
+    if panel_side == MenuPanelSide::None || panel_width <= 0.0 {
+        let mut guard = match state.inner.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.menu_panel_side = MenuPanelSide::None;
+        return false;
     }
+
+    // 按旧面板侧把窗口收回常态尺寸（apply 内部固定对侧边缘，角色不会横向跳动）。
+    // 收缩失败必须把面板状态写回，否则状态变成「已收起」而窗口仍停在展开尺寸，
+    // 之后再调用也因 `panel_width <= 0` 提前返回，窗口就再也回不来了。
+    let restored = apply_main_window_scale(window, scale, bubble_chat_open);
 
     let mut guard = match state.inner.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     };
-    guard.menu_panel_side = MenuPanelSide::None;
+    if restored {
+        guard.menu_panel_side = MenuPanelSide::None;
+    } else {
+        guard.menu_panel_side = panel_side;
+        guard.menu_panel_width = panel_width;
+        guard.menu_panel_min_height = panel_min_height;
+    }
+    restored
 }
 
 /// 查询右键菜单摆放预案：菜单该放在角色哪一侧，以及未展开菜单时的窗口宽度
@@ -1866,6 +2006,23 @@ fn step_pet_walk(
         });
     }
 
+    // 菜单 / 气泡聊天展开、或用户锁定桌面位置时，一律不得自动挪动窗口：
+    // 这些状态下窗口尺寸与内容并集是临时布局，漫步会把展开的菜单/聊天界面推出工作区。
+    {
+        let pet_state = app.state::<PetWindowState>();
+        let guard = match pet_state.inner.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if guard.menu_open || guard.bubble_chat_open || guard.settings.lock_position {
+            return Ok(WalkStepResult {
+                moved: false,
+                hit_edge: false,
+                direction: dir,
+            });
+        }
+    }
+
     let monitor = match main_win.current_monitor().map_err(|err| err.to_string())? {
         Some(m) => Some(m),
         None => main_win.primary_monitor().map_err(|err| err.to_string())?,
@@ -1879,8 +2036,11 @@ fn step_pet_walk(
         });
     };
 
+    // 全程只用一组几何读数，避免外框 / 客户区两个坐标系混用
     let pos = main_win.outer_position().map_err(|err| err.to_string())?;
-    let size = main_win.outer_size().map_err(|err| err.to_string())?;
+    let outer_size = main_win.outer_size().map_err(|err| err.to_string())?;
+    let inner_pos = main_win.inner_position().map_err(|err| err.to_string())?;
+    let inner_size = main_win.inner_size().map_err(|err| err.to_string())?;
     let area = monitor.work_area();
     let scale = monitor.scale_factor();
     let safe_scale = if scale > 0.0 { scale } else { 1.0 };
@@ -1889,10 +2049,13 @@ fn step_pet_walk(
         .clamp(1.0, 200.0) as i32;
 
     // 以角色实际轮廓（而非透明窗口边缘）判定是否触边，贴边看得见才停
-    let inner_size = main_win.inner_size().map_err(|err| err.to_string())?;
-    let logical_bounds =
-        app.state::<PetWindowState>()
-            .snapshot_visual_bounds((inner_size.width, inner_size.height));
+    let logical_bounds = app
+        .state::<PetWindowState>()
+        .snapshot_visual_bounds(LayoutKey {
+            width: inner_size.width,
+            height: inner_size.height,
+            scale_factor: safe_scale,
+        });
     let area_bounds = PhysicalBounds {
         x: area.position.x,
         y: area.position.y,
@@ -1906,18 +2069,22 @@ fn step_pet_walk(
         let (window_x, window_y) = mapping_window_position(&mapping, visual_x, visual_y);
         (window_x, window_y, hit)
     } else {
-        // 轮廓尺寸与当前窗口不一致时退到客户区：客户区即真实可见边界，不存在不可见留白
-        compute_walk_step(
+        // 轮廓尺寸与当前窗口不一致时退到客户区：客户区即真实可见边界，不存在不可见留白。
+        // 注意 client 坐标要换算回窗口（外框）坐标，`set_position` 用的是外框坐标系。
+        let offset_x = inner_pos.x - pos.x;
+        let offset_y = inner_pos.y - pos.y;
+        let (client_x, client_y, hit) = compute_walk_step(
             PhysicalBounds {
-                x: pos.x,
-                y: pos.y,
+                x: inner_pos.x,
+                y: inner_pos.y,
                 width: inner_size.width,
                 height: inner_size.height,
             },
             area_bounds,
             dir,
             step_px,
-        )
+        );
+        (client_x - offset_x, client_y - offset_y, hit)
     };
 
     let moved = next_x != pos.x || next_y != pos.y;
@@ -1929,8 +2096,8 @@ fn step_pet_walk(
             step_px,
             pos.x,
             pos.y,
-            size.width,
-            size.height,
+            outer_size.width,
+            outer_size.height,
             logical_bounds,
             area_bounds.x,
             area_bounds.y,
@@ -1979,9 +2146,11 @@ fn reset_pet_position_inner(app: &AppHandle) -> Result<(), String> {
         height: area.size.height,
     };
     let inner_size = window.inner_size().map_err(|err| err.to_string())?;
-    let visual_bounds = app
-        .state::<PetWindowState>()
-        .snapshot_visual_bounds((inner_size.width, inner_size.height));
+    let visual_bounds = app.state::<PetWindowState>().snapshot_visual_bounds(LayoutKey {
+        width: inner_size.width,
+        height: inner_size.height,
+        scale_factor: safe_scale,
+    });
 
     // 有角色轮廓时按轮廓归位（右下角留 24 逻辑像素），否则回退整窗可见内容尺寸
     let (target_x, target_y) = if let Some(bounds) = visual_bounds {
@@ -2607,8 +2776,23 @@ pub fn run() {
                         }
                     }
                     tauri::WindowEvent::ScaleFactorChanged { .. } => {
-                        let _ = clamp_window_position_inner(&window_for_events);
-                        persist_main_window_position(&app_for_main_events, &window_for_events);
+                        // DPI 变化后，窗口内所有逻辑坐标（轮廓 / 内容并集）都失效：
+                        // 先作废旧基准并按新 DPI 重新应用尺寸，位置夹紧交给前端重新上报后的
+                        // 正常流程。这里既不能用旧坐标夹紧（会把贴边角色往屏幕里拽），
+                        // 也不能立刻落盘（会把坐标换算误差写成用户位置）。
+                        {
+                            let state = app_for_main_events.state::<PetWindowState>();
+                            state.invalidate_rects_on_resize();
+                        }
+                        let (scale, bubble_chat_open) = {
+                            let state = app_for_main_events.state::<PetWindowState>();
+                            let guard = match state.inner.lock() {
+                                Ok(guard) => guard,
+                                Err(poisoned) => poisoned.into_inner(),
+                            };
+                            (guard.settings.scale, guard.bubble_chat_open)
+                        };
+                        apply_main_window_scale(&window_for_events, scale, bubble_chat_open);
                     }
                     tauri::WindowEvent::Focused(false) => {
                         let was_open = {
