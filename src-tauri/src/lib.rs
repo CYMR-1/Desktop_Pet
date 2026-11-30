@@ -2950,6 +2950,7 @@ pub fn run() {
             chat_history::get_chat_history,
             chat_history::save_chat_history,
             chat_history::clear_chat_history,
+            chat_history::append_chat_messages,
             shortcuts::get_shortcut_statuses,
             shortcuts::set_shortcuts_paused,
             exit_app,

@@ -5,10 +5,10 @@ import { PetSprite } from "./components/PetSprite";
 import { SpeechBubble } from "./components/SpeechBubble";
 import {
   MAX_CONTEXT_MESSAGES,
+  appendChatMessages,
   createMessageId,
   loadChatHistory,
   normalizeChatErrorText,
-  saveChatHistory,
   subscribeChatHistory,
 } from "./core/chatHistory";
 import {
@@ -372,6 +372,8 @@ export function App() {
   const bubbleReplyReceivedRef = useRef<boolean>(false);
   const screenViewEnabledRef = useRef<boolean>(DEFAULT_APP_SETTINGS.llm.screenViewEnabled);
   const screenFrameCacheRef = useRef<ScreenFrameCache | null>(null);
+  /** 已应用的后端会话修订号：小于它的广播（乱序到达）必须丢弃 */
+  const bubbleHistoryRevisionRef = useRef<number>(0);
   /** 独立对话窗口的流式镜像是否正在进行（期间不允许历史同步覆盖实时文本） */
   const mirrorStreamActiveRef = useRef(false);
   /** 热区上报的帧合并句柄，避免同一帧重复 invoke */
@@ -1220,6 +1222,13 @@ export function App() {
       }
       if (disposed || event.petId !== currentPetIdRef.current) {
         return;
+      }
+      // 按修订号丢弃乱序广播：清空与迟到写入交错时不能把旧记录重新贴回气泡
+      if (event.revision > 0 && event.revision < bubbleHistoryRevisionRef.current) {
+        return;
+      }
+      if (event.revision > 0) {
+        bubbleHistoryRevisionRef.current = event.revision;
       }
       // 仅当本窗口自己还有未完成的流式请求时才跳过；否则一律以历史为准。
       // 独立对话窗口的会话属于「外部更新」，若此时仍残留气泡流式态（如请求被中断后未复位），
@@ -2142,8 +2151,12 @@ export function App() {
             createdAt: Date.now(),
           };
           try {
-            const latestHistory = await loadChatHistory(targetPetId);
-            await saveChatHistory(targetPetId, [...latestHistory, assistantMessage]);
+            // 追加去重裁剪由后端同一事务完成，避免与独立对话窗口互相覆盖
+            const appended = await appendChatMessages(targetPetId, [assistantMessage]);
+            bubbleHistoryRevisionRef.current = Math.max(
+              bubbleHistoryRevisionRef.current,
+              appended.revision
+            );
           } catch (error: unknown) {
             // 落盘失败只影响历史记录，不影响本轮回复展示
             if (currentPetIdRef.current === targetPetId) {
@@ -2189,8 +2202,11 @@ export function App() {
               createdAt: Date.now(),
             };
             try {
-              const latestHistory = await loadChatHistory(targetPetId);
-              await saveChatHistory(targetPetId, [...latestHistory, partialMessage]);
+              const appended = await appendChatMessages(targetPetId, [partialMessage]);
+              bubbleHistoryRevisionRef.current = Math.max(
+                bubbleHistoryRevisionRef.current,
+                appended.revision
+              );
             } catch {
               // 中断后的半截回复仅作参考，落盘失败不再追加提示
             }
@@ -2260,17 +2276,18 @@ export function App() {
     wakeUp();
     const targetPetId = currentPetIdRef.current;
     try {
-      const baseHistory = await loadChatHistory(targetPetId);
-      if (currentPetIdRef.current !== targetPetId) {
-        return;
-      }
       const userMessage: ChatMessage = {
         id: createMessageId(),
         role: "user",
         content,
         createdAt: Date.now(),
       };
-      const saved = await saveChatHistory(targetPetId, [...baseHistory, userMessage]);
+      // 追加在同一事务内完成（读 → 去重 → 裁剪 → 写），并发窗口不会互相覆盖
+      const appended = await appendChatMessages(targetPetId, [userMessage]);
+      bubbleHistoryRevisionRef.current = Math.max(
+        bubbleHistoryRevisionRef.current,
+        appended.revision
+      );
       if (currentPetIdRef.current !== targetPetId) {
         return;
       }
@@ -2278,7 +2295,12 @@ export function App() {
       bubbleReplyReceivedRef.current = false;
       setBubbleInput("");
       setBubbleLastUserText(content);
-      void executeBubbleChatRequest(targetPetId, saved);
+      void executeBubbleChatRequest(targetPetId, appended.messages);
+    } catch (error: unknown) {
+      // 写入失败时保留气泡输入草稿并说明原因
+      if (currentPetIdRef.current === targetPetId) {
+        setBubbleErrorText(`发送失败：${normalizeChatErrorText(error)}`);
+      }
     } finally {
       bubbleSendingLockRef.current = false;
     }
@@ -2311,11 +2333,20 @@ export function App() {
         content: fallbackText,
         createdAt: Date.now(),
       };
-      const saved = await saveChatHistory(targetPetId, [...currentHistory, retryUserMsg]);
+      // 重试同样走后端事务追加，避免覆盖另一窗口刚写入的消息
+      const appended = await appendChatMessages(targetPetId, [retryUserMsg]);
+      bubbleHistoryRevisionRef.current = Math.max(
+        bubbleHistoryRevisionRef.current,
+        appended.revision
+      );
       if (currentPetIdRef.current !== targetPetId) {
         return;
       }
-      void executeBubbleChatRequest(targetPetId, saved);
+      void executeBubbleChatRequest(targetPetId, appended.messages);
+    } catch (error: unknown) {
+      if (currentPetIdRef.current === targetPetId) {
+        setBubbleErrorText(`重试失败：${normalizeChatErrorText(error)}`);
+      }
     } finally {
       bubbleSendingLockRef.current = false;
     }

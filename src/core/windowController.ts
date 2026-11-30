@@ -10,6 +10,7 @@ import {
   type AppSettingsPatch,
   type ChatBubbleStreamEvent,
   type ChatDeltaEvent,
+  type ChatHistoryAppendResult,
   type ChatHistoryChangedEvent,
   type ChatMessage,
   type ChatReplyBubbleEvent,
@@ -761,6 +762,22 @@ export async function saveChatHistoryRemote(
     return messages;
   }
   return invoke<ChatMessage[]>("save_chat_history", { petId, messages });
+}
+
+/**
+ * 把新消息追加到指定角色的会话历史
+ *
+ * 追加、按 id 去重与裁剪全部在后端同一临界区内完成，
+ * 因此气泡窗口与独立对话窗口并发发送时不会互相覆盖。
+ */
+export async function appendChatMessagesRemote(
+  petId: PetId,
+  messages: ChatMessage[]
+): Promise<ChatHistoryAppendResult> {
+  if (!isTauriRuntime()) {
+    return { messages, revision: 0 };
+  }
+  return invoke<ChatHistoryAppendResult>("append_chat_messages", { petId, messages });
 }
 
 /** 清空本机配置目录中指定角色的 AI 会话历史 */

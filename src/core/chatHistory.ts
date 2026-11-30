@@ -1,6 +1,12 @@
 import type { UnlistenFn } from "@tauri-apps/api/event";
-import type { ChatHistoryChangedEvent, ChatMessage, PetId } from "./types";
+import type {
+  ChatHistoryAppendResult,
+  ChatHistoryChangedEvent,
+  ChatMessage,
+  PetId,
+} from "./types";
 import {
+  appendChatMessagesRemote,
   clearChatHistoryRemote,
   getChatHistoryRemote,
   isTauriRuntime,
@@ -131,6 +137,33 @@ export async function saveChatHistory(
   return parseChatMessages(await saveChatHistoryRemote(petId, trimmed));
 }
 
+/**
+ * 把新消息追加到指定角色的本地对话历史
+ *
+ * 追加、按 id 去重与条数/字节裁剪全部在后端**同一事务**内完成并返回完整记录，
+ * 因此气泡窗口与独立对话窗口并发发送时不会用各自的旧快照互相覆盖。
+ */
+export async function appendChatMessages(
+  petId: PetId,
+  messages: ChatMessage[]
+): Promise<ChatHistoryAppendResult> {
+  if (!isTauriRuntime()) {
+    const merged = [...readLegacyLocalStorageHistory(petId), ...messages];
+    const deduped: ChatMessage[] = [];
+    const seen = new Set<string>();
+    for (const message of merged) {
+      if (seen.has(message.id)) {
+        continue;
+      }
+      seen.add(message.id);
+      deduped.push(message);
+    }
+    return { messages: writePreviewLocalStorageHistory(petId, deduped), revision: 0 };
+  }
+  const result = await appendChatMessagesRemote(petId, messages);
+  return { messages: parseChatMessages(result.messages), revision: result.revision };
+}
+
 /** 清空指定角色的本地对话历史 */
 export async function clearChatHistory(petId: PetId): Promise<void> {
   removeLegacyLocalStorageHistory(petId);
@@ -148,6 +181,7 @@ export async function subscribeChatHistory(
     return subscribeChatHistoryChanged((event) => {
       onChange({
         petId: event.petId,
+        revision: event.revision,
         messages: parseChatMessages(event.messages),
       });
     });
@@ -167,6 +201,7 @@ export async function subscribeChatHistory(
     }
     onChange({
       petId,
+      revision: 0,
       messages: readLegacyLocalStorageHistory(petId),
     });
   };

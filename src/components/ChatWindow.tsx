@@ -9,11 +9,11 @@ import {
 } from "react";
 import {
   MAX_CONTEXT_MESSAGES,
+  appendChatMessages,
   clearChatHistory,
   createMessageId,
   loadChatHistory,
   normalizeChatErrorText,
-  saveChatHistory,
   subscribeChatHistory,
 } from "../core/chatHistory";
 import { getPetProfile } from "../core/petRegistry";
@@ -117,6 +117,8 @@ export function ChatWindow() {
   const scrollAnchorRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const screenFrameCacheRef = useRef<ScreenFrameCache | null>(null);
+  /** 已应用的后端会话修订号：小于等于它的广播（乱序到达）必须丢弃 */
+  const historyRevisionRef = useRef<number>(0);
 
   const cancelPendingDeltaFlush = useCallback(() => {
     if (deltaFlushRafRef.current !== null) {
@@ -269,6 +271,13 @@ export function ChatWindow() {
       if (disposed || event.petId !== currentPetIdRef.current) {
         return;
       }
+      // 按修订号丢弃乱序/过期广播：清空与迟到写入交错时不能把旧记录重新贴回界面
+      if (event.revision > 0 && event.revision < historyRevisionRef.current) {
+        return;
+      }
+      if (event.revision > 0) {
+        historyRevisionRef.current = event.revision;
+      }
       // 仅当本窗口自己还有未完成的流式请求时才跳过；否则以历史为准。
       // 气泡聊天或另一端写入的记录属于「外部更新」，需一并解除可能残留的流式态，
       // 避免对话窗口一直停留在「正在生成回复…」而看不到对方发来的消息。
@@ -394,13 +403,15 @@ export function ChatWindow() {
           setMessages(optimistic);
         }
         try {
-          const latestHistory = await loadChatHistory(targetPetId);
-          const saved = await saveChatHistory(targetPetId, [...latestHistory, assistantMessage]);
+          // 追加由后端在同一事务内完成（读 → 去重 → 裁剪 → 写），并发窗口不会互相覆盖
+          const appended = await appendChatMessages(targetPetId, [assistantMessage]);
+          historyRevisionRef.current = Math.max(historyRevisionRef.current, appended.revision);
           if (currentPetIdRef.current === targetPetId) {
-            messagesRef.current = saved;
-            setMessages(saved);
+            messagesRef.current = appended.messages;
+            setMessages(appended.messages);
           }
         } catch (error: unknown) {
+          // 保留用户输入草稿与已回显回复，并把失败原因显式告知
           setErrorText(
             `回复已显示，但未能写入本地聊天记录：${normalizeChatErrorText(error)}`
           );
@@ -444,11 +455,14 @@ export function ChatWindow() {
             setMessages(optimistic);
           }
           try {
-            const latestHistory = await loadChatHistory(targetPetId);
-            const saved = await saveChatHistory(targetPetId, [...latestHistory, partialMessage]);
+            const appended = await appendChatMessages(targetPetId, [partialMessage]);
+            historyRevisionRef.current = Math.max(
+              historyRevisionRef.current,
+              appended.revision
+            );
             if (currentPetIdRef.current === targetPetId) {
-              messagesRef.current = saved;
-              setMessages(saved);
+              messagesRef.current = appended.messages;
+              setMessages(appended.messages);
             }
           } catch {
             // 中断后的半截回复仅作参考，落盘失败不再追加提示
@@ -470,25 +484,27 @@ export function ChatWindow() {
       sendingLockRef.current = true;
       const targetPetId = currentPetIdRef.current;
       try {
-        const baseHistory = await loadChatHistory(targetPetId);
-        if (currentPetIdRef.current !== targetPetId) {
-          return;
-        }
         const userMessage: ChatMessage = {
           id: createMessageId(),
           role: "user",
           content,
           createdAt: Date.now(),
         };
-        const saved = await saveChatHistory(targetPetId, [...baseHistory, userMessage]);
+        // 追加由后端在同一事务内完成（读 → 去重 → 裁剪 → 写），
+        // 两个窗口并发发送时不会再拿各自的旧快照互相覆盖
+        const appended = await appendChatMessages(targetPetId, [userMessage]);
+        historyRevisionRef.current = Math.max(historyRevisionRef.current, appended.revision);
         if (currentPetIdRef.current !== targetPetId) {
           return;
         }
-        messagesRef.current = saved;
-        setMessages(saved);
+        messagesRef.current = appended.messages;
+        setMessages(appended.messages);
         draftByPetRef.current[targetPetId] = "";
         setInputText("");
-        void executeChatRequest(targetPetId, saved);
+        void executeChatRequest(targetPetId, appended.messages);
+      } catch (error: unknown) {
+        // 写入失败时保留输入草稿，避免用户重打的这条消息直接丢失
+        setErrorText(`发送失败：${normalizeChatErrorText(error)}`);
       } finally {
         sendingLockRef.current = false;
       }

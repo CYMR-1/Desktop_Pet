@@ -77,7 +77,18 @@ export interface ChatMessage {
 /** 跨窗口 AI 对话历史变更事件载荷 */
 export interface ChatHistoryChangedEvent {
   petId: PetId;
+  /**
+   * 后端提交修订号：同一角色单调递增。
+   * 前端据此丢弃乱序到达的旧广播，避免两个窗口并发写入时画面回退。
+   */
+  revision: number;
   messages: ChatMessage[];
+}
+
+/** 后端「追加消息」结果：追加去重裁剪后的完整记录与本次提交修订号 */
+export interface ChatHistoryAppendResult {
+  messages: ChatMessage[];
+  revision: number;
 }
 
 /** 发送给后端大模型接口的消息体 */
