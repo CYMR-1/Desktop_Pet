@@ -449,7 +449,8 @@ impl SseFrameDecoder {
 
             if clean.is_empty() {
                 if let Some(outcome) = self.flush_event() {
-                    let is_terminal = matches!(outcome, SseEventOutcome::Done | SseEventOutcome::Error(_));
+                    let is_terminal =
+                        matches!(outcome, SseEventOutcome::Done | SseEventOutcome::Error(_));
                     outcomes.push(outcome);
                     if is_terminal {
                         return Ok(outcomes);
@@ -609,6 +610,97 @@ fn extract_api_error_message(body: &str, status_code: u16, api_key: &str) -> Str
     format!("接口请求失败，HTTP 状态码 {status_code}")
 }
 
+/// 流式收尾通道计划（纯函数，便于单测）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChatFinishPlan {
+    /// 是否向发起请求的窗口推送终止事件（事件 `pet:chat-delta`）
+    pub to_request_window: bool,
+    /// 是否向桌面宠物气泡推送终止事件（事件 `pet:chat-bubble-stream`）
+    pub to_bubble: bool,
+}
+
+/// 计算终止事件需要下发的通道
+///
+/// `chat` 窗口的流式增量会同时镜像给桌面气泡，因此收尾也必须两条通道一起发，
+/// 否则气泡收到首段增量后标记的「镜像进行中」永远等不到 done；
+/// `main` 自己发起的气泡对话与其它窗口只发请求窗口，重复镜像会让内容翻倍。
+pub fn plan_chat_finish(target_window: &str) -> ChatFinishPlan {
+    ChatFinishPlan {
+        to_request_window: true,
+        to_bubble: should_mirror_to_bubble(target_window),
+    }
+}
+
+/// 唯一收尾入口：按 `plan_chat_finish` 同时向请求窗口与（`chat` 窗口时）桌面气泡推送同一份终止状态
+fn finish_chat_stream(
+    app: &AppHandle,
+    target_window: &str,
+    pet_id: &str,
+    request_id: &str,
+    delta: String,
+    done: bool,
+    error: Option<String>,
+) {
+    let plan = plan_chat_finish(target_window);
+    if plan.to_request_window {
+        emit_chat_delta(
+            app,
+            target_window,
+            request_id,
+            delta.clone(),
+            done,
+            error.clone(),
+        );
+    }
+    if plan.to_bubble {
+        emit_bubble_stream(app, pet_id, request_id, delta, done, error);
+    }
+}
+
+/// 单次请求的收尾门闩：保证同一 request_id 只发出一次终止事件
+///
+/// 超时、取消与内部错误可能同时命中收尾，重复下发会让前端重复显示错误、状态反复切换。
+#[derive(Debug, Default)]
+struct ChatFinishGate {
+    finished: AtomicBool,
+}
+
+impl ChatFinishGate {
+    /// 抢占唯一的收尾资格：第一次返回 `true`，之后一律 `false`
+    fn try_finish(&self) -> bool {
+        !self.finished.swap(true, Ordering::SeqCst)
+    }
+}
+
+/// 带门闩的收尾：只有首个终止事件会真正下发，做到「一次请求，一次终止」
+#[allow(clippy::too_many_arguments)]
+fn finish_chat_stream_once(
+    app: &AppHandle,
+    target_window: &str,
+    pet_id: &str,
+    request_id: &str,
+    delta: String,
+    done: bool,
+    error: Option<String>,
+    gate: &ChatFinishGate,
+) {
+    if gate.try_finish() {
+        finish_chat_stream(app, target_window, pet_id, request_id, delta, done, error);
+    }
+}
+
+/// 非终止的流式增量：先发请求窗口，再（`chat` 窗口时）镜像给桌面气泡
+fn push_chat_delta(
+    app: &AppHandle,
+    target_window: &str,
+    pet_id: &str,
+    request_id: &str,
+    delta: String,
+) {
+    emit_chat_delta(app, target_window, request_id, delta.clone(), false, None);
+    mirror_delta_to_bubble(app, target_window, pet_id, request_id, delta, false, None);
+}
+
 fn emit_chat_delta(
     app: &AppHandle,
     target_window: &str,
@@ -664,6 +756,18 @@ fn mirror_delta_to_bubble(
     if !should_mirror_to_bubble(target_window) {
         return;
     }
+    emit_bubble_stream(app, pet_id, request_id, delta, done, error);
+}
+
+/// 向主宠物窗口推送单条气泡流式事件（不做窗口判断，由调用方决定是否镜像）
+fn emit_bubble_stream(
+    app: &AppHandle,
+    pet_id: &str,
+    request_id: &str,
+    delta: String,
+    done: bool,
+    error: Option<String>,
+) {
     let _ = app.emit_to(
         "main",
         "pet:chat-bubble-stream",
@@ -721,10 +825,7 @@ async fn read_body_limited_cancellable(
                 buf.extend_from_slice(&chunk[..remain]);
                 return Ok(ReadBodyOutcome::Completed(buf));
             }
-            return Err(format!(
-                "响应内容超出 {} KB 长度限制",
-                max_bytes / 1024
-            ));
+            return Err(format!("响应内容超出 {} KB 长度限制", max_bytes / 1024));
         }
         buf.extend_from_slice(&chunk);
     }
@@ -807,9 +908,7 @@ fn build_single_message_value(msg: &ChatRequestMessage) -> Result<Value, String>
         return Err("仅用户消息可以携带图片".to_string());
     }
     if msg.images.len() > MAX_IMAGES_PER_MESSAGE {
-        return Err(format!(
-            "单条消息最多携带 {MAX_IMAGES_PER_MESSAGE} 张图片"
-        ));
+        return Err(format!("单条消息最多携带 {MAX_IMAGES_PER_MESSAGE} 张图片"));
     }
 
     let mut parts: Vec<Value> = Vec::with_capacity(msg.images.len() + 1);
@@ -965,10 +1064,23 @@ pub async fn send_llm_chat(
         .try_acquire_owned()
         .map_err(|_| "当前并发对话请求过多，请等待上一条回复完成".to_string())?;
 
+    // 收尾门闩：本次请求的所有终止事件都必须经过它，保证「一次请求，一次终止」
+    let finish_gate = ChatFinishGate::default();
+
     let cancel_token = match chat_state.register(&req_id_trimmed)? {
         RegisterTokenResult::Active(token) => token,
         RegisterTokenResult::AlreadyCancelled => {
-            emit_chat_delta(&app, &target_window, &req_id_trimmed, String::new(), true, None);
+            // 请求尚未发出就被用户停止：两条通道按同一状态收尾后直接返回
+            finish_chat_stream_once(
+                &app,
+                &target_window,
+                &pet_id,
+                &req_id_trimmed,
+                String::new(),
+                true,
+                None,
+                &finish_gate,
+            );
             return Ok(String::new());
         }
     };
@@ -996,7 +1108,9 @@ pub async fn send_llm_chat(
         .read_timeout(Duration::from_secs(STREAM_READ_TIMEOUT_SECS))
         .redirect(build_redirect_policy(&parsed_endpoint))
         .build()
-        .map_err(|err| sanitize_error_message(&format!("初始化 HTTP 客户端失败: {err}"), &api_key))?;
+        .map_err(|err| {
+            sanitize_error_message(&format!("初始化 HTTP 客户端失败: {err}"), &api_key)
+        })?;
 
     let chat_fut = execute_chat_request(
         &client,
@@ -1009,25 +1123,29 @@ pub async fn send_llm_chat(
         &pet_id,
         &cancel_token,
         &app,
+        &finish_gate,
     );
 
-    let result = match tokio::time::timeout(Duration::from_secs(TOTAL_CHAT_TIMEOUT_SECS), chat_fut)
-        .await
-    {
-        Ok(res) => res,
-        Err(_) => {
-            let msg = "本次对话请求总耗时超过 180 秒，已自动中断".to_string();
-            emit_chat_delta(
-                &app,
-                &target_window,
-                &req_id_trimmed,
-                String::new(),
-                true,
-                Some(msg.clone()),
-            );
-            Err(msg)
-        }
-    }?;
+    // 超时分支：内层 Future 被丢弃时来不及自行收尾，这里补发唯一一次终止事件；
+    // 若内层已经收尾过，门闩会拦住这次补发，避免前端重复显示错误或状态反复切换。
+    let result =
+        match tokio::time::timeout(Duration::from_secs(TOTAL_CHAT_TIMEOUT_SECS), chat_fut).await {
+            Ok(res) => res,
+            Err(_) => {
+                let msg = "本次对话请求总耗时超过 180 秒，已自动中断".to_string();
+                finish_chat_stream_once(
+                    &app,
+                    &target_window,
+                    &pet_id,
+                    &req_id_trimmed,
+                    String::new(),
+                    true,
+                    Some(msg.clone()),
+                    &finish_gate,
+                );
+                Err(msg)
+            }
+        }?;
 
     if should_emit_reply_bubble(&target_window)
         && !cancel_token.is_cancelled()
@@ -1065,6 +1183,7 @@ async fn execute_chat_request(
     pet_id: &str,
     cancel_token: &CancelToken,
     app: &AppHandle,
+    finish_gate: &ChatFinishGate,
 ) -> Result<String, String> {
     let mut request = client.post(endpoint).json(&json!({
         "model": model,
@@ -1077,19 +1196,33 @@ async fn execute_chat_request(
 
     let response = match race_with_cancel(cancel_token, request.send()).await {
         None => {
-            emit_chat_delta(app, target_window, request_id, String::new(), true, None);
+            finish_chat_stream_once(
+                app,
+                target_window,
+                pet_id,
+                request_id,
+                String::new(),
+                true,
+                None,
+                finish_gate,
+            );
             return Ok(String::new());
         }
         Some(Ok(resp)) => resp,
         Some(Err(err)) => {
-            let msg = sanitize_error_message(&format!("连接大模型接口失败: {}", err.without_url()), api_key);
-            emit_chat_delta(
+            let msg = sanitize_error_message(
+                &format!("连接大模型接口失败: {}", err.without_url()),
+                api_key,
+            );
+            finish_chat_stream_once(
                 app,
                 target_window,
+                pet_id,
                 request_id,
                 String::new(),
                 true,
                 Some(msg.clone()),
+                finish_gate,
             );
             return Err(msg);
         }
@@ -1107,31 +1240,44 @@ async fn execute_chat_request(
         {
             Ok(ReadBodyOutcome::Completed(bytes)) => bytes,
             Ok(ReadBodyOutcome::Cancelled) => {
-                emit_chat_delta(app, target_window, request_id, String::new(), true, None);
+                finish_chat_stream_once(
+                    app,
+                    target_window,
+                    pet_id,
+                    request_id,
+                    String::new(),
+                    true,
+                    None,
+                    finish_gate,
+                );
                 return Ok(String::new());
             }
             Err(err) => {
                 let msg = sanitize_error_message(&format!("读取错误响应失败: {err}"), api_key);
-                emit_chat_delta(
+                finish_chat_stream_once(
                     app,
                     target_window,
+                    pet_id,
                     request_id,
                     String::new(),
                     true,
                     Some(msg.clone()),
+                    finish_gate,
                 );
                 return Err(msg);
             }
         };
         let body_text = String::from_utf8_lossy(&body_bytes);
         let msg = extract_api_error_message(&body_text, status.as_u16(), api_key);
-        emit_chat_delta(
+        finish_chat_stream_once(
             app,
             target_window,
+            pet_id,
             request_id,
             String::new(),
             true,
             Some(msg.clone()),
+            finish_gate,
         );
         return Err(msg);
     }
@@ -1163,13 +1309,15 @@ async fn execute_chat_request(
                         &format!("读取流式响应失败: {}", err.without_url()),
                         api_key,
                     );
-                    emit_chat_delta(
+                    finish_chat_stream_once(
                         app,
                         target_window,
+                        pet_id,
                         request_id,
                         String::new(),
                         true,
                         Some(msg.clone()),
+                        finish_gate,
                     );
                     return Err(msg);
                 }
@@ -1183,13 +1331,15 @@ async fn execute_chat_request(
                 Ok(outcomes) => outcomes,
                 Err(err) => {
                     let msg = sanitize_error_message(&err, api_key);
-                    emit_chat_delta(
+                    finish_chat_stream_once(
                         app,
                         target_window,
+                        pet_id,
                         request_id,
                         String::new(),
                         true,
                         Some(msg.clone()),
+                        finish_gate,
                     );
                     return Err(msg);
                 }
@@ -1206,31 +1356,28 @@ async fn execute_chat_request(
                         break;
                     }
                     SseEventOutcome::Error(err_msg) => {
-                        let msg = sanitize_error_message(&format!("模型流式输出异常：{err_msg}"), api_key);
-                        emit_chat_delta(
+                        let msg = sanitize_error_message(
+                            &format!("模型流式输出异常：{err_msg}"),
+                            api_key,
+                        );
+                        finish_chat_stream_once(
                             app,
                             target_window,
+                            pet_id,
                             request_id,
                             String::new(),
                             true,
                             Some(msg.clone()),
+                            finish_gate,
                         );
                         return Err(msg);
                     }
                     SseEventOutcome::Delta(delta) => {
                         if full_reply.len().saturating_add(delta.len()) > MAX_STREAM_REPLY_BYTES {
                             // 超出上限时按「已收到的正文」正常收尾，避免把用户已看到的回复整段丢弃；
-                            // 结束事件必须同时发给对话窗口与桌面气泡两条通道，否则镜像态无法复位
+                            // 收尾统一走 finish_chat_stream_once，两条通道一起复位镜像态
                             let notice = "模型单次回复超出 128 KB 上限，已截断".to_string();
-                            emit_chat_delta(
-                                app,
-                                target_window,
-                                request_id,
-                                String::new(),
-                                true,
-                                Some(notice.clone()),
-                            );
-                            mirror_delta_to_bubble(
+                            finish_chat_stream_once(
                                 app,
                                 target_window,
                                 pet_id,
@@ -1238,12 +1385,12 @@ async fn execute_chat_request(
                                 String::new(),
                                 true,
                                 Some(notice),
+                                finish_gate,
                             );
                             return Ok(full_reply);
                         }
                         full_reply.push_str(&delta);
-                        emit_chat_delta(app, target_window, request_id, delta.clone(), false, None);
-                        mirror_delta_to_bubble(app, target_window, pet_id, request_id, delta, false, None);
+                        push_chat_delta(app, target_window, pet_id, request_id, delta);
                     }
                 }
             }
@@ -1254,13 +1401,15 @@ async fn execute_chat_request(
                 Ok(outcomes) => outcomes,
                 Err(err) => {
                     let msg = sanitize_error_message(&err, api_key);
-                    emit_chat_delta(
+                    finish_chat_stream_once(
                         app,
                         target_window,
+                        pet_id,
                         request_id,
                         String::new(),
                         true,
                         Some(msg.clone()),
+                        finish_gate,
                     );
                     return Err(msg);
                 }
@@ -1271,31 +1420,28 @@ async fn execute_chat_request(
                         stream_terminated = true;
                     }
                     SseEventOutcome::Error(err_msg) => {
-                        let msg = sanitize_error_message(&format!("模型流式输出异常：{err_msg}"), api_key);
-                        emit_chat_delta(
+                        let msg = sanitize_error_message(
+                            &format!("模型流式输出异常：{err_msg}"),
+                            api_key,
+                        );
+                        finish_chat_stream_once(
                             app,
                             target_window,
+                            pet_id,
                             request_id,
                             String::new(),
                             true,
                             Some(msg.clone()),
+                            finish_gate,
                         );
                         return Err(msg);
                     }
                     SseEventOutcome::Delta(delta) => {
                         if full_reply.len().saturating_add(delta.len()) > MAX_STREAM_REPLY_BYTES {
                             // 超出上限时按「已收到的正文」正常收尾，避免把用户已看到的回复整段丢弃；
-                            // 结束事件必须同时发给对话窗口与桌面气泡两条通道，否则镜像态无法复位
+                            // 收尾统一走 finish_chat_stream_once，两条通道一起复位镜像态
                             let notice = "模型单次回复超出 128 KB 上限，已截断".to_string();
-                            emit_chat_delta(
-                                app,
-                                target_window,
-                                request_id,
-                                String::new(),
-                                true,
-                                Some(notice.clone()),
-                            );
-                            mirror_delta_to_bubble(
+                            finish_chat_stream_once(
                                 app,
                                 target_window,
                                 pet_id,
@@ -1303,12 +1449,12 @@ async fn execute_chat_request(
                                 String::new(),
                                 true,
                                 Some(notice),
+                                finish_gate,
                             );
                             return Ok(full_reply);
                         }
                         full_reply.push_str(&delta);
-                        emit_chat_delta(app, target_window, request_id, delta.clone(), false, None);
-                        mirror_delta_to_bubble(app, target_window, pet_id, request_id, delta, false, None);
+                        push_chat_delta(app, target_window, pet_id, request_id, delta);
                     }
                 }
             }
@@ -1318,13 +1464,15 @@ async fn execute_chat_request(
                 // 只要已经收到正文就按正常结束处理，避免把完整回复整段丢弃；仅在空回复时才报错。
                 if full_reply.trim().is_empty() {
                     let msg = "流式响应未正常结束，连接提前中断".to_string();
-                    emit_chat_delta(
+                    finish_chat_stream_once(
                         app,
                         target_window,
+                        pet_id,
                         request_id,
                         String::new(),
                         true,
                         Some(msg.clone()),
+                        finish_gate,
                     );
                     return Err(msg);
                 }
@@ -1341,18 +1489,29 @@ async fn execute_chat_request(
         {
             Ok(ReadBodyOutcome::Completed(bytes)) => bytes,
             Ok(ReadBodyOutcome::Cancelled) => {
-                emit_chat_delta(app, target_window, request_id, String::new(), true, None);
+                finish_chat_stream_once(
+                    app,
+                    target_window,
+                    pet_id,
+                    request_id,
+                    String::new(),
+                    true,
+                    None,
+                    finish_gate,
+                );
                 return Ok(String::new());
             }
             Err(err) => {
                 let msg = sanitize_error_message(&format!("读取大模型响应失败: {err}"), api_key);
-                emit_chat_delta(
+                finish_chat_stream_once(
                     app,
                     target_window,
+                    pet_id,
                     request_id,
                     String::new(),
                     true,
                     Some(msg.clone()),
+                    finish_gate,
                 );
                 return Err(msg);
             }
@@ -1363,66 +1522,85 @@ async fn execute_chat_request(
             let json_val: Value = match serde_json::from_str(&body) {
                 Ok(val) => val,
                 Err(err) => {
-                    let msg = sanitize_error_message(&format!("解析大模型响应 JSON 失败: {err}"), api_key);
-                    emit_chat_delta(
+                    let msg = sanitize_error_message(
+                        &format!("解析大模型响应 JSON 失败: {err}"),
+                        api_key,
+                    );
+                    finish_chat_stream_once(
                         app,
                         target_window,
+                        pet_id,
                         request_id,
                         String::new(),
                         true,
                         Some(msg.clone()),
+                        finish_gate,
                     );
                     return Err(msg);
                 }
             };
             if let Some(err_msg) = extract_json_error_message(&json_val) {
                 let msg = sanitize_error_message(&format!("接口返回错误：{err_msg}"), api_key);
-                emit_chat_delta(
+                finish_chat_stream_once(
                     app,
                     target_window,
+                    pet_id,
                     request_id,
                     String::new(),
                     true,
                     Some(msg.clone()),
+                    finish_gate,
                 );
                 return Err(msg);
             }
             let content = match extract_non_stream_content(&json_val) {
                 Ok(c) => c,
                 Err(err) => {
-                    emit_chat_delta(
+                    finish_chat_stream_once(
                         app,
                         target_window,
+                        pet_id,
                         request_id,
                         String::new(),
                         true,
                         Some(err.clone()),
+                        finish_gate,
                     );
                     return Err(err);
                 }
             };
             if content.len() > MAX_STREAM_REPLY_BYTES {
                 let msg = "模型单次回复超出 128 KB 上限".to_string();
-                emit_chat_delta(
+                finish_chat_stream_once(
                     app,
                     target_window,
+                    pet_id,
                     request_id,
                     String::new(),
                     true,
                     Some(msg.clone()),
+                    finish_gate,
                 );
                 return Err(msg);
             }
             if !content.is_empty() {
                 full_reply.push_str(&content);
-                emit_chat_delta(app, target_window, request_id, content.clone(), false, None);
-                mirror_delta_to_bubble(app, target_window, pet_id, request_id, content, false, None);
+                push_chat_delta(app, target_window, pet_id, request_id, content);
             }
         }
     }
 
-    emit_chat_delta(app, target_window, request_id, String::new(), true, None);
-    mirror_delta_to_bubble(app, target_window, pet_id, request_id, String::new(), true, None);
+    // 正常结束的唯一收尾点：请求窗口与桌面气泡按同一份终止状态一起结束
+    finish_chat_stream_once(
+        app,
+        target_window,
+        pet_id,
+        request_id,
+        String::new(),
+        true,
+        None,
+        finish_gate,
+    );
     Ok(full_reply)
 }
 
@@ -1489,10 +1667,12 @@ pub async fn test_llm_connection(
         request = request.bearer_auth(&effective_key);
     }
 
-    let response = request
-        .send()
-        .await
-        .map_err(|err| sanitize_error_message(&format!("连接测试失败: {}", err.without_url()), &effective_key))?;
+    let response = request.send().await.map_err(|err| {
+        sanitize_error_message(
+            &format!("连接测试失败: {}", err.without_url()),
+            &effective_key,
+        )
+    })?;
 
     let status = response.status();
     let body_bytes = match read_body_limited_cancellable(
@@ -1519,11 +1699,16 @@ pub async fn test_llm_connection(
     let body = String::from_utf8_lossy(&body_bytes);
 
     if !status.is_success() {
-        return Err(extract_api_error_message(&body, status.as_u16(), &effective_key));
+        return Err(extract_api_error_message(
+            &body,
+            status.as_u16(),
+            &effective_key,
+        ));
     }
 
-    let json_val: Value = serde_json::from_str(&body)
-        .map_err(|err| sanitize_error_message(&format!("解析测试响应 JSON 失败: {err}"), &effective_key))?;
+    let json_val: Value = serde_json::from_str(&body).map_err(|err| {
+        sanitize_error_message(&format!("解析测试响应 JSON 失败: {err}"), &effective_key)
+    })?;
     if let Some(err_msg) = extract_json_error_message(&json_val) {
         return Err(sanitize_error_message(
             &format!("接口返回错误：{err_msg}"),
@@ -1549,11 +1734,12 @@ pub async fn test_llm_connection(
 mod tests {
     use super::{
         build_chat_payload_messages, build_single_message_value, compose_screen_view_system_prompt,
-        extract_non_stream_content, is_plain_base64, normalize_chat_completions_url,
-        sanitize_error_message, should_emit_reply_bubble, should_mirror_to_bubble,
-        summarize_reply_for_bubble,
-        ChatImagePayload, ChatRequestMessage, LlmChatState, RegisterTokenResult, SseEventOutcome,
-        SseFrameDecoder, MAX_EARLY_CANCELS, MAX_INPUT_BYTES, SCREEN_VIEW_INSTRUCTION,
+        enforce_screen_view_authorization, extract_non_stream_content, is_plain_base64,
+        normalize_chat_completions_url, plan_chat_finish, sanitize_error_message,
+        should_emit_reply_bubble, should_mirror_to_bubble, summarize_reply_for_bubble,
+        ChatFinishPlan, ChatImagePayload, ChatRequestMessage, LlmChatState, RegisterTokenResult,
+        SseEventOutcome, SseFrameDecoder, MAX_EARLY_CANCELS, MAX_INPUT_BYTES,
+        SCREEN_VIEW_INSTRUCTION,
     };
     use serde_json::json;
 
@@ -1594,7 +1780,8 @@ mod tests {
         let mut decoder = SseFrameDecoder::default();
 
         // 跨块发送带多行 data 的单个事件（甚至拆分 UTF-8 字节）
-        let event1 = b"event: message\r\ndata: {\"choices\":[{\"delta\":\r\ndata: {\"content\":\"\xE4\xBD";
+        let event1 =
+            b"event: message\r\ndata: {\"choices\":[{\"delta\":\r\ndata: {\"content\":\"\xE4\xBD";
         let event1_rest = b"\xA0\xE5\xA5\xBD\"}}]}\r\n\r\n";
         assert!(decoder.push_bytes(event1).unwrap().is_empty());
         assert_eq!(
@@ -1683,7 +1870,9 @@ mod tests {
             }],
         };
         let value = build_single_message_value(&ok_message).expect("合法图片应构建成功");
-        let parts = value["content"].as_array().expect("图片消息 content 应为数组");
+        let parts = value["content"]
+            .as_array()
+            .expect("图片消息 content 应为数组");
         assert_eq!(parts.len(), 2);
         assert_eq!(parts[0]["type"], "text");
         assert_eq!(parts[0]["text"], "看看我的屏幕上是什么");
@@ -1851,5 +2040,33 @@ mod tests {
         assert!(!should_mirror_to_bubble("main"));
         assert!(!should_mirror_to_bubble("settings"));
         assert!(!should_mirror_to_bubble(""));
+    }
+
+    #[test]
+    fn chat_finish_plan_covers_request_window_and_bubble() {
+        // chat 窗口：请求窗口与桌面气泡两条通道都必须收到收尾，否则气泡卡在「镜像进行中」
+        assert_eq!(
+            plan_chat_finish("chat"),
+            ChatFinishPlan {
+                to_request_window: true,
+                to_bubble: true,
+            }
+        );
+
+        // main 窗口自己发起的对话只发请求窗口，镜像会让气泡内容翻倍
+        assert_eq!(
+            plan_chat_finish("main"),
+            ChatFinishPlan {
+                to_request_window: true,
+                to_bubble: false,
+            }
+        );
+
+        // settings 与空串不属于对话窗口，同样只走请求窗口通道
+        for label in ["settings", ""] {
+            let plan = plan_chat_finish(label);
+            assert!(plan.to_request_window, "{label} 仍以请求窗口作为收尾通道");
+            assert!(!plan.to_bubble, "{label} 不应把收尾镜像给桌面气泡");
+        }
     }
 }
