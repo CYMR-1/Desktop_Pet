@@ -73,6 +73,8 @@ struct PetWindowInner {
     rects: Arc<Vec<InteractiveRect>>,
     /// 角色实际轮廓在窗口内的逻辑区域（由前端按 alpha 包围盒上报），用于碰撞与贴边
     visual_bounds: Option<InteractiveRect>,
+    /// 当前可见内容（角色 + 气泡聊天界面 / 右键菜单）的并集区域，用于窗口夹紧
+    content_bounds: Option<InteractiveRect>,
     passthrough_locked: bool,
     dragging: bool,
     menu_open: bool,
@@ -103,6 +105,7 @@ impl PetWindowState {
             inner: Mutex::new(PetWindowInner {
                 rects: Arc::new(Vec::new()),
                 visual_bounds: None,
+                content_bounds: None,
                 passthrough_locked,
                 dragging: false,
                 menu_open: false,
@@ -128,6 +131,7 @@ impl PetWindowState {
         guard.rects = Arc::new(Vec::new());
         // 尺寸变化后旧的可视区域坐标已失效，清空并由前端按新布局重新上报
         guard.visual_bounds = None;
+        guard.content_bounds = None;
         guard.last_cursor_ignored = None;
         guard.passthrough_locked
     }
@@ -178,6 +182,15 @@ impl PetWindowState {
             Err(poisoned) => poisoned.into_inner(),
         };
         guard.visual_bounds.clone()
+    }
+
+    /// 获取当前可见内容并集区域（角色 + 气泡聊天界面 / 右键菜单），用于窗口夹紧
+    pub fn snapshot_content_bounds(&self) -> Option<InteractiveRect> {
+        let guard = match self.inner.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.content_bounds.clone()
     }
 }
 
@@ -496,10 +509,10 @@ fn clamp_window_position_inner(window: &WebviewWindow) -> Result<(), String> {
         height: area.size.height,
     };
     let state = window.state::<PetWindowState>();
-    let logical_bounds = state.snapshot_visual_bounds();
+    let content_bounds = state.snapshot_content_bounds();
 
-    // 有角色轮廓时以轮廓为夹紧基准（透明留白允许越界），否则回退到整窗可见内容尺寸
-    let (clamped_x, clamped_y) = if let Some(bounds) = logical_bounds {
+    // 有可见内容并集时以它为夹紧基准（透明留白允许越界），否则回退到整窗可见内容尺寸
+    let (clamped_x, clamped_y) = if let Some(bounds) = content_bounds {
         let mapping = resolve_visual_mapping(window, scale, bounds)?;
         let inner_size = window.inner_size().map_err(|err| err.to_string())?;
         let (visual_x, visual_y) = clamp_window_by_visual(
@@ -574,10 +587,15 @@ fn apply_main_window_scale(window: &WebviewWindow, scale: f64, bubble_chat_open:
             }
         }
     }
-    // 尺寸变化后旧的轮廓坐标已失效：先清空，再用整窗基准夹紧，随后由前端上报新轮廓再精调
+    // 尺寸变化后旧的轮廓 / 内容坐标已失效：先清空。
+    // 若此前存在可见内容并集，则不做整窗夹紧（否则会把贴边角色往屏幕内拽），
+    // 交由前端按新布局重新上报后夹紧；否则回退整窗夹紧保证窗口不越界。
     let state = window.state::<PetWindowState>();
+    let had_content_bounds = state.snapshot_content_bounds().is_some();
     let passthrough_locked = state.invalidate_rects_on_resize();
-    let _ = clamp_window_position_inner(window);
+    if !had_content_bounds {
+        let _ = clamp_window_position_inner(window);
+    }
 
     if !passthrough_locked && window.set_ignore_cursor_events(false).is_ok() {
         state.set_last_cursor_ignored(Some(false));
@@ -957,6 +975,38 @@ fn update_pet_visual_bounds(
         Err(poisoned) => poisoned.into_inner(),
     };
     guard.visual_bounds = match bounds {
+        Some(rect)
+            if rect.x.is_finite()
+                && rect.y.is_finite()
+                && rect.width.is_finite()
+                && rect.height.is_finite()
+                && rect.width > 0.0
+                && rect.height > 0.0 =>
+        {
+            Some(rect)
+        }
+        _ => None,
+    };
+    Ok(())
+}
+
+/// 更新当前可见内容并集区域（角色 + 气泡聊天界面 / 右键菜单），用于窗口夹紧
+///
+/// 与角色轮廓分开上报：贴边允许窗口透明留白越界，但展开的聊天界面 / 菜单
+/// 必须完整留在工作区内，否则会被屏幕边缘裁掉。普通台词浮层不计入并集，
+/// 避免宠物贴边说话时被反复往屏幕内推。
+#[tauri::command]
+fn update_window_content_bounds(
+    bounds: Option<InteractiveRect>,
+    window: WebviewWindow,
+    state: State<'_, PetWindowState>,
+) -> Result<(), String> {
+    ensure_window_label(&window, &["main"])?;
+    let mut guard = match state.inner.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    guard.content_bounds = match bounds {
         Some(rect)
             if rect.x.is_finite()
                 && rect.y.is_finite()
@@ -2092,9 +2142,11 @@ pub fn run() {
 
                 let restored = if initial_settings.remember_position {
                     if let (Some(x), Some(y)) = (initial_settings.last_x, initial_settings.last_y) {
+                        // 仅恢复坐标，不在此处按整窗尺寸夹紧：
+                        // 贴边位置允许透明留白越界，用整窗夹紧会把角色往屏幕内拽；
+                        // 前端加载后会按角色轮廓 / 可见内容并集重新夹紧。
                         let _ =
                             window.set_position(Position::Physical(PhysicalPosition::new(x, y)));
-                        let _ = clamp_window_position_inner(&window);
                         true
                     } else {
                         false
@@ -2118,6 +2170,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             update_interactive_rects,
             update_pet_visual_bounds,
+            update_window_content_bounds,
             set_dragging_state,
             set_context_menu_open,
             set_bubble_chat_open,

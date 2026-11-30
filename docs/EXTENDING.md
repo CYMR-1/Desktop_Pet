@@ -57,7 +57,8 @@ src/assets/pets/example_pet/
 ├── drag.webp    # 可选：左键拖拽拎起贴图
 ├── happy.webp   # 可选：点击互动开心贴图
 ├── sleep.webp   # 可选：无操作自动打盹贴图
-└── angry.webp   # 可选：连续点击触发的生气贴图
+├── angry.webp   # 可选：连续点击触发的生气贴图
+└── dock.webp    # 可选：贴边停靠姿态（缺省回退 idle）
 ```
 
 > **素材格式约定**：界面用图统一使用 WebP，禁止新增 PNG / GIF 贴图（Tauri 打包必需的 `src-tauri/icons/` 图标除外）。手头只有 PNG / GIF 时，用项目脚本转换（`.venv` 需安装 Pillow）：

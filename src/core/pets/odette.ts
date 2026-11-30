@@ -10,6 +10,8 @@ export const ODETTE_ASSET_BUNDLE: PetAssetBundle = {
     happy: { src: resolvePetAssetUrl("pets/odette/happy.webp"), alt: "奥黛塔谢幕" },
     // 摸头暂以谢幕表情作占位（后续可替换为专属 pat.webp，无需改代码）
     pat: { src: resolvePetAssetUrl("pets/odette/happy.webp"), alt: "奥黛塔被摸头" },
+    // 贴边停靠占位图（由用户提供的文字占位素材转换而来）
+    dock: { src: resolvePetAssetUrl("pets/odette/dock.webp"), alt: "奥黛塔贴边停靠" },
   },
   lines: {
     idle: ["清淡饮食，保持优雅的日常作息。", "今天也要注意休息与饮水哦。"],

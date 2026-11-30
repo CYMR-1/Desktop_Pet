@@ -12,6 +12,8 @@ export const HUTAO_ASSET_BUNDLE: PetAssetBundle = {
     angry: { src: resolvePetAssetUrl("pets/hutao/angry.webp"), alt: "胡桃生气" },
     // 摸头暂以开心表情作占位（后续可替换为专属 pat.webp，无需改代码）
     pat: { src: resolvePetAssetUrl("pets/hutao/happy.webp"), alt: "胡桃被摸头" },
+    // 贴边停靠占位图（由用户提供的文字占位素材转换而来）
+    dock: { src: resolvePetAssetUrl("pets/hutao/dock.webp"), alt: "胡桃贴边停靠" },
   },
   lines: {
     idle: ["太阳出来喽，今天也要精神满满！", "需要本堂主帮忙看看桌面吗？"],

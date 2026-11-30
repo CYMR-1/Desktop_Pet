@@ -12,6 +12,8 @@ export const AEMEATH_ASSET_BUNDLE: PetAssetBundle = {
     angry: { src: resolvePetAssetUrl("pets/aemeath/angry.webp"), alt: "爱弥斯生气" },
     // 摸头暂以开心表情作占位（后续可替换为专属 pat.webp，无需改代码）
     pat: { src: resolvePetAssetUrl("pets/aemeath/happy.webp"), alt: "爱弥斯被摸头" },
+    // 贴边停靠占位图（由用户提供的文字占位素材转换而来）
+    dock: { src: resolvePetAssetUrl("pets/aemeath/dock.webp"), alt: "爱弥斯贴边停靠" },
   },
   lines: {
     idle: [

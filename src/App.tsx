@@ -81,6 +81,7 @@ import {
   togglePetVisibility,
   updateInteractiveRects,
   updatePetVisualBounds,
+  updateWindowContentBounds,
 } from "./core/windowController";
 
 const DRAG_THRESHOLD_PX = 5;
@@ -119,6 +120,24 @@ function toInteractiveRect(element: HTMLElement | null): InteractiveRect | null 
     width: rect.width + HIT_AREA_PADDING_PX * 2,
     height: rect.height + HIT_AREA_PADDING_PX * 2,
   };
+}
+
+/** 合并多个矩形为最小包围矩形（用于窗口夹紧的可见内容并集） */
+function unionRects(rects: InteractiveRect[]): InteractiveRect | null {
+  if (rects.length === 0) {
+    return null;
+  }
+  let left = Number.POSITIVE_INFINITY;
+  let top = Number.POSITIVE_INFINITY;
+  let right = Number.NEGATIVE_INFINITY;
+  let bottom = Number.NEGATIVE_INFINITY;
+  for (const rect of rects) {
+    left = Math.min(left, rect.x);
+    top = Math.min(top, rect.y);
+    right = Math.max(right, rect.x + rect.width);
+    bottom = Math.max(bottom, rect.y + rect.height);
+  }
+  return { x: left, y: top, width: right - left, height: bottom - top };
 }
 
 function extractLatestTurnPreview(history: ChatMessage[]): {
@@ -294,6 +313,8 @@ export function App() {
   const petMaskCacheRef = useRef<Map<string, PetAlphaMask | null>>(new Map());
   /** 上一次上报给后端的角色可视区域，用于去重 */
   const lastVisualBoundsRef = useRef<PetMaskRect | null>(null);
+  /** 上一次上报给后端的可见内容并集，用于去重 */
+  const lastContentBoundsRef = useRef<InteractiveRect | null>(null);
   /** 当前贴图是否镜像显示（遮罩坐标需要同步翻转） */
   const petFlippedRef = useRef(false);
 
@@ -701,19 +722,24 @@ export function App() {
         mask && imageBox
           ? buildPetMaskRects(mask, imageBox, petFlippedRef.current)
           : [];
+      const petFallbackRect = toInteractiveRect(petRef.current);
       const petRects: InteractiveRect[] =
         maskRects.length > 0
           ? maskRects
-          : [toInteractiveRect(petRef.current)].filter(
-              (rect): rect is InteractiveRect => rect !== null
-            );
+          : petFallbackRect
+            ? [petFallbackRect]
+            : [];
+
+      const bubbleRect = toInteractiveRect(bubbleRef.current);
+      const menuRect = toInteractiveRect(menuRef.current);
+      // 收起层覆盖整窗：仅在气泡聊天展开时存在，用于承接「点空白处关闭」的点击
+      const dismissRect = toInteractiveRect(dismissLayerRef.current);
 
       const rects = [
         ...petRects,
-        toInteractiveRect(bubbleRef.current),
-        toInteractiveRect(menuRef.current),
-        // 收起层覆盖整窗：仅在气泡聊天展开时存在，用于承接「点空白处关闭」的点击
-        toInteractiveRect(dismissLayerRef.current),
+        bubbleRect,
+        menuRect,
+        dismissRect,
       ].filter((rect): rect is InteractiveRect => rect !== null);
 
       void updateInteractiveRects(rects).catch(() => {
@@ -737,18 +763,45 @@ export function App() {
 
       if (boundsChanged) {
         lastVisualBoundsRef.current = visualBounds;
-        void updatePetVisualBounds(visualBounds)
+        void updatePetVisualBounds(visualBounds).catch(() => {
+          // 轮廓上报失败时后端回退整窗尺寸，下一帧会重试
+        });
+      }
+
+      // 可见内容并集（角色 + 气泡聊天界面 / 右键菜单）用于窗口夹紧：
+      // 贴边允许透明留白越界，但展开的聊天界面与菜单必须完整留在工作区内。
+      // 普通台词气泡是临时浮层，不计入并集，避免宠物在边缘说话时被反复往屏幕内推。
+      const contentBounds = unionRects(
+        [
+          visualBounds ?? petFallbackRect,
+          bubbleChatOpenRef.current ? bubbleRect : null,
+          menuRect,
+        ].filter((rect): rect is InteractiveRect => rect !== null)
+      );
+      const previousContent = lastContentBoundsRef.current;
+      const contentChanged =
+        contentBounds === null
+          ? previousContent !== null
+          : previousContent === null ||
+            Math.abs(previousContent.x - contentBounds.x) > 0.5 ||
+            Math.abs(previousContent.y - contentBounds.y) > 0.5 ||
+            Math.abs(previousContent.width - contentBounds.width) > 0.5 ||
+            Math.abs(previousContent.height - contentBounds.height) > 0.5;
+
+      if (contentChanged) {
+        lastContentBoundsRef.current = contentBounds;
+        void updateWindowContentBounds(contentBounds)
           .then(() => {
-            // 轮廓变化（缩放 / 气泡展开 / 换状态）后按新基准重新夹紧；
+            // 内容变化（气泡展开 / 收起、状态切换、缩放）后按并集区域夹紧；
             // 拖拽与漫步由各自流程负责，避免抢写坐标
             if (!isDraggingRef.current && stateRef.current !== "walk") {
               void clampWindowPosition().catch(() => {
-                // 夹紧失败不影响后续上报
+                // 夹紧失败不影响后续交互
               });
             }
           })
           .catch(() => {
-            // 轮廓上报失败时后端回退整窗尺寸，下一帧会重试
+            // 上报失败时后端回退整窗尺寸，下一帧会重试
           });
       }
     });

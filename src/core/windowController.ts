@@ -165,6 +165,19 @@ export async function updatePetVisualBounds(bounds: InteractiveRect | null): Pro
   await invoke("update_pet_visual_bounds", { bounds });
 }
 
+/**
+ * 上报当前可见内容并集（角色 + 气泡 / 菜单）
+ *
+ * 窗口夹紧以该并集为基准：贴边允许窗口透明留白越界，但气泡聊天与右键菜单
+ * 必须完整留在工作区内；与角色轮廓分开上报，避免夹紧时把贴边角色往屏幕内拽。
+ */
+export async function updateWindowContentBounds(bounds: InteractiveRect | null): Promise<void> {
+  if (!isTauriRuntime()) {
+    return;
+  }
+  await invoke("update_window_content_bounds", { bounds });
+}
+
 /** 同步拖拽状态给 Rust 后端，防止拖拽过程中切换鼠标穿透 */
 export async function setDraggingState(dragging: boolean): Promise<void> {
   if (!isTauriRuntime()) {
