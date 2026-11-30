@@ -12,6 +12,7 @@ import {
   subscribeChatHistory,
 } from "./core/chatHistory";
 import { getPetAsset, getPetProfile, pickProactiveLine, shouldFlipForWalk } from "./core/petRegistry";
+import { type MenuAnchorRect, type MenuPanelSide } from "./core/menuLayout";
 import {
   buildPetMaskRects,
   isPointInPetMask,
@@ -50,6 +51,7 @@ import {
   clampWindowPosition,
   exitApp,
   getSettings,
+  getContextMenuPlacement,
   getSystemDoubleClickMs,
   isPrimaryMouseButtonDown,
   isTauriRuntime,
@@ -259,6 +261,46 @@ export function App() {
    * 为 null 表示尚未拿到布局：此时不渲染菜单，避免菜单先盖住角色再跳位。
    */
   const [menuLayout, setMenuLayout] = useState<ContextMenuLayout | null>(null);
+
+  /** 舞台根元素：右键菜单的「让位内边距」需要绕过 React 状态、同步写到它上面 */
+  const stageRef = useRef<HTMLElement | null>(null);
+
+  /**
+   * 把「右键菜单让位规则」写入舞台内联样式
+   *
+   * 内边距由视口宽度推导（`100vw - 未展开菜单时的窗口宽度`）：窗口尺寸变化时浏览器会在
+   * **同一次布局**里重算内边距，因此角色在屏幕上不会出现「先位移再回弹」的抖动。
+   * 这里刻意用内联样式而非 React 状态，保证它能在窗口扩宽之前同步生效。
+   */
+  const applyMenuPanelToStage = useCallback((side: MenuPanelSide, nominalWidth: number) => {
+    const stage = stageRef.current;
+    if (!stage) {
+      return;
+    }
+    stage.style.removeProperty("padding-right");
+    stage.style.removeProperty("padding-left");
+    stage.style.removeProperty("--pet-region-width");
+    if (side === "none" || nominalWidth <= 0) {
+      return;
+    }
+    stage.style.setProperty("--pet-region-width", `${nominalWidth}px`);
+    const rule = "calc(12px + max(0px, 100vw - var(--pet-region-width)))";
+    if (side === "right") {
+      stage.style.paddingRight = rule;
+    } else {
+      stage.style.paddingLeft = rule;
+    }
+  }, []);
+
+  /** 读取角色当前可见轮廓（窗口内逻辑像素），供右键菜单紧贴角色摆放 */
+  const resolvePetAnchorRect = useCallback((): MenuAnchorRect | null => {
+    const bounds = lastVisualBoundsRef.current;
+    if (bounds) {
+      return { left: bounds.x, width: bounds.width };
+    }
+    const fallback = layoutBoxToInteractiveRect(measureLayoutBox(petRef.current));
+    return fallback ? { left: fallback.x, width: fallback.width } : null;
+  }, []);
 
   const {
     petId,
@@ -1501,30 +1543,56 @@ export function App() {
   useEffect(() => {
     if (!menuState.open) {
       setMenuLayout(null);
-      // 收起时后端会把菜单面板占用的窗口净空还原（角色位置保持不变）
-      void setContextMenuOpen(false).catch(() => {
-        // 恢复失败最多让窗口多留一块透明区域，关闭菜单本身不受影响
-      });
+      // 收起顺序很关键：先清掉菜单渲染，再让后端收缩窗口。
+      // 让位内边距由视口宽度推导，窗口一缩小它就自动归零（同一次布局完成），
+      // 最后再清掉内联样式即可，全程角色不会位移。
+      void (async () => {
+        try {
+          await setContextMenuOpen(false);
+        } catch {
+          // 收缩失败最多让窗口多留一块透明区域，关闭菜单本身不受影响
+        } finally {
+          applyMenuPanelToStage("none", 0);
+        }
+      })();
       return;
     }
 
     let disposed = false;
     let unlistenBlur: () => void = () => {};
 
-    // 先让后端在角色旁边腾出菜单净空，拿到菜单应放置的侧向后再渲染菜单，
-    // 避免菜单先按旧窗口尺寸出现、随后又被重新定位造成的闪动与遮挡。
-    void setContextMenuOpen(true)
-      .then((layout) => {
-        if (!disposed) {
-          setMenuLayout(layout);
+    // 打开顺序同样关键：
+    // 1) 先向后端查询「菜单该放哪一侧 + 未展开时的窗口宽度」（纯查询，不改窗口）；
+    // 2) 立刻把让位内边距写进 DOM —— 此刻窗口还没变宽，内边距仍为 0，角色不动；
+    // 3) 再触发扩窗 —— 浏览器在同一次布局里按新视口宽度补齐内边距，与窗口位移互相抵消；
+    // 4) 最后渲染菜单（此时净空已经存在，菜单不会先出现再跳位或被裁切）。
+    void (async () => {
+      try {
+        const placement = await getContextMenuPlacement();
+        if (disposed) {
+          return;
         }
-      })
-      .catch(() => {
+        applyMenuPanelToStage(placement.side, placement.nominalWidth);
+        await setContextMenuOpen(true);
+        if (disposed) {
+          // 期间菜单已被关闭：立刻把净空收回去，避免窗口卡在展开状态
+          try {
+            await setContextMenuOpen(false);
+          } catch {
+            // 忽略：窗口大小最多多留一块透明区域
+          }
+          applyMenuPanelToStage("none", 0);
+          return;
+        }
+        setMenuLayout({ side: placement.side, panelWidth: placement.panelWidth });
+      } catch {
         if (!disposed) {
           // 后端不可用时退回「按光标位置显示」的旧行为
+          applyMenuPanelToStage("none", 0);
           setMenuLayout({ side: "none", panelWidth: 0 });
         }
-      });
+      }
+    })();
 
     const handleGlobalPointerDown = (event: PointerEvent) => {
       if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
@@ -1569,7 +1637,7 @@ export function App() {
       window.removeEventListener("blur", handleWindowBlur);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
-  }, [closeMenu, menuState.open]);
+  }, [applyMenuPanelToStage, closeMenu, menuState.open]);
 
   /** 取消尚未结算的双击（开始拖拽、打开菜单或聊天时优先响应更明确的交互） */
   const cancelPendingDoubleClick = () => {
@@ -2094,7 +2162,6 @@ export function App() {
     "--accent-hover": profile.theme.accentHover,
     "--accent-soft": profile.theme.accentSoft,
     "--accent-border": profile.theme.accentBorder,
-    "--menu-panel-width": menuLayout ? `${menuLayout.panelWidth}px` : "0px",
   } as CSSProperties;
 
   const effectiveFlipped =
@@ -2107,9 +2174,8 @@ export function App() {
 
   return (
     <main
-      className={`pet-stage ${bubbleChatOpen ? "is-bubble-chat-open" : ""} ${
-        menuLayout && menuLayout.side !== "none" ? `is-menu-panel-${menuLayout.side}` : ""
-      }`}
+      ref={stageRef}
+      className={`pet-stage ${bubbleChatOpen ? "is-bubble-chat-open" : ""}`}
       style={stageStyle}
       onContextMenu={(event) => event.preventDefault()}
     >
@@ -2164,6 +2230,7 @@ export function App() {
         y={menuState.y}
         panelSide={menuLayout?.side ?? "none"}
         panelWidth={menuLayout?.panelWidth ?? 0}
+        getPetRect={resolvePetAnchorRect}
         currentPetId={petId}
         alwaysOnTop={alwaysOnTop}
         passthroughLocked={passthroughLocked}

@@ -1,5 +1,5 @@
 import { forwardRef, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { resolveMenuPosition, type MenuPanelSide } from "../core/menuLayout";
+import { resolveMenuPosition, type MenuAnchorRect, type MenuPanelSide } from "../core/menuLayout";
 import {
   PET_CATEGORIES,
   getCategoryCounts,
@@ -16,6 +16,8 @@ interface PetContextMenuProps {
   panelSide: MenuPanelSide;
   /** 面板横向净空（逻辑像素） */
   panelWidth: number;
+  /** 读取角色当前可见轮廓（窗口内逻辑像素），用于让菜单紧贴角色摆放 */
+  getPetRect: () => MenuAnchorRect | null;
   currentPetId: PetId;
   alwaysOnTop: boolean;
   passthroughLocked: boolean;
@@ -50,7 +52,8 @@ function computeMenuPosition(
   width: number,
   height: number,
   panelSide: MenuPanelSide,
-  panelWidth: number
+  panelWidth: number,
+  petRect: MenuAnchorRect | null
 ): { left: number; top: number } {
   return resolveMenuPosition({
     cursorX: x,
@@ -61,6 +64,7 @@ function computeMenuPosition(
     viewportHeight: window.innerHeight,
     panelSide,
     panelWidth,
+    petRect,
   });
 }
 
@@ -73,6 +77,7 @@ export const PetContextMenu = forwardRef<HTMLDivElement, PetContextMenuProps>(
       y,
       panelSide,
       panelWidth,
+      getPetRect,
       currentPetId,
       alwaysOnTop,
       passthroughLocked,
@@ -153,7 +158,8 @@ export const PetContextMenu = forwardRef<HTMLDivElement, PetContextMenuProps>(
       MENU_ESTIMATED_WIDTH,
       MENU_ESTIMATED_HEIGHT,
       panelSide,
-      panelWidth
+      panelWidth,
+      getPetRect()
     );
     const displayPos =
       measuredPos &&
@@ -175,7 +181,15 @@ export const PetContextMenu = forwardRef<HTMLDivElement, PetContextMenuProps>(
       }
       const width = node.offsetWidth || MENU_ESTIMATED_WIDTH;
       const height = node.offsetHeight || MENU_ESTIMATED_HEIGHT;
-      const next = computeMenuPosition(x, y, width, height, panelSide, panelWidth);
+      const next = computeMenuPosition(
+        x,
+        y,
+        width,
+        height,
+        panelSide,
+        panelWidth,
+        getPetRect()
+      );
       setMeasuredPos((prev) => {
         if (
           prev &&
@@ -201,7 +215,7 @@ export const PetContextMenu = forwardRef<HTMLDivElement, PetContextMenuProps>(
           top: next.top,
         };
       });
-    }, [open, x, y, view, selectedCategory, panelSide, panelWidth]);
+    }, [open, x, y, view, selectedCategory, panelSide, panelWidth, getPetRect]);
 
     // 布局坐标或子视图变化后立即同步穿透热区
     useLayoutEffect(() => {

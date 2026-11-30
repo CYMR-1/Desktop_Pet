@@ -42,7 +42,7 @@ const MIN_WINDOW_HEIGHT: f64 = 330.0;
 const BUBBLE_CHAT_MIN_WIDTH: f64 = 280.0;
 const BUBBLE_CHAT_EXTRA_HEIGHT: f64 = 110.0;
 /// 右键菜单展开时在角色旁边新增的横向净空（逻辑像素）：菜单本体 192 宽 + 两侧留白
-const MENU_PANEL_WIDTH: f64 = 208.0;
+const MENU_PANEL_WIDTH: f64 = 192.0;
 /// 右键菜单展开时的最小窗口高度（逻辑像素）：让主菜单不需要滚动即可完整显示
 const MENU_PANEL_MIN_HEIGHT: f64 = 392.0;
 /// 判断某一侧是否「放得下面板」时预留的安全边距（逻辑像素）
@@ -735,20 +735,28 @@ fn apply_main_window_scale(window: &WebviewWindow, scale: f64, bubble_chat_open:
     let old_size = window.outer_size().ok();
     let (width, height) =
         compute_main_window_logical_size(scale, bubble_chat_open, menu_panel_width, menu_min_height);
-    let _ = window.set_size(Size::Logical(LogicalSize::new(width, height)));
-    if let (Some(pos), Some(old_sz)) = (old_pos, old_size) {
-        if let Ok(new_sz) = window.outer_size() {
-            let (next_x, next_y) = compute_menu_resize_position(
-                pos.x,
-                pos.y,
-                (old_sz.width, old_sz.height),
-                (new_sz.width, new_sz.height),
-                menu_panel_side,
-            );
-            if next_x != pos.x || next_y != pos.y {
-                let _ = window.set_position(Position::Physical(PhysicalPosition::new(
-                    next_x, next_y,
-                )));
+
+    // 菜单净空路径（含收起）：位置与尺寸必须**一次性**下发。
+    // 「先改尺寸再移动」或「先移动再改尺寸」都会留下一个中间帧，
+    // 表现为角色在打开/关闭菜单的瞬间左右闪一下。
+    let resized_atomically =
+        menu_panel_side != MenuPanelSide::None && resize_window_atomically(window, width, height, menu_panel_side);
+    if !resized_atomically {
+        let _ = window.set_size(Size::Logical(LogicalSize::new(width, height)));
+        if let (Some(pos), Some(old_sz)) = (old_pos, old_size) {
+            if let Ok(new_sz) = window.outer_size() {
+                let (next_x, next_y) = compute_menu_resize_position(
+                    pos.x,
+                    pos.y,
+                    (old_sz.width, old_sz.height),
+                    (new_sz.width, new_sz.height),
+                    menu_panel_side,
+                );
+                if next_x != pos.x || next_y != pos.y {
+                    let _ = window.set_position(Position::Physical(PhysicalPosition::new(
+                        next_x, next_y,
+                    )));
+                }
             }
         }
     }
@@ -766,6 +774,46 @@ fn apply_main_window_scale(window: &WebviewWindow, scale: f64, bubble_chat_open:
         state.set_last_cursor_ignored(Some(false));
     }
     let _ = window.emit("pet:main-window-resized", ());
+}
+
+/// 以单次 `SetWindowPos` 同时下发位置与尺寸（消除中间帧）
+///
+/// 逻辑尺寸需按当前显示器 DPI 折算成物理像素；无法取得窗口几何信息时返回 `false`，
+/// 调用方退回「先尺寸后位置」的分步实现。
+fn resize_window_atomically(
+    window: &WebviewWindow,
+    width: f64,
+    height: f64,
+    side: MenuPanelSide,
+) -> bool {
+    let (Ok(pos), Ok(old_size)) = (window.outer_position(), window.outer_size()) else {
+        return false;
+    };
+    let dpi_scale = window.scale_factor().unwrap_or(1.0);
+    let safe_dpi = if dpi_scale.is_finite() && dpi_scale > 0.0 {
+        dpi_scale
+    } else {
+        1.0
+    };
+    let new_width = (width * safe_dpi).round().max(1.0) as i32;
+    let new_height = (height * safe_dpi).round().max(1.0) as i32;
+    let (next_x, next_y) = compute_menu_resize_position(
+        pos.x,
+        pos.y,
+        (old_size.width, old_size.height),
+        (new_width as u32, new_height as u32),
+        side,
+    );
+
+    if next_x == pos.x
+        && next_y == pos.y
+        && new_width == old_size.width as i32
+        && new_height == old_size.height as i32
+    {
+        return true;
+    }
+
+    game_compat::set_window_bounds_atomic(window, next_x, next_y, new_width, new_height)
 }
 
 /// 在单一写入互斥锁保护下更新配置、原子落盘、同步托盘/快捷键并广播脱敏配置
@@ -1285,6 +1333,21 @@ impl ContextMenuLayout {
     }
 }
 
+/// 右键菜单摆放预案（纯查询，不改变窗口）
+///
+/// 前端必须**先**拿到侧向与「未展开菜单时的窗口宽度」，把让位内边距提前写进 DOM，
+/// 再触发展开；这样窗口尺寸变化与内边距会在同一次布局中生效，角色不会位移。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextMenuPlacement {
+    /// 菜单面板所在侧：`left` / `right` / `none`
+    pub side: String,
+    /// 为菜单展开的横向净空（逻辑像素，`none` 时为 0）
+    pub panel_width: f64,
+    /// 未展开菜单时的窗口逻辑宽度（前端据此固定角色区域宽度）
+    pub nominal_width: f64,
+}
+
 /// 按当前显示器工作区的可用空间决定菜单面板展开侧（优先右侧，其次左侧）
 ///
 /// 同时计算窗口需要补到的高度：菜单约 370 逻辑像素高，而常态窗口只有 330，
@@ -1360,8 +1423,18 @@ fn collapse_menu_panel(app: &AppHandle, window: &WebviewWindow) {
         return;
     }
 
-    // 必须先把状态清成「未展开」之前的尺寸回收掉：apply 内部按面板侧固定对侧边缘，
-    // 这样角色在屏幕上的位置不会因为菜单收起而跳动。
+    // 关键顺序：先清空「面板宽度 / 高度下限」，让 apply 算出的目标尺寸回到常态；
+    // 但**保留** `menu_panel_side`，因为 apply 需要按旧面板侧固定对侧边缘，
+    // 否则窗口收缩时角色会横向跳动。apply 完成后再把侧向清掉。
+    {
+        let mut guard = match state.inner.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.menu_open = false;
+        guard.menu_panel_width = 0.0;
+        guard.menu_panel_min_height = 0.0;
+    }
     if panel_side != MenuPanelSide::None {
         apply_main_window_scale(window, scale, bubble_chat_open);
     }
@@ -1370,10 +1443,32 @@ fn collapse_menu_panel(app: &AppHandle, window: &WebviewWindow) {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     };
-    guard.menu_open = false;
     guard.menu_panel_side = MenuPanelSide::None;
-    guard.menu_panel_width = 0.0;
-    guard.menu_panel_min_height = 0.0;
+}
+
+/// 查询右键菜单摆放预案：菜单该放在角色哪一侧，以及未展开菜单时的窗口宽度
+#[tauri::command]
+fn get_context_menu_placement(
+    window: WebviewWindow,
+    state: State<'_, PetWindowState>,
+) -> Result<ContextMenuPlacement, String> {
+    ensure_window_label(&window, &["main"])?;
+    let (scale, bubble_chat_open) = {
+        let guard = match state.inner.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        (guard.settings.scale, guard.bubble_chat_open)
+    };
+
+    let (side, panel_width, _min_height) = resolve_menu_panel_layout(&window, scale);
+    let nominal_width = compute_main_window_logical_size(scale, bubble_chat_open, 0.0, 0.0).0;
+
+    Ok(ContextMenuPlacement {
+        side: side.as_str().to_string(),
+        panel_width,
+        nominal_width,
+    })
 }
 
 /// 同步右键菜单打开状态：打开时在角色旁边腾出菜单专属净空，并聚焦主窗口以便失焦自动关闭
@@ -2579,6 +2674,7 @@ pub fn run() {
             update_window_content_bounds,
             set_dragging_state,
             set_context_menu_open,
+            get_context_menu_placement,
             set_bubble_chat_open,
             set_passthrough_locked,
             set_always_on_top_enabled,

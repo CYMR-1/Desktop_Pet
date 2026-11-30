@@ -232,7 +232,11 @@ export const PET_ASSET_BUNDLES: Record<string, PetAssetBundle> = {
 - 视线跟随：`src-tauri/src/lib.rs` 的热区轮询（60ms）在光标靠近主窗口时广播 `pet:cursor-look`（`{ x, y, active }`，窗口内逻辑像素坐标，离开范围时补发一次 `active: false`）；`src/App.tsx` 订阅后以宠物头部为锚点归一化到 `-1 ~ 1`，写入 `.pet-hit-area` 的 `--gaze-x` / `--gaze-y`，最终由 `.pet-image` 的 `translate` 属性生效（与镜像翻转的 `transform` 互不覆盖）。浏览器预览模式没有后台轮询，自动退化为窗口内 `pointermove` 监听。
 - 像素级命中与轮廓碰撞：`src/core/petHitMask.ts` 加载当前状态贴图（`crossOrigin="anonymous"`，依赖 `petasset` 响应里的 `Access-Control-Allow-Origin`），读取 alpha 生成归一化网格，输出「命中矩形」与「内容包围盒」；`App.tsx` 通过 `update_interactive_rects` 上报只覆盖角色实体的热区，通过 `update_pet_visual_bounds` 上报轮廓矩形，Rust 端据此执行漫步触边、拖拽夹紧与归位（贴图留白允许越界）。贴图镜像显示时遮罩与包围盒同步水平翻转；视频（`.webm`）或遮罩计算失败时自动回退整块矩形与整窗尺寸。新增角色无需额外配置，遮罩按状态贴图自动生成。
 - 撞边行为：设置项 `edgeBehavior`（`bounce` / `dock`）决定漫步撞边后反弹还是进入 `dock` 贴边停靠；停靠台词通过 `lines.dock` 配置（缺省回退 idle），并有 3 分钟冷却。
-- 右键菜单净空（避免菜单遮挡角色）：`set_context_menu_open` 命令在打开菜单时按当前显示器工作区的可用空间，选一个能放下 `MENU_PANEL_WIDTH`（208 逻辑像素）的一侧（右侧优先），把主窗口向该侧扩展一块菜单专属净空，并用 `compute_menu_resize_position` 固定对侧边缘、底边不动——**角色在屏幕上的位置保持不变**。命令返回 `{ side, panelWidth }`，前端 `menuLayout.ts` 据此把菜单放进该净空、并给 `.pet-stage` 加对应侧内边距抵消角色位移；两侧都放不下时返回 `side: "none"` 退回「按光标位置显示」。关闭（含失焦 / 游戏兼容隐藏等被动路径）统一走 `collapse_menu_panel` 还原尺寸，菜单展开期间不落盘窗口坐标。
+- 右键菜单净空（避免菜单遮挡角色，且位置绝对稳定）：打开菜单分三步，顺序不可调换——
+  1. `get_context_menu_placement`（纯查询，不改窗口）按当前显示器工作区可用空间选一个能放下 `MENU_PANEL_WIDTH`（192 逻辑像素）的一侧（右侧优先），同时返回未展开时的窗口宽度 `nominalWidth`；
+  2. 前端把让位内边距**同步**写进舞台内联样式：`padding = calc(12px + max(0px, 100vw - var(--pet-region-width)))`。此刻窗口还没变宽，内边距仍为 0，角色不动；等 `set_context_menu_open` 扩窗时，浏览器会在**同一次布局**里按新视口宽度补齐内边距，与窗口位移互相抵消；
+  3. `set_context_menu_open` 用 `compute_menu_resize_position` 固定对侧边缘与底边，并通过 `game_compat::set_window_bounds_atomic`（单次 `SetWindowPos`）同时下发位置与尺寸，避免「先尺寸后位置」留下的中间帧；命令返回 `{ side, panelWidth }` 后前端才渲染菜单，菜单按 `core/menuLayout.ts` 紧贴角色轮廓（`MENU_PET_GAP = 6px`）摆放。
+  两侧都放不下时返回 `side: "none"` 退回「按光标位置显示」。关闭（含失焦 / 游戏兼容隐藏等被动路径）统一走 `collapse_menu_panel`：**先清空面板宽度、保留面板侧**，让窗口按常态尺寸原子收缩（角色不横向跳动），再清侧面状态；菜单展开期间不落盘窗口坐标。
 - 位置与夹紧不变量（改动窗口行为前务必遵守，详见 `docs/POSITION_DRIFT_AUDIT.md`）：
   1. 命中矩形、角色轮廓、可见内容并集一律用 **布局盒**（`measureLayoutBox`，基于 `offsetLeft/offsetTop/offsetWidth/offsetHeight`），**禁止**用 `getBoundingClientRect()`——它会把状态动画与视线位移算进去，导致几何每帧抖动、反复触发夹紧。
   2. 夹紧只允许叠加「越界位移量」，不得重算绝对坐标；内容在工作区内时修正量必须为 `(0, 0)`。

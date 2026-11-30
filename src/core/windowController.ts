@@ -16,6 +16,7 @@ import {
   type ChatRequestMessage,
   type CursorLookEvent,
   type ContextMenuLayout,
+  type ContextMenuPlacement,
   type GameCompatBehavior,
   type GameCompatChangedEvent,
   type InteractiveRect,
@@ -188,6 +189,19 @@ export async function setDraggingState(dragging: boolean): Promise<void> {
 }
 
 /** 同步右键菜单打开状态给 Rust 后端（打开时聚焦窗口以便点击外部失焦关闭） */
+/**
+ * 查询右键菜单的摆放预案（纯查询，不改变窗口）
+ *
+ * 前端必须先在窗口扩宽之前拿到侧向与「未展开时的窗口宽度」，
+ * 才能把让位内边距提前落好，让窗口尺寸变化与内边距在同一个布局帧内生效。
+ */
+export async function getContextMenuPlacement(): Promise<ContextMenuPlacement> {
+  if (!isTauriRuntime()) {
+    return { side: "none", panelWidth: 0, nominalWidth: 0 };
+  }
+  return invoke<ContextMenuPlacement>("get_context_menu_placement");
+}
+
 /**
  * 同步右键菜单打开状态
  *

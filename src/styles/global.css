@@ -35,15 +35,11 @@ html[data-window="pet"] #root {
   pointer-events: none;
 }
 
-/* 右键菜单展开期间：为菜单让出对应侧的内边距，
-   使角色在屏幕上的位置保持不变（窗口向该侧扩展的量与内边距增量完全抵消） */
-.pet-stage.is-menu-panel-right {
-  padding-right: calc(12px + var(--menu-panel-width, 0px));
-}
-
-.pet-stage.is-menu-panel-left {
-  padding-left: calc(12px + var(--menu-panel-width, 0px));
-}
+/* 右键菜单展开期间，角色区域让位规则由 App 的 applyMenuPanelToStage 以内联样式注入：
+   padding 使用 `calc(12px + max(0px, 100vw - var(--pet-region-width)))`，
+   即「视口宽度减去未展开菜单时的窗口宽度」。之所以用视口宽度而不是测量值，
+   是因为窗口尺寸变化时浏览器会在同一次布局里重算内边距，
+   从而与窗口自身的位置调整互相抵消，角色不会出现先位移再回弹的抖动。 */
 
 .bubble-slot {
   width: 100%;

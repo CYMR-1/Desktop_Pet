@@ -332,6 +332,35 @@ mod win32 {
             );
         }
     }
+
+    /// 以单次 `SetWindowPos` 同时更新窗口位置与尺寸（原子更新，不产生中间帧）
+    pub fn set_window_bounds_atomic(
+        window: &WebviewWindow,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+    ) -> bool {
+        let Ok(hwnd) = window.hwnd() else {
+            return false;
+        };
+        let hwnd_ptr = hwnd.0;
+        if hwnd_ptr.is_null() {
+            return false;
+        }
+
+        unsafe {
+            SetWindowPos(
+                hwnd_ptr,
+                ptr::null_mut(),
+                x,
+                y,
+                width.max(1),
+                height.max(1),
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            ) != 0
+        }
+    }
 }
 
 /// 判断窗口类名是否属于 Windows 桌面或系统壳层（避免全屏误判及无谓抢占层级）
@@ -382,6 +411,29 @@ pub fn ensure_window_above_foreground(window: &WebviewWindow) {
     #[cfg(not(windows))]
     {
         let _ = window;
+    }
+}
+
+/// 以**单次** `SetWindowPos` 同时更新窗口位置与尺寸
+///
+/// 右键菜单为角色腾出净空时，若先把窗口改大、再移动窗口（或反之），
+/// 中间那一帧会出现「内容已按新尺寸排好、窗口还在旧位置」的错位，表现为角色瞬移。
+/// 一次调用同时下发位置与尺寸可彻底消除该中间帧；成功返回 `true`。
+pub fn set_window_bounds_atomic(
+    window: &WebviewWindow,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+) -> bool {
+    #[cfg(windows)]
+    {
+        win32::set_window_bounds_atomic(window, x, y, width, height)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (window, x, y, width, height);
+        false
     }
 }
 

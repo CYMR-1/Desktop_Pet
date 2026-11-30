@@ -253,6 +253,17 @@ export interface ContextMenuLayout {
   panelWidth: number;
 }
 
+/**
+ * 右键菜单展开前的「摆放预案」（纯查询，不改变窗口）
+ *
+ * 前端需要在窗口扩宽**之前**先落好 CSS 让位规则，才能让内边距与窗口尺寸变化
+ * 在同一次布局中生效（否则角色会先位移再回弹）。
+ */
+export interface ContextMenuPlacement extends ContextMenuLayout {
+  /** 未展开菜单时的窗口逻辑宽度，用于固定角色区域宽度 */
+  nominalWidth: number;
+}
+
 /** 上报给 Rust 后端的交互热区（窗口内逻辑像素坐标） */
 export interface InteractiveRect {
   x: number;

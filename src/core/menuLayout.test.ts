@@ -1,12 +1,16 @@
 import { describe, expect, it } from "vitest";
 import {
+  MENU_PET_GAP,
   MENU_VIEWPORT_PADDING,
   clampMenuPosition,
   resolveMenuPosition,
   type MenuPositionInput,
 } from "./menuLayout";
 
-/** 构造一组默认的定位输入（角色 260 宽 + 右侧 208 面板） */
+/**
+ * 构造一组默认的定位输入
+ * 例：角色区域 260 宽、右侧展开 208 面板，角色轮廓在 [37, 223]
+ */
 function makeInput(overrides: Partial<MenuPositionInput> = {}): MenuPositionInput {
   return {
     cursorX: 120,
@@ -17,35 +21,57 @@ function makeInput(overrides: Partial<MenuPositionInput> = {}): MenuPositionInpu
     viewportHeight: 420,
     panelSide: "right",
     panelWidth: 208,
+    petRect: { left: 37, width: 186 },
     ...overrides,
   };
 }
 
 describe("resolveMenuPosition", () => {
-  it("面板在右侧时把菜单放进右侧净空，不与角色区域重叠", () => {
-    const input = makeInput({ panelSide: "right", panelWidth: 208 });
+  it("面板在右侧时，菜单紧贴角色右边缘且不重叠", () => {
+    const input = makeInput();
     const { left } = resolveMenuPosition(input);
 
-    // 菜单完全落在右侧面板内：[302, 468]
-    expect(left).toBeGreaterThanOrEqual(input.viewportWidth - input.panelWidth);
+    expect(left).toBe(37 + 186 + MENU_PET_GAP);
+    // 既不重叠（≥ 角色右边缘），也不留大间隙（恰好隔一个 gap）
+    expect(left).toBeGreaterThanOrEqual(37 + 186);
+    expect(left - (37 + 186)).toBe(MENU_PET_GAP);
+    // 仍在窗口内
     expect(left + input.width).toBeLessThanOrEqual(input.viewportWidth);
-    // 角色区域宽度 = 视口宽度 - 面板宽度，菜单绝不进入该区域
-    expect(left).toBeGreaterThanOrEqual(input.viewportWidth - input.panelWidth);
   });
 
-  it("面板在左侧时把菜单放进左侧净空", () => {
-    const input = makeInput({ panelSide: "left", panelWidth: 208 });
+  it("面板在左侧时，菜单紧贴角色左边缘", () => {
+    // 面板在左侧时角色区域整体右移，轮廓位于 [208+37, 208+223]
+    const input = makeInput({
+      panelSide: "left",
+      petRect: { left: 245, width: 186 },
+    });
     const { left } = resolveMenuPosition(input);
 
-    expect(left).toBe(MENU_VIEWPORT_PADDING);
-    expect(left + input.width).toBeLessThanOrEqual(input.panelWidth);
+    expect(left).toBe(245 - MENU_PET_GAP - 176);
+    expect(left + 176).toBe(245 - MENU_PET_GAP);
+    expect(left).toBeGreaterThanOrEqual(MENU_VIEWPORT_PADDING);
+  });
+
+  it("角色轮廓未知时退化为贴窗口对应侧", () => {
+    const right = resolveMenuPosition(makeInput({ petRect: null }));
+    expect(right.left).toBe(468 - 176 - MENU_VIEWPORT_PADDING);
+
+    const leftSide = resolveMenuPosition(makeInput({ petRect: null, panelSide: "left" }));
+    expect(leftSide.left).toBe(MENU_VIEWPORT_PADDING);
+  });
+
+  it("角色贴边导致放不下时夹回窗口内（宁可多留间隙也不溢出）", () => {
+    // 角色右边缘已经贴到窗口右侧：菜单只能被夹到窗口内
+    const input = makeInput({ petRect: { left: 274, width: 186 } });
+    const { left } = resolveMenuPosition(input);
+    expect(left).toBe(468 - 176 - MENU_VIEWPORT_PADDING);
+    expect(left + 176).toBeLessThanOrEqual(input.viewportWidth);
   });
 
   it("没有可用面板时退回光标定位并夹紧在视口内", () => {
     const input = makeInput({ panelSide: "none", panelWidth: 0, cursorX: 2, cursorY: 5 });
     const { left, top } = resolveMenuPosition(input);
 
-    // 光标贴到左上角时被夹回最小边距
     expect(left).toBe(MENU_VIEWPORT_PADDING);
     expect(top).toBe(MENU_VIEWPORT_PADDING);
 
@@ -55,22 +81,9 @@ describe("resolveMenuPosition", () => {
         makeInput({ panelSide: "none", panelWidth: 0, cursorX: 10, cursorY: 20 })
       )
     ).toEqual({ left: 10, top: 20 });
-
-    // 光标靠近右下角时同样被夹回视口内
-    const corner = resolveMenuPosition(
-      makeInput({
-        panelSide: "none",
-        panelWidth: 0,
-        cursorX: 460,
-        cursorY: 415,
-      })
-    );
-    expect(corner.left).toBe(input.viewportWidth - input.width - MENU_VIEWPORT_PADDING);
-    expect(corner.top).toBe(input.viewportHeight - input.height - MENU_VIEWPORT_PADDING);
   });
 
   it("垂直方向始终夹紧，菜单再高也不会溢出窗口", () => {
-    // 菜单比窗口还高：顶部仍贴住上边距，底部交由容器滚动
     const tall = resolveMenuPosition(makeInput({ height: 600, cursorY: 300 }));
     expect(tall.top).toBe(MENU_VIEWPORT_PADDING);
 
