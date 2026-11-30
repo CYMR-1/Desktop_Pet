@@ -106,18 +106,29 @@ impl CancelToken {
     }
 }
 
+/// 请求注册表与早到取消队列的整体状态
+///
+/// 两类状态必须放进**同一个临界区**：若拆成两把锁，`register` 与 `cancel` 交错时
+/// 会出现「活跃请求」与「同 ID 的早到取消」同时存在——用户点了停止，HTTP 请求却照样发出。
+#[derive(Default)]
+struct LlmChatInner {
+    /// 进行中的请求：request_id → 取消令牌
+    requests: HashMap<String, Arc<CancelToken>>,
+    /// 早到取消队列：（request_id, 记录时间），先进先出并按 TTL 与条数上限淘汰
+    early_cancels: VecDeque<(String, Instant)>,
+}
+
 /// 对话取消状态管理器（含重复请求拦截与早到取消 TTL 缓存）
 pub struct LlmChatState {
-    requests: Mutex<HashMap<String, Arc<CancelToken>>>,
-    early_cancels: Mutex<VecDeque<(String, Instant)>>,
+    /// 注册、取消与移除共用的唯一临界区
+    inner: Mutex<LlmChatInner>,
     concurrency: Arc<Semaphore>,
 }
 
 impl Default for LlmChatState {
     fn default() -> Self {
         Self {
-            requests: Mutex::new(HashMap::new()),
-            early_cancels: Mutex::new(VecDeque::new()),
+            inner: Mutex::new(LlmChatInner::default()),
             concurrency: Arc::new(Semaphore::new(MAX_CONCURRENT_CHATS)),
         }
     }
@@ -129,6 +140,14 @@ enum RegisterTokenResult {
 }
 
 impl LlmChatState {
+    /// 获取唯一临界区（互斥锁中毒时继续复用内部状态，避免整个对话功能瘫痪）
+    fn lock_inner(inner: &Mutex<LlmChatInner>) -> std::sync::MutexGuard<'_, LlmChatInner> {
+        match inner.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+
     fn prune_early_cancels(queue: &mut VecDeque<(String, Instant)>) {
         let ttl = Duration::from_secs(EARLY_CANCEL_TTL_SECS);
         while let Some((_, ts)) = queue.front() {
@@ -140,66 +159,63 @@ impl LlmChatState {
         }
     }
 
+    /// 注册进行中的请求：早到取消判定、重复请求拦截与插入在同一把锁内完成
     fn register(&self, request_id: &str) -> Result<RegisterTokenResult, String> {
+        let mut inner = Self::lock_inner(&self.inner);
+        Self::prune_early_cancels(&mut inner.early_cancels);
+
+        // 早到取消优先：请求还没发出就被停止，消费该记录并让调用方直接收尾
+        if let Some(pos) = inner
+            .early_cancels
+            .iter()
+            .position(|(id, _)| id == request_id)
         {
-            let mut early = match self.early_cancels.lock() {
-                Ok(guard) => guard,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            Self::prune_early_cancels(&mut early);
-            if let Some(pos) = early.iter().position(|(id, _)| id == request_id) {
-                early.remove(pos);
-                return Ok(RegisterTokenResult::AlreadyCancelled);
-            }
+            inner.early_cancels.remove(pos);
+            return Ok(RegisterTokenResult::AlreadyCancelled);
         }
 
-        let mut requests = match self.requests.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        if requests.contains_key(request_id) {
+        if inner.requests.contains_key(request_id) {
             return Err("存在重复的进行中请求 ID，请稍后再试".to_string());
         }
         let token = Arc::new(CancelToken::new());
-        requests.insert(request_id.to_string(), token.clone());
+        inner.requests.insert(request_id.to_string(), token.clone());
         Ok(RegisterTokenResult::Active(token))
     }
 
+    /// 取消请求：活跃请求直接打取消标记，未注册的记入早到取消队列（同一临界区，不会漏取消）
     fn cancel(&self, request_id: &str) {
-        let active_token = {
-            let guard = match self.requests.lock() {
-                Ok(guard) => guard,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            guard.get(request_id).cloned()
-        };
+        let mut inner = Self::lock_inner(&self.inner);
 
-        if let Some(token) = active_token {
+        if let Some(token) = inner.requests.get(request_id).cloned() {
+            // 活跃请求优先：同一 ID 的早到取消属于历史脏数据，顺手清理后直接取消令牌
+            inner.early_cancels.retain(|(id, _)| id != request_id);
             token.cancel();
             return;
         }
 
-        let mut early = match self.early_cancels.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        Self::prune_early_cancels(&mut early);
-        early.retain(|(id, _)| id != request_id);
-        if early.len() >= MAX_EARLY_CANCELS {
-            early.pop_front();
+        // 未注册：记入早到队列，等 register 在同一把锁内消费
+        Self::prune_early_cancels(&mut inner.early_cancels);
+        inner.early_cancels.retain(|(id, _)| id != request_id);
+        if inner.early_cancels.len() >= MAX_EARLY_CANCELS {
+            inner.early_cancels.pop_front();
         }
-        early.push_back((request_id.to_string(), Instant::now()));
+        inner
+            .early_cancels
+            .push_back((request_id.to_string(), Instant::now()));
     }
 
+    /// 请求结束时移除注册项；只有令牌仍是自己那份时才移除，避免误删同名新请求
     fn remove_if_same(&self, request_id: &str, token: &Arc<CancelToken>) {
-        let mut guard = match self.requests.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        if let Some(existing) = guard.get(request_id) {
-            if Arc::ptr_eq(existing, token) {
-                guard.remove(request_id);
-            }
+        let mut inner = Self::lock_inner(&self.inner);
+        let same = inner
+            .requests
+            .get(request_id)
+            .map(|existing| Arc::ptr_eq(existing, token))
+            .unwrap_or(false);
+        if same {
+            inner.requests.remove(request_id);
+            // 请求已结束，同一 ID 的早到取消不得残留，否则下一轮同名请求会被「复活」的取消误伤
+            inner.early_cancels.retain(|(id, _)| id != request_id);
         }
     }
 }
@@ -1742,6 +1758,8 @@ mod tests {
         SCREEN_VIEW_INSTRUCTION,
     };
     use serde_json::json;
+    use std::sync::{Arc, Barrier};
+    use std::thread;
 
     #[test]
     fn normalize_chat_completions_url_enforces_https_and_loopback_http() {
@@ -2068,5 +2086,93 @@ mod tests {
             assert!(plan.to_request_window, "{label} 仍以请求窗口作为收尾通道");
             assert!(!plan.to_bubble, "{label} 不应把收尾镜像给桌面气泡");
         }
+    }
+
+    /// 注册与取消并发竞争时不得丢失取消：对每个被取消的 ID，
+    /// `register` 要么返回 `AlreadyCancelled`，要么返回的令牌已经处于取消状态。
+    ///
+    /// 旧实现把「查早到取消」与「插入活跃请求」拆在两把锁里，
+    /// 交错执行时会同时留下活跃请求与同 ID 的早到取消，本用例会失败。
+    #[test]
+    fn concurrent_register_and_cancel_never_lose_cancellation() {
+        const ITERATIONS: usize = 400;
+
+        let state = Arc::new(LlmChatState::default());
+        let barrier = Arc::new(Barrier::new(2));
+        let mut lost_cancels = Vec::new();
+
+        for index in 0..ITERATIONS {
+            let request_id = format!("race-{index}");
+
+            let register_state = Arc::clone(&state);
+            let register_barrier = Arc::clone(&barrier);
+            let register_id = request_id.clone();
+            let register_handle = thread::spawn(move || {
+                register_barrier.wait();
+                thread::yield_now();
+                register_state.register(&register_id)
+            });
+
+            let cancel_state = Arc::clone(&state);
+            let cancel_barrier = Arc::clone(&barrier);
+            let cancel_id = request_id.clone();
+            let cancel_handle = thread::spawn(move || {
+                cancel_barrier.wait();
+                thread::yield_now();
+                cancel_state.cancel(&cancel_id);
+            });
+
+            let register_result = register_handle
+                .join()
+                .expect("注册线程不应 panic")
+                .expect("并发注册不应命中重复请求");
+            cancel_handle.join().expect("取消线程不应 panic");
+
+            if let RegisterTokenResult::Active(token) = register_result {
+                // 取消线程此时已经返回：令牌必须已被取消，不存在「既拿到活跃令牌又漏掉取消」
+                if !token.is_cancelled() {
+                    lost_cancels.push(request_id.clone());
+                }
+                state.remove_if_same(&request_id, &token);
+            }
+        }
+
+        assert!(
+            lost_cancels.is_empty(),
+            "以下请求 ID 拿到了活跃令牌却漏掉了取消：{lost_cancels:?}"
+        );
+    }
+
+    /// 早到取消一旦被消费或在请求结束后被清理，就不能在同一 ID 的新请求上「复活」
+    #[test]
+    fn early_cancel_does_not_resurrect_after_remove() {
+        let state = LlmChatState::default();
+
+        // 注册 → 取消 → 移除 → 再注册同 ID：新令牌必须是干净的
+        let token = match state.register("req-loop").expect("首次注册应成功") {
+            RegisterTokenResult::Active(token) => token,
+            RegisterTokenResult::AlreadyCancelled => panic!("首次注册不应命中早到取消"),
+        };
+        state.cancel("req-loop");
+        assert!(token.is_cancelled(), "已注册请求应被直接取消");
+        state.remove_if_same("req-loop", &token);
+
+        match state.register("req-loop").expect("重新注册应成功") {
+            RegisterTokenResult::Active(fresh) => {
+                assert!(!fresh.is_cancelled(), "移除后同一 ID 不得复活旧的取消")
+            }
+            RegisterTokenResult::AlreadyCancelled => panic!("移除后同一 ID 不应命中早到取消"),
+        }
+
+        // 先取消后注册：早到取消只被消费一次，不影响后续同名请求
+        state.cancel("req-consumed");
+        assert!(matches!(
+            state.register("req-consumed").expect("注册应成功"),
+            RegisterTokenResult::AlreadyCancelled
+        ));
+        assert!(matches!(
+            state.register("req-consumed").expect("注册应成功"),
+            RegisterTokenResult::Active(_)
+        ));
     }
 }
