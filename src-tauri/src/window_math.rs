@@ -18,22 +18,6 @@ pub struct PhysicalBounds {
     pub height: u32,
 }
 
-/// 无边框透明窗口在 Windows 上不可见的外框余量（物理像素）
-///
-/// `outer_size()` 返回的是含窗口边框的尺寸，但窗口无边框 + 透明时，
-/// 这块余量不可见；若仍按 `outer_size` 夹紧，宠物贴图会被允许越过可见工作区边缘，
-/// 而拖拽过程中系统又在窗口边界处反复改写坐标，最终表现为「贴边抖动」。
-/// 这里统一把夹紧与漫步判边改用「可见内容尺寸」，避免两套坐标系互相拉扯。
-pub const BORDERLESS_SHADOW_MARGIN: u32 = 8;
-
-/// 将窗口外框尺寸换算为实际可见内容尺寸（不再向外扩展，仅作为夹紧基准）
-pub fn visible_content_size(outer_width: u32, outer_height: u32) -> (u32, u32) {
-    (
-        outer_width.saturating_sub(BORDERLESS_SHADOW_MARGIN).max(1),
-        outer_height.saturating_sub(BORDERLESS_SHADOW_MARGIN).max(1),
-    )
-}
-
 /// 判断给定窗口逻辑坐标是否落在任意交互热区内
 pub fn is_point_in_rects(x: f64, y: f64, rects: &[InteractiveRect]) -> bool {
     rects.iter().any(|rect| {
@@ -65,20 +49,6 @@ pub fn visual_rect_physical(
         width,
         height,
     }
-}
-
-/// 以可视区域为基准夹紧窗口：可视区域贴住工作区边缘，窗口透明留白允许越界
-///
-/// 返回窗口左上角的物理坐标；`visual` 必须与 `window` 同一坐标系且尺寸一致。
-pub fn clamp_window_by_visual(
-    window: PhysicalBounds,
-    visual: PhysicalBounds,
-    work_area: PhysicalBounds,
-) -> (i32, i32) {
-    let (visual_x, visual_y) = clamp_position_to_work_area(visual, work_area);
-    let offset_x = visual.x - window.x;
-    let offset_y = visual.y - window.y;
-    (visual_x - offset_x, visual_y - offset_y)
 }
 
 /// 将窗口物理坐标约束在显示器工作区范围内，防止宠物移出屏幕
@@ -167,23 +137,111 @@ pub fn should_apply_position_change(current: (i32, i32), next: (i32, i32)) -> bo
         || (current.1 - next.1).abs() > EDGE_SNAP_TOLERANCE_PX
 }
 
+/// 单次夹紧允许的最大修正量（物理像素）
+///
+/// 夹紧只能做「把越界内容拉回工作区」的小幅修正。一旦算出的目标位置与当前
+/// 位置相差超过半个窗口，只可能是「上报的轮廓尺寸与当前窗口布局不匹配」
+/// 这类脏数据（例如窗口刚缩放或刚恢复时收到旧坐标），此时必须放弃移动，
+/// 否则角色会被一次性瞬移。返回 `false` 表示这次夹紧应被丢弃。
+pub fn is_correction_sane(
+    current: (i32, i32),
+    next: (i32, i32),
+    max_delta_px: u32,
+) -> bool {
+    let limit = i64::from(max_delta_px.max(1));
+    (i64::from(current.0) - i64::from(next.0)).abs() <= limit
+        && (i64::from(current.1) - i64::from(next.1)).abs() <= limit
+}
+
+/// 计算「把可视矩形夹回工作区」所需的窗口位置修正量
+///
+/// 只返回需要叠加到当前窗口坐标上的**位移量**（而不是绝对坐标）：
+/// 可视矩形与窗口之间的偏移由调用方按同一次窗口读数算出，
+/// 这样即便窗口位置在两次读取之间被系统改动，也不会把误差写进最终坐标。
+/// 可视矩形完全在工作区内时返回 `(0, 0)`，即夹紧是严格的无操作。
+pub fn visual_correction_to_work_area(visual: PhysicalBounds, work_area: PhysicalBounds) -> (i32, i32) {
+    let (clamped_x, clamped_y) = clamp_position_to_work_area(visual, work_area);
+    (clamped_x - visual.x, clamped_y - visual.y)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        clamp_position_to_work_area, clamp_window_by_visual, compute_anchored_resize_position,
-        compute_walk_step, is_point_in_rects, should_apply_position_change, visible_content_size,
-        visual_rect_physical, InteractiveRect, PhysicalBounds, BORDERLESS_SHADOW_MARGIN,
+        clamp_position_to_work_area, compute_anchored_resize_position, compute_walk_step,
+        is_correction_sane, is_point_in_rects, should_apply_position_change,
+        visual_correction_to_work_area, visual_rect_physical, InteractiveRect, PhysicalBounds,
         EDGE_SNAP_TOLERANCE_PX,
     };
 
     #[test]
-    fn visible_content_size_never_extends_beyond_outer_size() {
-        // 减掉不可见外框后仍为正数
-        assert_eq!(visible_content_size(260, 330), (252, 322));
-        // 极小窗口不会退化为 0，避免夹紧时除零或全屏吸附
-        assert_eq!(visible_content_size(BORDERLESS_SHADOW_MARGIN, 1), (1, 1));
-        let (w, h) = visible_content_size(1920, 1080);
-        assert!(w < 1920 && h < 1080);
+    fn visual_correction_is_zero_when_content_inside() {
+        let area = PhysicalBounds {
+            x: 0,
+            y: 0,
+            width: 2560,
+            height: 1529,
+        };
+        // 角色停在屏幕中部：任何一次夹紧都不得产生位移
+        let visual = PhysicalBounds {
+            x: 940,
+            y: 930,
+            width: 260,
+            height: 290,
+        };
+        assert_eq!(visual_correction_to_work_area(visual, area), (0, 0));
+
+        // 贴着下边缘（角色脚底正好在任务栏上沿）：同样不应移动
+        let docked_bottom = PhysicalBounds {
+            x: 940,
+            y: 1529 - 290,
+            width: 260,
+            height: 290,
+        };
+        assert_eq!(visual_correction_to_work_area(docked_bottom, area), (0, 0));
+
+        // 越界 12px 才产生 12px 的修正量
+        let overflow = PhysicalBounds {
+            x: 940,
+            y: 1529 - 290 + 12,
+            width: 260,
+            height: 290,
+        };
+        assert_eq!(visual_correction_to_work_area(overflow, area), (0, -12));
+    }
+
+    #[test]
+    fn visual_correction_is_idempotent_after_being_applied() {
+        let area = PhysicalBounds {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1040,
+        };
+        let mut visual = PhysicalBounds {
+            x: 1840,
+            y: 900,
+            width: 240,
+            height: 260,
+        };
+        let (dx, dy) = visual_correction_to_work_area(visual, area);
+        assert!(dx < 0 || dy < 0);
+        visual.x += dx;
+        visual.y += dy;
+        // 修正一次之后必须稳定：再夹紧不再产生位移，杜绝「每次夹一下慢慢漂走」
+        assert_eq!(visual_correction_to_work_area(visual, area), (0, 0));
+    }
+
+    #[test]
+    fn oversized_correction_is_rejected() {
+        // 正常的贴边修正（几十像素）允许通过
+        assert!(is_correction_sane((900, 700), (876, 690), 330));
+        // 超过半个窗口的修正只可能来自脏数据，必须拒绝
+        assert!(!is_correction_sane((900, 700), (0, 0), 330));
+        assert!(!is_correction_sane((900, 700), (900, 0), 330));
+        // 上限为 0 时按 1px 处理（至少允许 1px 级别的实用修正）
+        assert!(is_correction_sane((10, 10), (11, 10), 0));
+        // 2px 以上就会被拒绝
+        assert!(!is_correction_sane((10, 10), (12, 10), 0));
     }
 
     #[test]
@@ -314,39 +372,6 @@ mod tests {
         assert_eq!(fallback.y, 40);
         assert_eq!(fallback.width, 100);
         assert_eq!(fallback.height, 120);
-    }
-
-    #[test]
-    fn clamp_window_by_visual_keeps_character_inside_work_area() {
-        let area = PhysicalBounds {
-            x: 0,
-            y: 0,
-            width: 1000,
-            height: 800,
-        };
-        // 窗口已越过右边界，但角色可视区域也超出：应回退到角色右缘贴住 1000
-        let window = PhysicalBounds {
-            x: 900,
-            y: 100,
-            width: 260,
-            height: 330,
-        };
-        let visual = PhysicalBounds {
-            x: 960,
-            y: 150,
-            width: 110,
-            height: 200,
-        };
-        assert_eq!(clamp_window_by_visual(window, visual, area), (830, 100));
-
-        // 角色未越界时保持原位
-        let inside = PhysicalBounds {
-            x: 500,
-            y: 150,
-            width: 110,
-            height: 200,
-        };
-        assert_eq!(clamp_window_by_visual(window, inside, area), (900, 100));
     }
 
     #[test]

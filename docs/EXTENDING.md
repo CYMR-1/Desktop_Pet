@@ -220,6 +220,12 @@ export const PET_ASSET_BUNDLES: Record<string, PetAssetBundle> = {
 - 视线跟随：`src-tauri/src/lib.rs` 的热区轮询（60ms）在光标靠近主窗口时广播 `pet:cursor-look`（`{ x, y, active }`，窗口内逻辑像素坐标，离开范围时补发一次 `active: false`）；`src/App.tsx` 订阅后以宠物头部为锚点归一化到 `-1 ~ 1`，写入 `.pet-hit-area` 的 `--gaze-x` / `--gaze-y`，最终由 `.pet-image` 的 `translate` 属性生效（与镜像翻转的 `transform` 互不覆盖）。浏览器预览模式没有后台轮询，自动退化为窗口内 `pointermove` 监听。
 - 像素级命中与轮廓碰撞：`src/core/petHitMask.ts` 加载当前状态贴图（`crossOrigin="anonymous"`，依赖 `petasset` 响应里的 `Access-Control-Allow-Origin`），读取 alpha 生成归一化网格，输出「命中矩形」与「内容包围盒」；`App.tsx` 通过 `update_interactive_rects` 上报只覆盖角色实体的热区，通过 `update_pet_visual_bounds` 上报轮廓矩形，Rust 端据此执行漫步触边、拖拽夹紧与归位（贴图留白允许越界）。贴图镜像显示时遮罩与包围盒同步水平翻转；视频（`.webm`）或遮罩计算失败时自动回退整块矩形与整窗尺寸。新增角色无需额外配置，遮罩按状态贴图自动生成。
 - 撞边行为：设置项 `edgeBehavior`（`bounce` / `dock`）决定漫步撞边后反弹还是进入 `dock` 贴边停靠；停靠台词通过 `lines.dock` 配置（缺省回退 idle），并有 3 分钟冷却。
+- 位置与夹紧不变量（改动窗口行为前务必遵守，详见 `docs/POSITION_DRIFT_AUDIT.md`）：
+  1. 命中矩形、角色轮廓、可见内容并集一律用 **布局盒**（`measureLayoutBox`，基于 `offsetLeft/offsetTop/offsetWidth/offsetHeight`），**禁止**用 `getBoundingClientRect()`——它会把状态动画与视线位移算进去，导致几何每帧抖动、反复触发夹紧。
+  2. 夹紧只允许叠加「越界位移量」，不得重算绝对坐标；内容在工作区内时修正量必须为 `(0, 0)`。
+  3. `update_pet_visual_bounds` / `update_window_content_bounds` 上报的坐标与窗口尺寸绑定，窗口尺寸变化后旧数据立即作废，前端需在 `pet:main-window-resized` 后强制重报。
+  4. 位置落盘与启动恢复都要过 `is_restorable_position()`，拒绝最小化占位坐标与屏幕外坐标。
+  5. 除拖拽、漫步、重置位置、尺寸变化保持底部中心外，任何逻辑都不得移动窗口；排查现场时用 `PET_POS_TRACE` 环境变量打开坐标追踪。
 
 ### 3. 设置分区与功能模块扩展（`SettingsSection`、`features.ts` 与 `normalize_settings_section`）
 

@@ -106,21 +106,53 @@ const WALK_STEP_CONFIG: Record<WalkSpeed, { stepPx: number; intervalMs: number }
   fast: { stepPx: 3.8, intervalMs: 55 },
 };
 
-function toInteractiveRect(element: HTMLElement | null): InteractiveRect | null {
+/**
+ * 读取元素在视口中的**布局**矩形（不含 transform / 动画 / 视线位移）
+ *
+ * `getBoundingClientRect()` 会把状态动画（呼吸缩放、开心弹跳、生气抖动、贴边起伏）、
+ * 视线跟随位移与镜像翻转全部算进去，同一条贴图在不同帧会量到不同的位置和尺寸。
+ * 这种抖动一旦被当成「角色姿态变了」上报给后端，就会反复触发窗口夹紧，
+ * 把角色一点点推走——所以命中、轮廓与内容并集统一改用 offset 累加的布局盒。
+ */
+function measureLayoutBox(element: HTMLElement | null): PetMaskBox | null {
   if (!element) {
     return null;
   }
-  const rect = element.getBoundingClientRect();
-  if (rect.width <= 0 || rect.height <= 0) {
+  const width = element.offsetWidth;
+  const height = element.offsetHeight;
+  if (width <= 0 || height <= 0) {
+    return null;
+  }
+  let left = 0;
+  let top = 0;
+  let node: HTMLElement | null = element;
+  while (node) {
+    left += node.offsetLeft;
+    top += node.offsetTop;
+    const parent = node.offsetParent as HTMLElement | null;
+    if (parent) {
+      // offsetLeft/Top 相对 offsetParent 的 padding 边，补上它的边框宽度
+      left += parent.clientLeft;
+      top += parent.clientTop;
+    }
+    node = parent;
+  }
+  return { left, top, width, height };
+}
+
+/** 由布局盒生成上报给后端的矩形（保留热区外扩，取整避免亚像素抖动引起的重复上报） */
+function layoutBoxToInteractiveRect(box: PetMaskBox | null): InteractiveRect | null {
+  if (!box) {
     return null;
   }
   return {
-    x: Math.max(0, rect.left - HIT_AREA_PADDING_PX),
-    y: Math.max(0, rect.top - HIT_AREA_PADDING_PX),
-    width: rect.width + HIT_AREA_PADDING_PX * 2,
-    height: rect.height + HIT_AREA_PADDING_PX * 2,
+    x: Math.max(0, Math.round(box.left - HIT_AREA_PADDING_PX)),
+    y: Math.max(0, Math.round(box.top - HIT_AREA_PADDING_PX)),
+    width: Math.round(box.width + HIT_AREA_PADDING_PX * 2),
+    height: Math.round(box.height + HIT_AREA_PADDING_PX * 2),
   };
 }
+
 
 /** 合并多个矩形为最小包围矩形（用于窗口夹紧的可见内容并集） */
 function unionRects(rects: InteractiveRect[]): InteractiveRect | null {
@@ -706,23 +738,16 @@ export function App() {
       rectSyncRafRef.current = null;
 
       // 宠物本体按贴图 alpha 轮廓上报热区：透明留白不再拦截鼠标
-      const image = petRef.current?.querySelector("img");
-      const imageRect = image?.getBoundingClientRect();
-      const imageBox: PetMaskBox | null =
-        imageRect && imageRect.width > 0 && imageRect.height > 0
-          ? {
-              left: imageRect.left,
-              top: imageRect.top,
-              width: imageRect.width,
-              height: imageRect.height,
-            }
-          : null;
+      // 注意：一律使用布局盒（measureLayoutBox），不能用 getBoundingClientRect，
+      // 否则状态动画与视线位移会让几何数据每帧抖动，进而反复触发窗口夹紧。
+      const image = petRef.current?.querySelector("img") ?? null;
+      const imageBox = measureLayoutBox(image);
       const mask = petAlphaMaskRef.current;
       const maskRects: PetMaskRect[] =
         mask && imageBox
           ? buildPetMaskRects(mask, imageBox, petFlippedRef.current)
           : [];
-      const petFallbackRect = toInteractiveRect(petRef.current);
+      const petFallbackRect = layoutBoxToInteractiveRect(measureLayoutBox(petRef.current));
       const petRects: InteractiveRect[] =
         maskRects.length > 0
           ? maskRects
@@ -730,10 +755,10 @@ export function App() {
             ? [petFallbackRect]
             : [];
 
-      const bubbleRect = toInteractiveRect(bubbleRef.current);
-      const menuRect = toInteractiveRect(menuRef.current);
+      const bubbleRect = layoutBoxToInteractiveRect(measureLayoutBox(bubbleRef.current));
+      const menuRect = layoutBoxToInteractiveRect(measureLayoutBox(menuRef.current));
       // 收起层覆盖整窗：仅在气泡聊天展开时存在，用于承接「点空白处关闭」的点击
-      const dismissRect = toInteractiveRect(dismissLayerRef.current);
+      const dismissRect = layoutBoxToInteractiveRect(measureLayoutBox(dismissLayerRef.current));
 
       const rects = [
         ...petRects,
@@ -756,9 +781,9 @@ export function App() {
         visualBounds === null
           ? previousBounds !== null
           : previousBounds === null ||
-            Math.abs(previousBounds.x - visualBounds.x) > 0.5 ||
-            Math.abs(previousBounds.y - visualBounds.y) > 0.5 ||
-            Math.abs(previousBounds.width - visualBounds.width) > 0.5 ||
+            Math.abs(previousBounds.x - visualBounds.x) >= 1 ||
+            Math.abs(previousBounds.y - visualBounds.y) >= 1 ||
+            Math.abs(previousBounds.width - visualBounds.width) >= 1 ||
             Math.abs(previousBounds.height - visualBounds.height) > 0.5;
 
       if (boundsChanged) {
@@ -783,9 +808,9 @@ export function App() {
         contentBounds === null
           ? previousContent !== null
           : previousContent === null ||
-            Math.abs(previousContent.x - contentBounds.x) > 0.5 ||
-            Math.abs(previousContent.y - contentBounds.y) > 0.5 ||
-            Math.abs(previousContent.width - contentBounds.width) > 0.5 ||
+            Math.abs(previousContent.x - contentBounds.x) >= 1 ||
+            Math.abs(previousContent.y - contentBounds.y) >= 1 ||
+            Math.abs(previousContent.width - contentBounds.width) >= 1 ||
             Math.abs(previousContent.height - contentBounds.height) > 0.5;
 
       if (contentChanged) {
@@ -1002,6 +1027,11 @@ export function App() {
     // 订阅主窗口尺寸调整完成广播，在下一帧立即按新视口重算热区
     void subscribeMainWindowResized(() => {
       if (!disposed) {
+        // 尺寸变化后后端已作废旧轮廓/并集（并把尺寸不匹配的上报复位为「未知」），
+        // 这里必须清掉本地去重缓存，保证新布局一定会重新上报，否则后端会一直拿不到
+        // 合法数据、夹紧全部失效（或反过来用旧数据把窗口拽走）。
+        lastVisualBoundsRef.current = null;
+        lastContentBoundsRef.current = null;
         window.requestAnimationFrame(syncInteractiveRects);
       }
     }).then((unlisten) => {
