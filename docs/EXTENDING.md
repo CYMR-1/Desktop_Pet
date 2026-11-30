@@ -314,5 +314,6 @@ export const PET_ASSET_BUNDLES: Record<string, PetAssetBundle> = {
 命中与碰撞的基准是**角色当前可见帧**的 alpha 轮廓，任何回退到「贴图矩形 / 整块窗口」的做法都会把透明留白当成实体（看不见的地方也能点、贴边停在留白上）。
 
 1. **按可见帧采样**：静态图与动态 WebP 都走 `src/core/petHitMask.ts` 的 `watchPetImageAlphaMask`，以 `IMAGE_MASK_SAMPLE_MS`（150ms）节流持续采样 `<img>` 当前帧，并用 `isSameAlphaMask` 去重，帧间边界不变时不上报。动态 WebP 逐帧边界确实会变化（实测胡桃 `walk.webp` 左边界在 27–68 像素间浮动），**不得**按 URL 只采样一次。`.webm` 仍由 `watchPetVideoAlphaMask` 随解码帧采样。
-2. **失败不缓存、允许重试**：采样失败（画布未就绪、临时解码失败）返回 `null`，调用方**不得把 `null` 写进轮廓缓存**；监视器会在下一帧继续重试，恢复后自动重新上报。
-3. **缺失即暂停**：轮廓缺失时前端上报 `update_pet_visual_bounds(null)` 主动作废后端缓存，并且不把贴图矩形当热区；后端 `step_pet_walk` 在拿不到有效轮廓时直接暂停本轮步进与撞边判定（`moved=false`），等轮廓恢复后自动继续。依赖轮廓的动作（穿透判定、撞边、停靠贴边）在缺失期间一律暂停，**禁止**用客户区或贴图矩形兜底。
+2. **贴图元素必须按 CORS 方式加载（关键）**：`petasset` 是独立源，`PetSprite` 里的 `<img>` / `<video>` **都必须**写 `crossOrigin="anonymous"`（且 `crossOrigin` 要排在 `src` 之前，浏览器才会按 CORS 模式请求；协议侧已返回 `Access-Control-Allow-Origin: *`）。缺少该属性时贴图会污染画布，`getImageData` 抛错 → alpha 轮廓永远采样失败，表现为**行走时角色原地踏步、点击与撞边全部失效**（曾真实发生）。
+3. **失败不缓存、允许重试**：采样失败（画布未就绪、临时解码失败）返回 `null`，调用方**不得把 `null` 写进轮廓缓存**；监视器会在下一帧继续重试，恢复后自动重新上报。切图时还会用 `loadPetAlphaMask`（自建 crossOrigin 图片，已知可用）先取一份静态轮廓兜底，避免逐帧采样还没出结果时完全没有轮廓。
+4. **缺失时只暂停「依赖轮廓的动作」，不冻结移动**：轮廓缺失时前端上报 `update_pet_visual_bounds(null)` 作废后端缓存、且不把贴图矩形当热区；后端 `step_pet_walk` 仍按 `compute_walk_step_by_window` **继续移动**（整窗外框夹紧工作区，`hit_edge` 恒为 false），撞边判定与停靠贴边这类轮廓级动作暂停。**禁止**用客户区或贴图矩形代替轮廓做撞边判定，也**禁止**让缺轮廓直接停掉漫步（会表现为宠物永远不动）。

@@ -40,6 +40,10 @@ function renderImagePet(profile: PetProfile, state: PetState, flipped: boolean):
 
   return (
     <img
+      // 必须声明 CORS 方式加载：`petasset` 是独立源，缺少该属性时贴图会污染画布，
+      // 导致 `getImageData` 抛错、alpha 轮廓永远采样失败（命中与撞边随之失效）。
+      // 属性必须写在 `src` 之前，浏览器才会按 CORS 模式发起请求。
+      crossOrigin="anonymous"
       className={`pet-image ${flippedClass}`}
       src={asset.src}
       alt={asset.alt}

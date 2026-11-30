@@ -208,6 +208,57 @@ pub fn compute_dock_snap(
     }
 }
 
+/// 轮廓缺失时的保守步进：按**整窗外框**移动一步并夹紧到工作区
+///
+/// 与 [`compute_walk_step`] 的区别：这里不做轮廓级的撞边判定（调用方按 `hit_edge = false` 处理），
+/// 只保证整窗不越出工作区。用途是「轮廓暂时缺失」（贴图刚切换、遮罩解码失败）时既不原地踏步，
+/// 也不会把角色走出屏幕；等轮廓恢复后自动回到精确的轮廓撞边判定。
+///
+/// # 参数
+/// - `window_position`：窗口外框左上角（物理像素）
+/// - `window_size`：窗口外框尺寸（物理像素）
+/// - `work_area`：目标显示器工作区（物理像素，可含负坐标副屏）
+/// - `direction`：`< 0` 向左，`>= 0` 向右
+/// - `step_px`：本次步长（物理像素，至少 1）
+pub fn compute_walk_step_by_window(
+    window_position: (i32, i32),
+    window_size: (u32, u32),
+    work_area: PhysicalBounds,
+    direction: i32,
+    step_px: i32,
+) -> (i32, i32) {
+    let dir = if direction < 0 { -1i64 } else { 1i64 };
+    let step = i64::from(step_px.max(1));
+    let area_x = i64::from(work_area.x);
+    let area_y = i64::from(work_area.y);
+    let area_w = i64::from(work_area.width);
+    let area_h = i64::from(work_area.height);
+    let window_w = i64::from(window_size.0);
+    let window_h = i64::from(window_size.1);
+
+    let raw_x = i64::from(window_position.0) + dir * step;
+    let max_x = area_w - window_w;
+    // 窗口比工作区更宽时无法两侧都装下：贴住工作区左侧，保证内容不会被整体推出屏幕
+    let x = if max_x <= 0 {
+        area_x
+    } else {
+        raw_x.clamp(area_x, area_x + max_x)
+    };
+
+    let raw_y = i64::from(window_position.1);
+    let max_y = area_h - window_h;
+    let y = if max_y <= 0 {
+        area_y
+    } else {
+        raw_y.clamp(area_y, area_y + max_y)
+    };
+
+    (
+        i32::try_from(x).unwrap_or(window_position.0),
+        i32::try_from(y).unwrap_or(window_position.1),
+    )
+}
+
 /// 窗口尺寸变化时保持底部中心点物理坐标不变，计算新的左上角物理位置
 pub fn compute_anchored_resize_position(
     current_x: i32,
@@ -324,9 +375,10 @@ pub fn visual_correction_to_work_area(visual: PhysicalBounds, work_area: Physica
 mod tests {
     use super::{
         clamp_position_to_work_area, compute_anchored_resize_position, compute_dock_snap,
-        compute_menu_resize_position, compute_walk_step, is_correction_sane, is_point_in_rects,
-        should_apply_position_change, visual_correction_to_work_area, visual_rect_physical,
-        DockSide, InteractiveRect, MenuPanelSide, PhysicalBounds, EDGE_SNAP_TOLERANCE_PX,
+        compute_menu_resize_position, compute_walk_step, compute_walk_step_by_window,
+        is_correction_sane, is_point_in_rects, should_apply_position_change,
+        visual_correction_to_work_area, visual_rect_physical, DockSide, InteractiveRect,
+        MenuPanelSide, PhysicalBounds, EDGE_SNAP_TOLERANCE_PX,
     };
 
     #[test]
@@ -883,6 +935,62 @@ mod tests {
         assert_eq!(
             compute_anchored_resize_position(-800, -120, (260, 330), (280, 440)),
             (-810, -230)
+        );
+    }
+
+    #[test]
+    fn walk_step_by_window_moves_even_without_visual_bounds() {
+        let area = PhysicalBounds {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1040,
+        };
+        let size = (260u32, 330u32);
+
+        // 回归「角色原地踏步」：工作区中间必须真的按步长位移
+        let (right_x, right_y) = compute_walk_step_by_window((100, 200), size, area, 1, 12);
+        assert_eq!((right_x, right_y), (112, 200));
+        let (left_x, _) = compute_walk_step_by_window((100, 200), size, area, -1, 12);
+        assert_eq!(left_x, 88);
+
+        // 触到工作区边界时按整窗外框夹紧，不越界（hit_edge 由调用方固定为 false）
+        assert_eq!(compute_walk_step_by_window((0, 200), size, area, -1, 12), (0, 200));
+        assert_eq!(
+            compute_walk_step_by_window((1660, 200), size, area, 1, 12),
+            (1660, 200)
+        );
+    }
+
+    #[test]
+    fn walk_step_by_window_handles_negative_monitor_and_oversized_window() {
+        // 负坐标副屏：不能回退成 0，也不能取绝对值
+        let secondary = PhysicalBounds {
+            x: -1920,
+            y: 0,
+            width: 1920,
+            height: 1040,
+        };
+        let size = (260u32, 330u32);
+        assert_eq!(
+            compute_walk_step_by_window((-1930, 100), size, secondary, -1, 12),
+            (-1920, 100)
+        );
+        assert_eq!(
+            compute_walk_step_by_window((-1900, 100), size, secondary, -1, 12),
+            (-1912, 100)
+        );
+
+        // 窗口比工作区更宽：贴住工作区左侧，不产生负的可用区间
+        let narrow = PhysicalBounds {
+            x: 0,
+            y: 0,
+            width: 200,
+            height: 200,
+        };
+        assert_eq!(
+            compute_walk_step_by_window((50, 10), (260, 330), narrow, 1, 12),
+            (0, 0)
         );
     }
 }

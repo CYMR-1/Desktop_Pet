@@ -27,6 +27,7 @@ import {
 import {
   buildPetMaskRects,
   isPointInPetMask,
+  loadPetAlphaMask,
   maskContentRect,
   watchPetImageAlphaMask,
   watchPetVideoAlphaMask,
@@ -1023,13 +1024,35 @@ export function App() {
       petAlphaMaskSrcRef.current = null;
     }
 
+    // 兜底：再用「自建 crossOrigin 图片」读一次静态轮廓。
+    // DOM 里的 <img> 若跨域方式不对或尚未解码完成，读像素会失败；
+    // 有这份静态轮廓兜底时，命中 / 撞边 / 行走不会因为「暂时没有轮廓」而停摆。
+    let cancelled = false;
+    if (!cached) {
+      void loadPetAlphaMask(petAssetSrc).then((mask) => {
+        if (cancelled || !mask) {
+          return;
+        }
+        // 逐帧采样已经产出更新轮廓时不要覆盖
+        if (petAlphaMaskSrcRef.current === petAssetSrc) {
+          return;
+        }
+        petMaskCacheRef.current.set(petAssetSrc, mask);
+        petAlphaMaskRef.current = mask;
+        petAlphaMaskSrcRef.current = petAssetSrc;
+        syncInteractiveRects();
+      });
+    }
+
     const image = petRef.current?.querySelector<HTMLImageElement>("img");
     if (!image) {
-      return;
+      return () => {
+        cancelled = true;
+      };
     }
     // 动态 WebP 的逐帧边界会变化：持续跟随当前可见帧，而不是按 URL 只采样一次。
-    // 采样失败（临时解码失败）时不清空缓存，只暂停依赖轮廓的命中与边界动作，下一帧继续重试。
-    return watchPetImageAlphaMask(image, (mask) => {
+    // 采样失败（临时解码失败）时不清空缓存，下一帧继续重试。
+    const stopWatchingMask = watchPetImageAlphaMask(image, (mask) => {
       if (mask) {
         petMaskCacheRef.current.set(petAssetSrc, mask);
         petAlphaMaskRef.current = mask;
@@ -1041,6 +1064,10 @@ export function App() {
       // 轮廓变化后立即按当前可见帧重报热区与碰撞边界
       syncInteractiveRects();
     });
+    return () => {
+      cancelled = true;
+      stopWatchingMask();
+    };
   }, [isPetVideo, petAssetSrc, syncInteractiveRects]);
 
   useEffect(() => {

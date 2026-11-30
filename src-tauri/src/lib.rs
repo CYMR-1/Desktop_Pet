@@ -30,10 +30,10 @@ use settings::{
     AppSettingsPatch, LlmSettingsUpdate, PublicAppSettings, SettingsPayload,
 };
 use window_math::{
-    clamp_position_to_work_area, compute_dock_snap, compute_menu_resize_position, compute_walk_step,
-    is_correction_sane, is_point_in_rects, should_apply_position_change,
-    visual_correction_to_work_area, visual_rect_physical, DockSide, InteractiveRect, MenuPanelSide,
-    PhysicalBounds,
+    clamp_position_to_work_area, compute_dock_snap, compute_menu_resize_position,
+    compute_walk_step, compute_walk_step_by_window, is_correction_sane, is_point_in_rects,
+    should_apply_position_change, visual_correction_to_work_area, visual_rect_physical, DockSide,
+    InteractiveRect, MenuPanelSide, PhysicalBounds,
 };
 
 const BASE_WINDOW_WIDTH: f64 = 260.0;
@@ -2115,16 +2115,18 @@ fn step_pet_walk(
         let (window_x, window_y) = mapping_window_position(&mapping, visual_x, visual_y);
         (window_x, window_y, hit)
     } else {
-        // 轮廓缺失（贴图刚切换 / 遮罩临时解码失败）时**暂停**漫步与撞边判定。
-        // 过去这里退回客户区，等于把贴图矩形当角色边界：透明留白被算作可见区域，
-        // 撞边会提前触发，停靠也会停在看不见的留白上。前端会持续重采样轮廓，
-        // 恢复上报后本条漫步自动继续。
-        pos_trace("walk", "缺少角色轮廓，本轮暂停步进与撞边判定");
-        return Ok(WalkStepResult {
-            moved: false,
-            hit_edge: false,
-            direction: dir,
-        });
+        // 轮廓缺失（贴图刚切换 / 遮罩临时解码失败）：**继续移动**，但跳过轮廓级的撞边与停靠判定，
+        // 只用整窗外框夹紧工作区。这样既不会原地踏步（此前直接暂停会让角色永远不动），
+        // 也不会把角色走出屏幕；依赖轮廓的命中与边界动作仍然暂停（`hit_edge` 恒为 false）。
+        pos_trace("walk", "缺少角色轮廓：跳过轮廓撞边判定，按整窗外框夹紧后继续步进");
+        let (fallback_x, fallback_y) = compute_walk_step_by_window(
+            (pos.x, pos.y),
+            (outer_size.width, outer_size.height),
+            area_bounds,
+            dir,
+            step_px,
+        );
+        (fallback_x, fallback_y, false)
     };
 
     let moved = next_x != pos.x || next_y != pos.y;
