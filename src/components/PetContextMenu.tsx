@@ -1,4 +1,5 @@
 import { forwardRef, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { resolveMenuPosition, type MenuPanelSide } from "../core/menuLayout";
 import {
   PET_CATEGORIES,
   getCategoryCounts,
@@ -11,6 +12,10 @@ interface PetContextMenuProps {
   open: boolean;
   x: number;
   y: number;
+  /** 后端为菜单腾出的面板所在侧；`none` 表示空间不足、按光标位置显示 */
+  panelSide: MenuPanelSide;
+  /** 面板横向净空（逻辑像素） */
+  panelWidth: number;
   currentPetId: PetId;
   alwaysOnTop: boolean;
   passthroughLocked: boolean;
@@ -37,20 +42,26 @@ type MenuView = "main" | "pets";
 
 const MENU_ESTIMATED_WIDTH = 176;
 const MENU_ESTIMATED_HEIGHT = 332;
-const VIEWPORT_PADDING = 8;
 
-function clampMenuPosition(
-  targetX: number,
-  targetY: number,
+/** 以当前视口尺寸调用纯定位函数（视口尺寸只在浏览器环境可得） */
+function computeMenuPosition(
+  x: number,
+  y: number,
   width: number,
-  height: number
+  height: number,
+  panelSide: MenuPanelSide,
+  panelWidth: number
 ): { left: number; top: number } {
-  const maxLeft = Math.max(VIEWPORT_PADDING, window.innerWidth - width - VIEWPORT_PADDING);
-  const maxTop = Math.max(VIEWPORT_PADDING, window.innerHeight - height - VIEWPORT_PADDING);
-  return {
-    left: Math.min(Math.max(VIEWPORT_PADDING, targetX), maxLeft),
-    top: Math.min(Math.max(VIEWPORT_PADDING, targetY), maxTop),
-  };
+  return resolveMenuPosition({
+    cursorX: x,
+    cursorY: y,
+    width,
+    height,
+    viewportWidth: window.innerWidth,
+    viewportHeight: window.innerHeight,
+    panelSide,
+    panelWidth,
+  });
 }
 
 /** 宠物右键控制菜单（支持主视图与紧凑分类切换角色子视图） */
@@ -60,6 +71,8 @@ export const PetContextMenu = forwardRef<HTMLDivElement, PetContextMenuProps>(
       open,
       x,
       y,
+      panelSide,
+      panelWidth,
       currentPetId,
       alwaysOnTop,
       passthroughLocked,
@@ -92,6 +105,8 @@ export const PetContextMenu = forwardRef<HTMLDivElement, PetContextMenuProps>(
       y: number;
       view: MenuView;
       selectedCategory: "all" | PetCategoryId;
+      side: MenuPanelSide;
+      panelWidth: number;
       left: number;
       top: number;
     } | null>(null);
@@ -132,13 +147,24 @@ export const PetContextMenu = forwardRef<HTMLDivElement, PetContextMenuProps>(
       prevOpenRef.current = open;
     }, [open]);
 
-    const estimatedPos = clampMenuPosition(x, y, MENU_ESTIMATED_WIDTH, MENU_ESTIMATED_HEIGHT);
+    const estimatedPos = computeMenuPosition(
+      x,
+      y,
+      MENU_ESTIMATED_WIDTH,
+      MENU_ESTIMATED_HEIGHT,
+      panelSide,
+      panelWidth
+    );
     const displayPos =
-      measuredPos && measuredPos.x === x && measuredPos.y === y
+      measuredPos &&
+      measuredPos.x === x &&
+      measuredPos.y === y &&
+      measuredPos.side === panelSide &&
+      measuredPos.panelWidth === panelWidth
         ? { left: measuredPos.left, top: measuredPos.top }
         : estimatedPos;
 
-    // 挂载及切换视图/分类后用真实 DOM 尺寸重新夹紧定位，防止被 260x290 主窗口裁切
+    // 挂载及切换视图/分类后用真实 DOM 尺寸重新夹紧定位，防止被主窗口裁切
     useLayoutEffect(() => {
       if (!open) {
         return;
@@ -149,7 +175,7 @@ export const PetContextMenu = forwardRef<HTMLDivElement, PetContextMenuProps>(
       }
       const width = node.offsetWidth || MENU_ESTIMATED_WIDTH;
       const height = node.offsetHeight || MENU_ESTIMATED_HEIGHT;
-      const next = clampMenuPosition(x, y, width, height);
+      const next = computeMenuPosition(x, y, width, height, panelSide, panelWidth);
       setMeasuredPos((prev) => {
         if (
           prev &&
@@ -157,14 +183,25 @@ export const PetContextMenu = forwardRef<HTMLDivElement, PetContextMenuProps>(
           prev.y === y &&
           prev.view === view &&
           prev.selectedCategory === selectedCategory &&
+          prev.side === panelSide &&
+          prev.panelWidth === panelWidth &&
           prev.left === next.left &&
           prev.top === next.top
         ) {
           return prev;
         }
-        return { x, y, view, selectedCategory, left: next.left, top: next.top };
+        return {
+          x,
+          y,
+          view,
+          selectedCategory,
+          side: panelSide,
+          panelWidth,
+          left: next.left,
+          top: next.top,
+        };
       });
-    }, [open, x, y, view, selectedCategory]);
+    }, [open, x, y, view, selectedCategory, panelSide, panelWidth]);
 
     // 布局坐标或子视图变化后立即同步穿透热区
     useLayoutEffect(() => {

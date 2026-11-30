@@ -15,6 +15,7 @@ import {
   type ChatReplyBubbleEvent,
   type ChatRequestMessage,
   type CursorLookEvent,
+  type ContextMenuLayout,
   type GameCompatBehavior,
   type GameCompatChangedEvent,
   type InteractiveRect,
@@ -187,11 +188,17 @@ export async function setDraggingState(dragging: boolean): Promise<void> {
 }
 
 /** 同步右键菜单打开状态给 Rust 后端（打开时聚焦窗口以便点击外部失焦关闭） */
-export async function setContextMenuOpen(open: boolean): Promise<void> {
+/**
+ * 同步右键菜单打开状态
+ *
+ * 打开时后端会在角色旁边腾出一块菜单专属净空，并返回菜单应放在哪一侧；
+ * 收起时后端会把这部分净空还原，角色在屏幕上的位置保持不变。
+ */
+export async function setContextMenuOpen(open: boolean): Promise<ContextMenuLayout> {
   if (!isTauriRuntime()) {
-    return;
+    return { side: "none", panelWidth: 0 };
   }
-  await invoke("set_context_menu_open", { open });
+  return invoke<ContextMenuLayout>("set_context_menu_open", { open });
 }
 
 /** 将窗口位置约束到当前显示器工作区内，防止越界 */

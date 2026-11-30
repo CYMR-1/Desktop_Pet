@@ -39,6 +39,7 @@ import {
   type AppSettings,
   type ChatMessage,
   type ChatRequestMessage,
+  type ContextMenuLayout,
   type InteractiveRect,
   type PetId,
   type WalkSpeed,
@@ -252,6 +253,12 @@ export function App() {
     x: 0,
     y: 0,
   });
+  /**
+   * 右键菜单展开布局（后端按屏幕空间决定菜单放在角色哪一侧）
+   *
+   * 为 null 表示尚未拿到布局：此时不渲染菜单，避免菜单先盖住角色再跳位。
+   */
+  const [menuLayout, setMenuLayout] = useState<ContextMenuLayout | null>(null);
 
   const {
     petId,
@@ -1492,13 +1499,32 @@ export function App() {
   }, [state]);
 
   useEffect(() => {
-    void setContextMenuOpen(menuState.open);
     if (!menuState.open) {
+      setMenuLayout(null);
+      // 收起时后端会把菜单面板占用的窗口净空还原（角色位置保持不变）
+      void setContextMenuOpen(false).catch(() => {
+        // 恢复失败最多让窗口多留一块透明区域，关闭菜单本身不受影响
+      });
       return;
     }
 
     let disposed = false;
     let unlistenBlur: () => void = () => {};
+
+    // 先让后端在角色旁边腾出菜单净空，拿到菜单应放置的侧向后再渲染菜单，
+    // 避免菜单先按旧窗口尺寸出现、随后又被重新定位造成的闪动与遮挡。
+    void setContextMenuOpen(true)
+      .then((layout) => {
+        if (!disposed) {
+          setMenuLayout(layout);
+        }
+      })
+      .catch(() => {
+        if (!disposed) {
+          // 后端不可用时退回「按光标位置显示」的旧行为
+          setMenuLayout({ side: "none", panelWidth: 0 });
+        }
+      });
 
     const handleGlobalPointerDown = (event: PointerEvent) => {
       if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
@@ -2060,6 +2086,7 @@ export function App() {
   };
 
   // 将缩放、透明度与当前角色动态主题色通过 CSS 变量挂载到舞台容器（无硬编码角色色）
+  // 菜单面板展开时额外注入面板宽度：舞台用对应侧的内边距让位，角色在屏幕上保持不动
   const stageStyle = {
     "--pet-scale": String(scale),
     "--pet-opacity": String(opacity),
@@ -2067,6 +2094,7 @@ export function App() {
     "--accent-hover": profile.theme.accentHover,
     "--accent-soft": profile.theme.accentSoft,
     "--accent-border": profile.theme.accentBorder,
+    "--menu-panel-width": menuLayout ? `${menuLayout.panelWidth}px` : "0px",
   } as CSSProperties;
 
   const effectiveFlipped =
@@ -2079,7 +2107,9 @@ export function App() {
 
   return (
     <main
-      className={`pet-stage ${bubbleChatOpen ? "is-bubble-chat-open" : ""}`}
+      className={`pet-stage ${bubbleChatOpen ? "is-bubble-chat-open" : ""} ${
+        menuLayout && menuLayout.side !== "none" ? `is-menu-panel-${menuLayout.side}` : ""
+      }`}
       style={stageStyle}
       onContextMenu={(event) => event.preventDefault()}
     >
@@ -2129,9 +2159,11 @@ export function App() {
 
       <PetContextMenu
         ref={menuRef}
-        open={menuState.open}
+        open={menuState.open && menuLayout !== null}
         x={menuState.x}
         y={menuState.y}
+        panelSide={menuLayout?.side ?? "none"}
+        panelWidth={menuLayout?.panelWidth ?? 0}
         currentPetId={petId}
         alwaysOnTop={alwaysOnTop}
         passthroughLocked={passthroughLocked}

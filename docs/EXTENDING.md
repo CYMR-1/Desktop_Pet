@@ -9,7 +9,7 @@
 项目采用 **「单一目录数据源 + 前后端模块化分离」** 的架构设计，新增角色或调整分类时无需在 Rust 后端或 UI 菜单中手写分支逻辑：
 
 - **单一数据源**：`src/core/petCatalog.json`
-  - 统一声明 `catalogVersion`、`defaultPetId`、作品分类 `categories` 与角色元信息 `pets`。
+  - 统一声明 `catalogVersion`、`defaultPetId`、作品分类 `categories` 与角色元信息 `pets`。`defaultPetId` 决定**全新安装首次启动**的默认角色（当前为 `aemeath` 爱弥斯）；已有配置的用户不受影响，沿用其 `settings.json` 里的 `petId`。
   - **前端**在 `src/core/petRegistry.ts` 中直接导入该 JSON，并与 `src/core/pets/` 下的贴图 URL 映射和台词资源包合并为完整 `PetProfile`；宠物贴图通过 `src/core/assetUrl.ts`（`resolvePetAssetUrl`）在 Tauri 桌面端走 `http://petasset.localhost/` 外置加载，不内联进前端产物与 `.exe`。
   - **Rust 后端**在 `src-tauri/src/catalog.rs` 中通过 `init_catalog_from_app` 于运行期优先读取外置 `resources/petCatalog.json`（开发态回退 `src/core/petCatalog.json`，缺失或损坏时回退编译期内置 JSON），自动驱动配置合法性校验、系统托盘分类子菜单生成与托盘悬浮提示。
 - **前端核心与界面分层**：
@@ -25,7 +25,8 @@
   - `src/core/proactive.ts`：空闲主动搭话的纯函数判定（空闲阈值、打扰场景、气泡停留时长），并集中防御 NaN 等脏数据。
   - `src/core/*.test.ts`：Vitest 单元测试（`npm.cmd test`），覆盖点击手势、主动搭话判定与时间段划分。
   - `src/core/chatHistory.ts`：按角色隔离的异步会话历史管理层，在桌面端通过后端 `chat_history` 命令读写 `%APPDATA%/chat_history/<petId>.json` 并订阅 `pet:chat-history-changed` 跨窗口同步（首次读取支持从旧 `localStorage` 自动一次性迁移并清理），浏览器预览模式保留 `localStorage` 降级。
-  - `src/core/windowController.ts`：封装 Tauri 2 窗口控制、气泡聊天窗口尺寸联动（`setBubbleChatOpen`）、AI 对话与历史/测试命令、全局快捷键状态控制、`pet:game-compat-changed` 等事件订阅及浏览器预览降级逻辑。
+  - `src/core/windowController.ts`：封装 Tauri 2 窗口控制、气泡聊天窗口尺寸联动（`setBubbleChatOpen`）、右键菜单净空联动（`setContextMenuOpen`，返回菜单该放在角色哪一侧）、AI 对话与历史/测试命令、全局快捷键状态控制、`pet:game-compat-changed` 等事件订阅及浏览器预览降级逻辑。
+  - `src/core/menuLayout.ts`：右键菜单定位的纯几何逻辑（面板侧定位、视口夹紧、垂直夹紧），由 `menuLayout.test.ts` 覆盖。
   - `src/components/SpeechBubble.tsx` & `src/styles/global.css`：主宠物互动台词气泡与深色圆角胶囊风格的桌面气泡直接聊天双模式组件。
   - `src/components/ChatWindow.tsx` & `src/styles/chat.css`：独立 AI 对话窗口，支持流式 SSE 实时输出、中断生成、失败重试、与桌面气泡共用本机 `chat_history/<petId>.json` 会话历史及动态角色主题色。
   - `src/components/ShortcutRecorder.tsx`：基于 `event.code` 的组合键录制控件，支持录制期暂停全局热键、清除与冲突/错误提示。
@@ -37,7 +38,7 @@
   - `src-tauri/src/llm.rs`：OpenAI 兼容接口流式 SSE（跨块 UTF-8 与 `\r\n` 处理）及非流式 JSON 对话请求、取消令牌管理、连通性测试与主宠物气泡摘要广播。
   - `src-tauri/src/settings.rs`：配置结构（含 `game_compat_mode`、`game_compat_behavior`、`ShortcutSettings`、`LlmSettings`）、参数归一化（含空人设自动补全官方人设）与 `%APPDATA%` 本地磁盘持久化。
   - `src-tauri/src/shortcuts.rs`：基于 `tauri-plugin-global-shortcut` 的 6 项全局热键同步注册、重复冲突检测、录制期暂停与动作分发。
-  - `src-tauri/src/window_math.rs`：鼠标穿透热区命中检测、工作区边界夹紧与漫步步进计算。
+  - `src-tauri/src/window_math.rs`：鼠标穿透热区命中检测、工作区边界夹紧、漫步步进与尺寸变化的窗口定位计算（`compute_anchored_resize_position` 底部中心锚点、`compute_menu_resize_position` 右键菜单面板锚点）。
   - `src-tauri/src/lib.rs`：主窗口 / 设置窗口 / AI 对话窗口异步防死锁建窗与生命周期管理、系统托盘装配、游戏兼容模式与聊天记录命令集成、切换角色自动同步未自定义人设、热区穿透轮询与 Commands 注册。
 
 ---
@@ -61,9 +62,14 @@ src/assets/pets/example_pet/
 ├── yawn.webp    # 可选：待机微动作 · 打哈欠
 ├── stretch.webp # 可选：待机微动作 · 伸懒腰
 ├── look.webp    # 可选：待机微动作 · 张望
+├── cool.webp    # 可选：角色专属彩蛋状态 · 得意 / 耍帅
+├── surprised.webp # 可选：角色专属彩蛋状态 · 惊讶
+├── snowman.webp # 可选：角色专属彩蛋状态 · 堆雪人（示例：奥黛塔）
 ├── pat.webp     # 可选：长按摸头（缺省复用 happy）
 └── dock.webp    # 可选：贴边停靠姿态（缺省回退 idle）
 ```
+
+> `cool` / `surprised` / `snowman` 属于**角色专属彩蛋状态**——不是每个角色都有的状态，只由拥有对应贴图的角色自己声明（例如胡桃有 `cool` + `surprised`，奥黛塔有 `snowman`，爱弥斯两者皆无）。状态机抽待机彩蛋时会用 `resolveMicroActionPool` 按 `profile.assets` 过滤，没有素材的角色绝不会被抽中，不会出现「同一张 idle 换台词」的观感。若为某角色登记了其中任一贴图，就必须同时登记同状态台词（`src/core/petRegistry.test.ts` 会校验这一约束）。
 
 > 没有美术产能时可以先放**文字占位图**（黑字白底、角色名 + 状态名两行，与内置角色同款），但**必须在资源包里显式登记**并在注释里写明「占位」——不要依赖 `getPetAsset` 对缺失状态静默回退 `idle`，否则功能触发时看起来毫无反应。
 
@@ -140,6 +146,9 @@ export const EXAMPLE_PET_ASSET_BUNDLE: PetAssetBundle = {
     yawn: ["唔……打个哈欠……"],
     stretch: ["伸个懒腰～"],
     look: ["那边有什么好玩的吗？"],
+    cool: ["这个姿势，是不是很帅？"],
+    surprised: ["哇，吓我一跳！"],
+    snowman: ["雪人堆好了，来看看？"],
     pat: ["摸头……也不是不可以。"],
   },
   // 可选：按时间段划分的主动搭话台词，缺省时回退到 idle 台词
@@ -151,7 +160,7 @@ export const EXAMPLE_PET_ASSET_BUNDLE: PetAssetBundle = {
 };
 ```
 
-> 说明：`lines` 的类型为 `PetLines`（`Partial<Record<PetState, string[]>> & { idle: string[] }`），因此只有 `idle` 必填，其余状态（`walk` / `drag` / `happy` / `sleep` / `angry` / `yawn` / `stretch` / `look` / `pat`）缺省时由 `pickPetLine` 自动回退到 idle 台词。`assets` 中的状态贴图为可选项，未配置时 `getPetAsset` 会自动回退到 `idle`，因此扩展新状态无需先准备美术资源；摸头 `pat` 目前复用角色开心表情并叠加 CSS 反馈，后续放入 `pets/<id>/pat.webp` 后只需在 `assets.pat` 指向它即可。
+> 说明：`lines` 的类型为 `PetLines`（`Partial<Record<PetState, string[]>> & { idle: string[] }`），因此只有 `idle` 必填，其余状态（`walk` / `drag` / `happy` / `sleep` / `angry` / `yawn` / `stretch` / `look` / `cool` / `surprised` / `snowman` / `pat` / `dock`）缺省时由 `pickPetLine` 自动回退到 idle 台词。`assets` 中的状态贴图为可选项，未配置时 `getPetAsset` 会自动回退到 `idle`，因此扩展新状态无需先准备美术资源；摸头 `pat` 目前复用角色开心表情并叠加 CSS 反馈，后续放入 `pets/<id>/pat.webp` 后只需在 `assets.pat` 指向它即可。
 
 2. 在 `src/core/pets/index.ts` 的 `PET_ASSET_BUNDLES` 中完成注册：
 
@@ -204,12 +213,15 @@ export const PET_ASSET_BUNDLES: Record<string, PetAssetBundle> = {
     | "yawn"
     | "stretch"
     | "look"
+    | "cool"
+    | "surprised"
+    | "snowman"
     | "pat"
     | "dock";
   ```
 - 状态调度位于 `src/core/usePetStateMachine.ts` 中的 `usePetStateMachine`：
   - 状态机通过 `resolvePetId`、`getPetProfile` 与 `pickPetLine` 读取当前角色数据，完全不依赖具体 DOM 结构或贴图类型。
-  - 待机微动作：`MICRO_ACTION_STATES`（`yawn` / `stretch` / `look`）会在 `idle` 时按 7–16 秒的随机间隔穿插一次 1.6–2.4 秒的短动作，30% 概率配一句低声台词；微动作不重置自动打盹计时，进入漫步 / 拖拽 / 睡眠 / 互动时立即停表。可通过 `usePetStateMachine({ enableMicroActions })` 关闭。
+  - 待机微动作：候选池由 `SHARED_MICRO_ACTION_STATES`（`yawn` / `stretch` / `look`）与 `EXCLUSIVE_MICRO_ACTION_STATES`（`cool` / `surprised` / `snowman`，角色专属）组成，`resolveMicroActionPool` 会按当前角色**实际拥有的 `assets`** 过滤后才参与抽取——因此只登记了部分彩蛋素材的角色（奥黛塔只有 `snowman`、爱弥斯两者皆无）不会被抽到没有贴图的状态。抽中后宠物会在 `idle` 时按 7–16 秒的随机间隔穿插一次 1.6–2.4 秒的短动作，30% 概率配一句低声台词；微动作不重置自动打盹计时，进入漫步 / 拖拽 / 睡眠 / 互动时立即停表。可通过 `usePetStateMachine({ enableMicroActions })` 关闭。
   - 长按摸头：`triggerHeadPat()` 切入 `pat` 状态并展示角色 `lines.pat` 台词，2.6 秒后自动回到待机。
   - 空闲主动搭话：`sayAmbientLine(text, durationMs?)` 只弹台词气泡、不改变表情状态；若宠物正处于 `sleep`，会先唤醒到 `idle` 并按正常打盹时长重新计时，避免「睡着说久坐提醒」。App 侧根据 `settings.proactiveChatSeconds`（默认 0 关闭，可配置 1–60 分钟）与用户最近操作时间定时调用，并用 `pickProactiveLine` 按时间段选取台词（可传入 `excludeText` 避开上一条）。
 - 若需新增行为状态（例如 `"chat"` 对话思考态或 `"music"` 互动状态）：
@@ -220,6 +232,7 @@ export const PET_ASSET_BUNDLES: Record<string, PetAssetBundle> = {
 - 视线跟随：`src-tauri/src/lib.rs` 的热区轮询（60ms）在光标靠近主窗口时广播 `pet:cursor-look`（`{ x, y, active }`，窗口内逻辑像素坐标，离开范围时补发一次 `active: false`）；`src/App.tsx` 订阅后以宠物头部为锚点归一化到 `-1 ~ 1`，写入 `.pet-hit-area` 的 `--gaze-x` / `--gaze-y`，最终由 `.pet-image` 的 `translate` 属性生效（与镜像翻转的 `transform` 互不覆盖）。浏览器预览模式没有后台轮询，自动退化为窗口内 `pointermove` 监听。
 - 像素级命中与轮廓碰撞：`src/core/petHitMask.ts` 加载当前状态贴图（`crossOrigin="anonymous"`，依赖 `petasset` 响应里的 `Access-Control-Allow-Origin`），读取 alpha 生成归一化网格，输出「命中矩形」与「内容包围盒」；`App.tsx` 通过 `update_interactive_rects` 上报只覆盖角色实体的热区，通过 `update_pet_visual_bounds` 上报轮廓矩形，Rust 端据此执行漫步触边、拖拽夹紧与归位（贴图留白允许越界）。贴图镜像显示时遮罩与包围盒同步水平翻转；视频（`.webm`）或遮罩计算失败时自动回退整块矩形与整窗尺寸。新增角色无需额外配置，遮罩按状态贴图自动生成。
 - 撞边行为：设置项 `edgeBehavior`（`bounce` / `dock`）决定漫步撞边后反弹还是进入 `dock` 贴边停靠；停靠台词通过 `lines.dock` 配置（缺省回退 idle），并有 3 分钟冷却。
+- 右键菜单净空（避免菜单遮挡角色）：`set_context_menu_open` 命令在打开菜单时按当前显示器工作区的可用空间，选一个能放下 `MENU_PANEL_WIDTH`（208 逻辑像素）的一侧（右侧优先），把主窗口向该侧扩展一块菜单专属净空，并用 `compute_menu_resize_position` 固定对侧边缘、底边不动——**角色在屏幕上的位置保持不变**。命令返回 `{ side, panelWidth }`，前端 `menuLayout.ts` 据此把菜单放进该净空、并给 `.pet-stage` 加对应侧内边距抵消角色位移；两侧都放不下时返回 `side: "none"` 退回「按光标位置显示」。关闭（含失焦 / 游戏兼容隐藏等被动路径）统一走 `collapse_menu_panel` 还原尺寸，菜单展开期间不落盘窗口坐标。
 - 位置与夹紧不变量（改动窗口行为前务必遵守，详见 `docs/POSITION_DRIFT_AUDIT.md`）：
   1. 命中矩形、角色轮廓、可见内容并集一律用 **布局盒**（`measureLayoutBox`，基于 `offsetLeft/offsetTop/offsetWidth/offsetHeight`），**禁止**用 `getBoundingClientRect()`——它会把状态动画与视线位移算进去，导致几何每帧抖动、反复触发夹紧。
   2. 夹紧只允许叠加「越界位移量」，不得重算绝对坐标；内容在工作区内时修正量必须为 `(0, 0)`。

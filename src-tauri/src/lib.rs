@@ -30,9 +30,9 @@ use settings::{
     AppSettingsPatch, LlmSettingsUpdate, PublicAppSettings, SettingsPayload,
 };
 use window_math::{
-    clamp_position_to_work_area, compute_anchored_resize_position, compute_walk_step,
-    is_correction_sane, is_point_in_rects, should_apply_position_change,
-    visual_correction_to_work_area, visual_rect_physical, InteractiveRect, PhysicalBounds,
+    clamp_position_to_work_area, compute_menu_resize_position, compute_walk_step, is_correction_sane,
+    is_point_in_rects, should_apply_position_change, visual_correction_to_work_area,
+    visual_rect_physical, InteractiveRect, MenuPanelSide, PhysicalBounds,
 };
 
 const BASE_WINDOW_WIDTH: f64 = 260.0;
@@ -41,6 +41,12 @@ const MIN_WINDOW_WIDTH: f64 = 220.0;
 const MIN_WINDOW_HEIGHT: f64 = 330.0;
 const BUBBLE_CHAT_MIN_WIDTH: f64 = 280.0;
 const BUBBLE_CHAT_EXTRA_HEIGHT: f64 = 110.0;
+/// 右键菜单展开时在角色旁边新增的横向净空（逻辑像素）：菜单本体 192 宽 + 两侧留白
+const MENU_PANEL_WIDTH: f64 = 208.0;
+/// 右键菜单展开时的最小窗口高度（逻辑像素）：让主菜单不需要滚动即可完整显示
+const MENU_PANEL_MIN_HEIGHT: f64 = 392.0;
+/// 判断某一侧是否「放得下面板」时预留的安全边距（逻辑像素）
+const MENU_PANEL_EDGE_MARGIN: f64 = 10.0;
 
 /// 全局退出标志：置位后立刻中止后台热区轮询并放行窗口关闭销毁
 static APP_EXITING: AtomicBool = AtomicBool::new(false);
@@ -82,6 +88,12 @@ struct PetWindowInner {
     passthrough_locked: bool,
     dragging: bool,
     menu_open: bool,
+    /// 右键菜单面板当前所在的侧向（未展开时为 `None`）
+    menu_panel_side: MenuPanelSide,
+    /// 为右键菜单额外展开的横向净空（逻辑像素，未展开时为 0）
+    menu_panel_width: f64,
+    /// 菜单展开时的窗口高度下限（逻辑像素，按屏幕上方可用空间上限收窄；未展开时为 0）
+    menu_panel_min_height: f64,
     bubble_chat_open: bool,
     last_cursor_ignored: Option<bool>,
     game_fullscreen_active: bool,
@@ -115,6 +127,9 @@ impl PetWindowState {
                 passthrough_locked,
                 dragging: false,
                 menu_open: false,
+                menu_panel_side: MenuPanelSide::None,
+                menu_panel_width: 0.0,
+                menu_panel_min_height: 0.0,
                 bubble_chat_open: false,
                 last_cursor_ignored: None,
                 game_fullscreen_active: false,
@@ -397,6 +412,8 @@ fn reconcile_game_compat_state(
 
     if do_blur_menu {
         let _ = app.emit("pet:window-blurred", ());
+        // 关闭菜单同时回收它占用的窗口净空（内部按旧面板侧还原，角色位置不跳动）
+        collapse_menu_panel(app, window);
     }
     if do_shrink_bubble {
         apply_main_window_scale(window, scale, false);
@@ -670,33 +687,63 @@ fn clamp_window_position_inner(window: &WebviewWindow) -> Result<(), String> {
     Ok(())
 }
 
-/// 计算主窗口在不同缩放与气泡聊天展开状态下的逻辑尺寸
-pub fn compute_main_window_logical_size(scale: f64, bubble_chat_open: bool) -> (f64, f64) {
+/// 计算主窗口在不同缩放、气泡聊天与右键菜单展开状态下的逻辑尺寸
+pub fn compute_main_window_logical_size(
+    scale: f64,
+    bubble_chat_open: bool,
+    menu_panel_width: f64,
+    menu_min_height: f64,
+) -> (f64, f64) {
     let normal_w = (BASE_WINDOW_WIDTH * scale).round().max(MIN_WINDOW_WIDTH);
     let normal_h = (BASE_WINDOW_HEIGHT * scale).round().max(MIN_WINDOW_HEIGHT);
+    let mut width = normal_w;
+    let mut height = normal_h;
     if bubble_chat_open {
-        (
-            normal_w.max(BUBBLE_CHAT_MIN_WIDTH),
-            normal_h + BUBBLE_CHAT_EXTRA_HEIGHT,
-        )
-    } else {
-        (normal_w, normal_h)
+        width = width.max(BUBBLE_CHAT_MIN_WIDTH);
+        height += BUBBLE_CHAT_EXTRA_HEIGHT;
     }
+    if menu_panel_width > 0.0 {
+        // 菜单面板是角色旁边的专属净空：只加宽，不挤压原有角色区域；
+        // 高度按「屏幕上方可用空间」补到菜单能完整显示为止（放不下时菜单退化为滚动）。
+        width += menu_panel_width;
+        if menu_min_height > 0.0 {
+            height = height.max(menu_min_height);
+        }
+    }
+    (width, height)
 }
 
-/// 将主窗口逻辑尺寸同步到当前缩放与气泡聊天状态，保持底部中心点稳定并夹紧到工作区内
+/// 将主窗口逻辑尺寸同步到当前缩放、气泡聊天与菜单面板状态
+///
+/// 角色在屏幕上的位置保持不变：展开 / 收起右键菜单面板时按面板所在侧固定对侧边缘，
+/// 其余场景沿用既有的「底部中心锚点」行为。
 fn apply_main_window_scale(window: &WebviewWindow, scale: f64, bubble_chat_open: bool) {
+    let state = window.state::<PetWindowState>();
+    let (menu_panel_side, menu_panel_width, menu_min_height) = {
+        let guard = match state.inner.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        (
+            guard.menu_panel_side,
+            guard.menu_panel_width,
+            guard.menu_panel_min_height,
+        )
+    };
+
     let old_pos = window.outer_position().ok();
     let old_size = window.outer_size().ok();
-    let (width, height) = compute_main_window_logical_size(scale, bubble_chat_open);
+    let (width, height) =
+        compute_main_window_logical_size(scale, bubble_chat_open, menu_panel_width, menu_min_height);
     let _ = window.set_size(Size::Logical(LogicalSize::new(width, height)));
     if let (Some(pos), Some(old_sz)) = (old_pos, old_size) {
         if let Ok(new_sz) = window.outer_size() {
-            let (next_x, next_y) = compute_anchored_resize_position(
+            let (next_x, next_y) = compute_menu_resize_position(
                 pos.x,
                 pos.y,
                 (old_sz.width, old_sz.height),
                 (new_sz.width, new_sz.height),
+                menu_panel_side,
             );
             if next_x != pos.x || next_y != pos.y {
                 let _ = window.set_position(Position::Physical(PhysicalPosition::new(
@@ -910,8 +957,11 @@ fn persist_main_window_position(app: &AppHandle, window: &WebviewWindow) {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        // 气泡聊天展开期间窗口顶部向上延展，跳过坐标落盘以免污染常态位置
-        if !guard.settings.remember_position || guard.bubble_chat_open {
+        // 气泡聊天与右键菜单展开期间窗口会临时延展，跳过坐标落盘以免污染常态位置
+        if !guard.settings.remember_position
+            || guard.bubble_chat_open
+            || guard.menu_panel_width > 0.0
+        {
             return;
         }
         if guard.settings.last_x == Some(pos.x) && guard.settings.last_y == Some(pos.y) {
@@ -1215,28 +1265,175 @@ fn set_dragging_state(
     Ok(())
 }
 
-/// 同步右键菜单打开状态：打开时聚焦主窗口，以便点击窗口外时触发系统失焦自动关闭
+/// 右键菜单展开布局（返回给前端：菜单放在哪一侧、可以占用多少净空）
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextMenuLayout {
+    /// 菜单面板所在侧：`left` / `right` / `none`（两侧都放不下时退回「菜单覆盖角色」的旧行为）
+    pub side: String,
+    /// 为菜单展开的横向净空（逻辑像素，`none` 时为 0）
+    pub panel_width: f64,
+}
+
+impl ContextMenuLayout {
+    /// 未展开时的空布局
+    fn closed() -> Self {
+        Self {
+            side: MenuPanelSide::None.as_str().to_string(),
+            panel_width: 0.0,
+        }
+    }
+}
+
+/// 按当前显示器工作区的可用空间决定菜单面板展开侧（优先右侧，其次左侧）
+///
+/// 同时计算窗口需要补到的高度：菜单约 370 逻辑像素高，而常态窗口只有 330，
+/// 因此需要在窗口上方（底边固定，向上生长）补出差额；补多少受「窗口上方到工作区顶部」
+/// 的可用空间限制，放不下的部分由菜单自身滚动兜底，绝不把角色顶出屏幕。
+fn resolve_menu_panel_layout(window: &WebviewWindow, scale: f64) -> (MenuPanelSide, f64, f64) {
+    let (Ok(pos), Ok(size)) = (window.outer_position(), window.outer_size()) else {
+        return (MenuPanelSide::None, 0.0, 0.0);
+    };
+    let monitor = window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| window.primary_monitor().ok().flatten());
+    let Some(monitor) = monitor else {
+        return (MenuPanelSide::None, 0.0, 0.0);
+    };
+
+    let safe_scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    let panel_px = (MENU_PANEL_WIDTH * safe_scale).round().max(0.0) as i64;
+    let margin_px = (MENU_PANEL_EDGE_MARGIN * safe_scale).round().max(0.0) as i64;
+
+    let area = monitor.work_area();
+    let work_left = i64::from(area.position.x);
+    let work_top = i64::from(area.position.y);
+    let work_right = work_left + i64::from(area.size.width);
+    let window_left = i64::from(pos.x);
+    let window_right = window_left + i64::from(size.width);
+    let room_right = work_right - window_right - margin_px;
+    let room_left = window_left - work_left - margin_px;
+
+    let side = if room_right >= panel_px {
+        MenuPanelSide::Right
+    } else if room_left >= panel_px {
+        MenuPanelSide::Left
+    } else {
+        MenuPanelSide::None
+    };
+    if side == MenuPanelSide::None {
+        return (MenuPanelSide::None, 0.0, 0.0);
+    }
+
+    // 高度：常态窗口高度与菜单下限的差额，最多补到「窗口上方可用空间」为止
+    let normal_height = compute_main_window_logical_size(scale, false, 0.0, 0.0).1;
+    let deficit = (MENU_PANEL_MIN_HEIGHT - normal_height).max(0.0);
+    let room_above = (i64::from(pos.y) - work_top - margin_px).max(0) as f64 / safe_scale;
+    let min_height = normal_height + deficit.min(room_above);
+
+    (side, MENU_PANEL_WIDTH, min_height)
+}
+
+/// 收起右键菜单面板并把窗口尺寸还原（失焦 / 隐藏等被动关闭路径共用）
+fn collapse_menu_panel(app: &AppHandle, window: &WebviewWindow) {
+    let state = app.state::<PetWindowState>();
+    let (panel_side, panel_width, scale, bubble_chat_open) = {
+        let guard = match state.inner.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        (
+            guard.menu_panel_side,
+            guard.menu_panel_width,
+            guard.settings.scale,
+            guard.bubble_chat_open,
+        )
+    };
+
+    if panel_width <= 0.0 {
+        return;
+    }
+
+    // 必须先把状态清成「未展开」之前的尺寸回收掉：apply 内部按面板侧固定对侧边缘，
+    // 这样角色在屏幕上的位置不会因为菜单收起而跳动。
+    if panel_side != MenuPanelSide::None {
+        apply_main_window_scale(window, scale, bubble_chat_open);
+    }
+
+    let mut guard = match state.inner.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    guard.menu_open = false;
+    guard.menu_panel_side = MenuPanelSide::None;
+    guard.menu_panel_width = 0.0;
+    guard.menu_panel_min_height = 0.0;
+}
+
+/// 同步右键菜单打开状态：打开时在角色旁边腾出菜单专属净空，并聚焦主窗口以便失焦自动关闭
 #[tauri::command]
 fn set_context_menu_open(
     open: bool,
     window: WebviewWindow,
     app: AppHandle,
     state: State<'_, PetWindowState>,
-) -> Result<(), String> {
+) -> Result<ContextMenuLayout, String> {
     ensure_window_label(&window, &["main"])?;
-    {
-        let mut guard = match state.inner.lock() {
+
+    let (scale, bubble_chat_open, prev_side, prev_width) = {
+        let guard = match state.inner.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        guard.menu_open = open;
-    }
+        (
+            guard.settings.scale,
+            guard.bubble_chat_open,
+            guard.menu_panel_side,
+            guard.menu_panel_width,
+        )
+    };
+
+    let layout = if open {
+        let (side, panel_width, panel_min_height) = resolve_menu_panel_layout(&window, scale);
+        if side != prev_side || (panel_width - prev_width).abs() > f64::EPSILON {
+            {
+                let mut guard = match state.inner.lock() {
+                    Ok(guard) => guard,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                guard.menu_panel_side = side;
+                guard.menu_panel_width = panel_width;
+                guard.menu_panel_min_height = panel_min_height;
+            }
+            apply_main_window_scale(&window, scale, bubble_chat_open);
+        }
+        {
+            let mut guard = match state.inner.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            guard.menu_open = true;
+        }
+        ContextMenuLayout {
+            side: side.as_str().to_string(),
+            panel_width,
+        }
+    } else {
+        collapse_menu_panel(&app, &window);
+        ContextMenuLayout::closed()
+    };
 
     refresh_main_window_no_activate(&app);
     if open {
         let _ = window.set_focus();
     }
-    Ok(())
+    Ok(layout)
 }
 
 /// 切换主窗口气泡聊天展开状态，锚定底部中心点扩展或收起主窗口尺寸
@@ -2319,17 +2516,18 @@ pub fn run() {
                         persist_main_window_position(&app_for_main_events, &window_for_events);
                     }
                     tauri::WindowEvent::Focused(false) => {
-                        let should_emit = {
+                        let was_open = {
                             let state = app_for_main_events.state::<PetWindowState>();
-                            let mut guard = match state.inner.lock() {
+                            let guard = match state.inner.lock() {
                                 Ok(guard) => guard,
                                 Err(poisoned) => poisoned.into_inner(),
                             };
-                            let was_open = guard.menu_open;
-                            guard.menu_open = false;
-                            was_open
+                            guard.menu_open
                         };
-                        if should_emit {
+                        // 失焦即视为菜单关闭：一并把菜单面板让出的窗口尺寸回收，
+                        // 否则窗口会一直停在放大状态（前端 effect 可能来不及执行）
+                        collapse_menu_panel(&app_for_main_events, &window_for_events);
+                        if was_open {
                             let _ = app_for_main_events.emit("pet:window-blurred", ());
                         }
                         refresh_main_window_no_activate(&app_for_main_events);
@@ -2424,7 +2622,8 @@ pub fn run() {
 mod tests {
     use super::{
         compute_main_window_logical_size, normalize_settings_section,
-        resolve_system_prompt_on_pet_change, PetWindowState,
+        resolve_system_prompt_on_pet_change, PetWindowState, MENU_PANEL_MIN_HEIGHT,
+        MENU_PANEL_WIDTH,
     };
     use crate::catalog;
     use crate::settings::AppSettings;
@@ -2493,13 +2692,47 @@ mod tests {
     }
 
     #[test]
-    fn compute_main_window_logical_size_expands_only_when_bubble_chat_open() {
-        assert_eq!(compute_main_window_logical_size(1.0, false), (260.0, 330.0));
-        assert_eq!(compute_main_window_logical_size(1.0, true), (280.0, 440.0));
-        assert_eq!(compute_main_window_logical_size(0.5, false), (220.0, 330.0));
-        assert_eq!(compute_main_window_logical_size(0.5, true), (280.0, 440.0));
-        assert_eq!(compute_main_window_logical_size(1.5, false), (390.0, 435.0));
-        assert_eq!(compute_main_window_logical_size(1.5, true), (390.0, 545.0));
+    fn compute_main_window_logical_size_expands_only_for_bubble_chat_and_menu_panel() {
+        assert_eq!(
+            compute_main_window_logical_size(1.0, false, 0.0, 0.0),
+            (260.0, 330.0)
+        );
+        assert_eq!(
+            compute_main_window_logical_size(1.0, true, 0.0, 0.0),
+            (280.0, 440.0)
+        );
+        assert_eq!(
+            compute_main_window_logical_size(0.5, false, 0.0, 0.0),
+            (220.0, 330.0)
+        );
+        assert_eq!(
+            compute_main_window_logical_size(0.5, true, 0.0, 0.0),
+            (280.0, 440.0)
+        );
+        assert_eq!(
+            compute_main_window_logical_size(1.5, false, 0.0, 0.0),
+            (390.0, 435.0)
+        );
+        assert_eq!(
+            compute_main_window_logical_size(1.5, true, 0.0, 0.0),
+            (390.0, 545.0)
+        );
+
+        // 菜单面板：只加宽角色旁边的净空，并把高度补到菜单能完整显示的下限
+        assert_eq!(
+            compute_main_window_logical_size(1.0, false, MENU_PANEL_WIDTH, MENU_PANEL_MIN_HEIGHT),
+            (260.0 + MENU_PANEL_WIDTH, MENU_PANEL_MIN_HEIGHT)
+        );
+        // 高缩放时窗口本来就比菜单下限高：不额外增高
+        assert_eq!(
+            compute_main_window_logical_size(1.5, false, MENU_PANEL_WIDTH, MENU_PANEL_MIN_HEIGHT),
+            (390.0 + MENU_PANEL_WIDTH, 435.0)
+        );
+        // 屏幕上方空间不足时按可用高度收窄（菜单退化为滚动，角色不被顶出屏幕）
+        assert_eq!(
+            compute_main_window_logical_size(1.0, false, MENU_PANEL_WIDTH, 350.0),
+            (260.0 + MENU_PANEL_WIDTH, 350.0)
+        );
     }
 
     #[test]

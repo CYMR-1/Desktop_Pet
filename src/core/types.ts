@@ -1,4 +1,5 @@
 import rawCatalog from "./petCatalog.json";
+import type { MenuPanelSide } from "./menuLayout";
 
 /** 宠物唯一标识（支持后续目录与自定义角色扩展） */
 export type PetId = string;
@@ -137,10 +138,11 @@ export interface LlmTestResult {
 /**
  * 宠物行为状态（与渲染层解耦，便于后续切换序列帧或 Live2D）
  *
- * - 基础状态：`idle`、`walk`、`drag`、`happy`、`sleep`、`angry`
- * - 待机微动作：`yawn`（打哈欠）、`stretch`（伸懒腰）、`look`（张望）
- * - 互动状态：`pat`（长按摸头）
- * - 停靠状态：`dock`（漫步撞边后贴边停靠）
+ * - 核心状态（所有角色都必须登记贴图与台词）：`idle`、`walk`、`drag`、`happy`、`sleep`、`angry`、`pat`、`dock`
+ * - 共享待机微动作：`yawn`（打哈欠）、`stretch`（伸懒腰）、`look`（张望）
+ * - 角色专属彩蛋状态：`cool`（得意 / 耍帅）、`surprised`（惊讶）、`snowman`（堆雪人）
+ *   —— 这些是**角色特有的状态**，只由拥有对应贴图的角色声明；状态机抽微动作时按
+ *   `profile.assets` 过滤，未登记的角色绝不会被抽中，也不会出现「同一张 idle 换台词」。
  */
 export type PetState =
   | "idle"
@@ -152,6 +154,9 @@ export type PetState =
   | "yawn"
   | "stretch"
   | "look"
+  | "cool"
+  | "surprised"
+  | "snowman"
   | "pat"
   | "dock";
 
@@ -233,6 +238,19 @@ export interface PetProfile {
   lines: PetAssetBundle["lines"];
   /** 按时间段划分的主动搭话台词（可能为空数组，调用方需回退到 idle 台词） */
   proactiveLines: PetProactiveLines;
+}
+
+/**
+ * 右键菜单展开布局
+ *
+ * 后端为了让菜单不遮住角色，会在角色旁边为菜单长出一块专属净空；
+ * 前端据此决定菜单放在窗口哪一侧，并给角色区域加上对应的让位内边距。
+ * 侧向取值与定位规则见 `src/core/menuLayout.ts`。
+ */
+export interface ContextMenuLayout {
+  side: MenuPanelSide;
+  /** 为菜单展开的横向净空（逻辑像素，`none` 时为 0） */
+  panelWidth: number;
 }
 
 /** 上报给 Rust 后端的交互热区（窗口内逻辑像素坐标） */

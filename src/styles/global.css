@@ -35,6 +35,16 @@ html[data-window="pet"] #root {
   pointer-events: none;
 }
 
+/* 右键菜单展开期间：为菜单让出对应侧的内边距，
+   使角色在屏幕上的位置保持不变（窗口向该侧扩展的量与内边距增量完全抵消） */
+.pet-stage.is-menu-panel-right {
+  padding-right: calc(12px + var(--menu-panel-width, 0px));
+}
+
+.pet-stage.is-menu-panel-left {
+  padding-left: calc(12px + var(--menu-panel-width, 0px));
+}
+
 .bubble-slot {
   width: 100%;
   min-height: 62px;
@@ -420,6 +430,20 @@ html[data-window="pet"] .speech-bubble-capsule-actions {
 
 .pet-state-look {
   animation: pet-look 1.5s ease-in-out;
+}
+
+/* 角色专属彩蛋状态（得意 / 惊讶 / 堆雪人）
+   仅对声明了对应贴图的角色生效（状态机按 assets 过滤），动画时长控制在微动作持续时间内 */
+.pet-state-cool {
+  animation: pet-cool-sway 1.6s ease-in-out;
+}
+
+.pet-state-surprised {
+  animation: pet-surprised-pop 1.35s ease-out;
+}
+
+.pet-state-snowman {
+  animation: pet-snowman-bob 1.9s ease-in-out;
 }
 
 /* 长按摸头：轻微下压回弹 + 上浮爱心 */
@@ -824,6 +848,53 @@ html[data-window="pet"] .speech-bubble-capsule-actions {
   }
   70% {
     transform: rotate(2.2deg) translateY(-1px);
+  }
+}
+
+/* 得意：小幅左右摇摆，像在炫耀墨镜 */
+@keyframes pet-cool-sway {
+  0%,
+  100% {
+    transform: rotate(0deg) translateY(0) scale(1);
+  }
+  30% {
+    transform: rotate(-3deg) translateY(-2px) scale(1.01);
+  }
+  70% {
+    transform: rotate(3deg) translateY(-2px) scale(1.01);
+  }
+}
+
+/* 惊讶：整体向上一跳再回弹 */
+@keyframes pet-surprised-pop {
+  0% {
+    transform: translateY(0) scale(1);
+  }
+  22% {
+    transform: translateY(-8px) scale(1.03);
+  }
+  45% {
+    transform: translateY(0) scale(0.99);
+  }
+  62% {
+    transform: translateY(-3px) scale(1.01);
+  }
+  100% {
+    transform: translateY(0) scale(1);
+  }
+}
+
+/* 堆雪人：轻轻上下浮动，像在欣赏自己的作品 */
+@keyframes pet-snowman-bob {
+  0%,
+  100% {
+    transform: translateY(0) scale(1);
+  }
+  40% {
+    transform: translateY(-4px) scale(1.01);
+  }
+  70% {
+    transform: translateY(-1px) scale(1);
   }
 }
 

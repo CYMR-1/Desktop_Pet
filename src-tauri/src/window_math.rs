@@ -127,6 +127,61 @@ pub fn compute_anchored_resize_position(
 /// 贴边吸附阈值（物理像素）：当窗口离边缘已进入该范围时直接吸附到边界
 pub const EDGE_SNAP_TOLERANCE_PX: i32 = 2;
 
+/// 右键菜单面板相对窗口的展开方向
+///
+/// 菜单不再覆盖角色本体，而是让窗口在角色旁边长出一块专属面板区域：
+/// 面板侧固定窗口的对侧边缘，因此角色在屏幕上的位置保持不变。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MenuPanelSide {
+    /// 面板展开在窗口左侧（窗口扩展时固定右边缘）
+    Left,
+    /// 面板展开在窗口右侧（窗口扩展时固定左边缘）
+    Right,
+    /// 两侧空间都不足，不展开面板（退回「菜单盖住角色」的旧行为）
+    #[default]
+    None,
+}
+
+impl MenuPanelSide {
+    /// 对外序列化与前端通信使用的稳定标识
+    pub fn as_str(self) -> &'static str {
+        match self {
+            MenuPanelSide::Left => "left",
+            MenuPanelSide::Right => "right",
+            MenuPanelSide::None => "none",
+        }
+    }
+}
+
+/// 计算菜单面板展开 / 收起后的窗口左上角物理位置
+///
+/// 契约：**角色在屏幕上的位置必须保持不变**。窗口底边固定（高度向上生长），
+/// 横向按面板所在侧固定对侧边缘，于是新增/回收的空间全部落在角色外侧。
+/// `MenuPanelSide::None` 时退化为既有的「底部中心锚点」行为。
+pub fn compute_menu_resize_position(
+    current_x: i32,
+    current_y: i32,
+    old_size: (u32, u32),
+    new_size: (u32, u32),
+    side: MenuPanelSide,
+) -> (i32, i32) {
+    let delta_w = i64::from(new_size.0) - i64::from(old_size.0);
+    let delta_h = i64::from(new_size.1) - i64::from(old_size.1);
+    let next_x = match side {
+        // 面板在左侧：右边缘固定，窗口向左长
+        MenuPanelSide::Left => i64::from(current_x) - delta_w,
+        // 面板在右侧：左边缘固定，窗口向右长
+        MenuPanelSide::Right => i64::from(current_x),
+        // 兜底：与既有缩放行为一致，保持底部中心不动
+        MenuPanelSide::None => i64::from(current_x) - delta_w / 2,
+    };
+    let next_y = i64::from(current_y) - delta_h;
+    (
+        i32::try_from(next_x).unwrap_or(current_x),
+        i32::try_from(next_y).unwrap_or(current_y),
+    )
+}
+
 /// 判断夹紧结果是否真的造成位置变化（用于抑制「已贴边仍反复写坐标」的抖动）
 ///
 /// 只有当目标坐标与当前坐标的差值超过吸附容差时才认为需要移动。
@@ -167,11 +222,48 @@ pub fn visual_correction_to_work_area(visual: PhysicalBounds, work_area: Physica
 #[cfg(test)]
 mod tests {
     use super::{
-        clamp_position_to_work_area, compute_anchored_resize_position, compute_walk_step,
-        is_correction_sane, is_point_in_rects, should_apply_position_change,
-        visual_correction_to_work_area, visual_rect_physical, InteractiveRect, PhysicalBounds,
-        EDGE_SNAP_TOLERANCE_PX,
+        clamp_position_to_work_area, compute_anchored_resize_position, compute_menu_resize_position,
+        compute_walk_step, is_correction_sane, is_point_in_rects, should_apply_position_change,
+        visual_correction_to_work_area, visual_rect_physical, InteractiveRect, MenuPanelSide,
+        PhysicalBounds, EDGE_SNAP_TOLERANCE_PX,
     };
+
+    #[test]
+    fn menu_resize_position_keeps_character_anchored_on_both_sides() {
+        let normal = (260u32, 330u32);
+        let expanded = (468u32, 392u32); // 右侧接入 208 宽面板，并增高到菜单下限
+
+        // 面板在右侧：左边缘固定（x 不变），底边固定（窗口向上长高）
+        assert_eq!(
+            compute_menu_resize_position(1000, 700, normal, expanded, MenuPanelSide::Right),
+            (1000, 700 - 62)
+        );
+        // 收起时对称还原
+        assert_eq!(
+            compute_menu_resize_position(1000, 638, expanded, normal, MenuPanelSide::Right),
+            (1000, 700)
+        );
+
+        // 面板在左侧：右边缘固定，窗口向左长出一个面板宽度
+        assert_eq!(
+            compute_menu_resize_position(1000, 700, normal, expanded, MenuPanelSide::Left),
+            (1000 - 208, 700 - 62)
+        );
+        assert_eq!(
+            compute_menu_resize_position(792, 638, expanded, normal, MenuPanelSide::Left),
+            (1000, 700)
+        );
+
+        // 兜底：与既有底部中心锚点完全一致
+        assert_eq!(
+            compute_menu_resize_position(1000, 700, normal, expanded, MenuPanelSide::None),
+            compute_anchored_resize_position(1000, 700, normal, expanded)
+        );
+        // 序列化标识保持稳定（前端按此放置菜单）
+        assert_eq!(MenuPanelSide::Left.as_str(), "left");
+        assert_eq!(MenuPanelSide::Right.as_str(), "right");
+        assert_eq!(MenuPanelSide::None.as_str(), "none");
+    }
 
     #[test]
     fn visual_correction_is_zero_when_content_inside() {
