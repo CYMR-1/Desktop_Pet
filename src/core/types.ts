@@ -300,6 +300,17 @@ export interface WalkStepResult {
   direction: number;
 }
 
+/** 贴边停靠落位结果（按角色轮廓直接算出的落点） */
+export interface DockSnapOutcome {
+  /** 是否真的移动了窗口 */
+  moved: boolean;
+  /** 目标侧是否已贴住工作区边缘（轮廓尺寸不可用时为 false） */
+  snapped: boolean;
+  /** 落位后的窗口外框左上角（物理像素） */
+  x: number;
+  y: number;
+}
+
 /** 屏幕采集结果（base64 PNG + 采集目标显示器元信息） */
 export interface ScreenCaptureResult {
   /** 采集目标显示器 ID 标识（用于同一显示器内的连续追问复用） */

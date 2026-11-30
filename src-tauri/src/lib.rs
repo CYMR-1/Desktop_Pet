@@ -30,9 +30,10 @@ use settings::{
     AppSettingsPatch, LlmSettingsUpdate, PublicAppSettings, SettingsPayload,
 };
 use window_math::{
-    clamp_position_to_work_area, compute_menu_resize_position, compute_walk_step, is_correction_sane,
-    is_point_in_rects, should_apply_position_change, visual_correction_to_work_area,
-    visual_rect_physical, InteractiveRect, MenuPanelSide, PhysicalBounds,
+    clamp_position_to_work_area, compute_dock_snap, compute_menu_resize_position, compute_walk_step,
+    is_correction_sane, is_point_in_rects, should_apply_position_change,
+    visual_correction_to_work_area, visual_rect_physical, DockSide, InteractiveRect, MenuPanelSide,
+    PhysicalBounds,
 };
 
 const BASE_WINDOW_WIDTH: f64 = 260.0;
@@ -2167,6 +2168,172 @@ fn step_pet_walk(
     })
 }
 
+/// 停靠落位结果（`dock_pet_to_edge` 返回值）
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DockSnapOutcome {
+    /// 是否真的移动了窗口
+    moved: bool,
+    /// 目标侧是否已贴住工作区边缘
+    snapped: bool,
+    /// 落位后的窗口外框左上角（物理像素）
+    x: i32,
+    y: i32,
+}
+
+/// 按当前（停靠态）角色轮廓一次性贴到工作区左/右边缘，并把对齐后的位置落盘
+///
+/// 旧实现是「切到停靠态后固定等 220 ms 再向边缘走 1 像素」，靠步进之后的夹紧兜底；
+/// 但步进只移动 1 像素，对左右各有 12 像素余量的输入仍差 11 像素且 `hit_edge=false`，
+/// 所以角色根本贴不住边缘。这里改为由前端上报**停靠贴图**的 alpha 轮廓，
+/// 后端按该轮廓与目标工作区直接算出唯一落位，不再依赖步进与固定等待。
+#[tauri::command]
+fn dock_pet_to_edge(
+    side: String,
+    bounds: InteractiveRect,
+    window: WebviewWindow,
+    app: AppHandle,
+) -> Result<DockSnapOutcome, String> {
+    ensure_window_label(&window, &["main"])?;
+    let dock_side = match side.trim() {
+        "left" => DockSide::Left,
+        "right" => DockSide::Right,
+        other => return Err(format!("停靠方向无效：{other}")),
+    };
+    let Some(main_win) = app.get_webview_window("main") else {
+        return Err("主窗口不存在".to_string());
+    };
+    if APP_EXITING.load(Ordering::SeqCst) || !main_win.is_visible().unwrap_or(false) {
+        return Ok(DockSnapOutcome {
+            moved: false,
+            snapped: false,
+            x: 0,
+            y: 0,
+        });
+    }
+
+    // 菜单 / 气泡聊天展开时窗口处于临时布局，此时的轮廓与工作区都不代表角色真实落点
+    {
+        let pet_state = app.state::<PetWindowState>();
+        let guard = match pet_state.inner.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if guard.menu_open || guard.bubble_chat_open || guard.settings.lock_position {
+            return Ok(DockSnapOutcome {
+                moved: false,
+                snapped: false,
+                x: 0,
+                y: 0,
+            });
+        }
+    }
+
+    let monitor = match main_win.current_monitor().map_err(|err| err.to_string())? {
+        Some(monitor) => monitor,
+        None => match main_win.primary_monitor().map_err(|err| err.to_string())? {
+            Some(monitor) => monitor,
+            None => return Err("无法获取宠物所在显示器的工作区".to_string()),
+        },
+    };
+    let scale = monitor.scale_factor();
+    let safe_scale = if scale > 0.0 { scale } else { 1.0 };
+    let pos = main_win.outer_position().map_err(|err| err.to_string())?;
+    let inner_size = main_win.inner_size().map_err(|err| err.to_string())?;
+
+    // 停靠贴图的轮廓与漫步贴图不同：把这份轮廓存为当前碰撞基准，
+    // 否则随后的撞边 / 夹紧仍会用漫步态轮廓。
+    {
+        let pet_state = app.state::<PetWindowState>();
+        let mut guard = match pet_state.inner.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.visual_bounds_key = Some(LayoutKey {
+            width: inner_size.width,
+            height: inner_size.height,
+            scale_factor: safe_scale,
+        });
+        guard.visual_bounds = Some(bounds.clone());
+    }
+
+    let mapping = resolve_visual_mapping(&main_win, safe_scale, bounds)?;
+    let area = monitor.work_area();
+    let area_bounds = PhysicalBounds {
+        x: area.position.x,
+        y: area.position.y,
+        width: area.size.width,
+        height: area.size.height,
+    };
+    // 轮廓相对窗口外框的偏移与尺寸（物理像素），可直接交给纯几何函数
+    let content_offset = (mapping.visual.x - pos.x, mapping.visual.y - pos.y);
+    let content_size = (mapping.visual.width, mapping.visual.height);
+    let snap = compute_dock_snap(
+        (pos.x, pos.y),
+        content_offset,
+        content_size,
+        area_bounds,
+        dock_side,
+    );
+    pos_trace(
+        "dock",
+        &format!(
+            "side={:?} outer=({},{}) offset={:?} size={:?} area=({},{} {}x{}) -> ({},{}) snapped={} already={}",
+            dock_side,
+            pos.x,
+            pos.y,
+            content_offset,
+            content_size,
+            area_bounds.x,
+            area_bounds.y,
+            area_bounds.width,
+            area_bounds.height,
+            snap.position.0,
+            snap.position.1,
+            snap.snapped,
+            snap.already_snapped
+        ),
+    );
+
+    // 轮廓不可用（尺寸为 0 或宽于工作区）时不动窗口，交由前端在下一帧重试
+    if !snap.snapped {
+        return Ok(DockSnapOutcome {
+            moved: false,
+            snapped: false,
+            x: pos.x,
+            y: pos.y,
+        });
+    }
+    if snap.already_snapped || snap.position == (pos.x, pos.y) {
+        return Ok(DockSnapOutcome {
+            moved: false,
+            snapped: true,
+            x: pos.x,
+            y: pos.y,
+        });
+    }
+
+    main_win
+        .set_position(Position::Physical(PhysicalPosition::new(
+            snap.position.0,
+            snap.position.1,
+        )))
+        .map_err(|err| err.to_string())?;
+    // 写后回读：系统缩放 / 磁吸可能微调落点，回读结果更可信
+    let (applied_x, applied_y) = main_win
+        .outer_position()
+        .map(|applied| (applied.x, applied.y))
+        .unwrap_or(snap.position);
+    // 对齐后的位置必须立刻落盘，否则下次启动会回到未贴边的旧坐标
+    persist_main_window_position(&app, &main_win);
+    Ok(DockSnapOutcome {
+        moved: true,
+        snapped: true,
+        x: applied_x,
+        y: applied_y,
+    })
+}
+
 fn reset_pet_position_inner(app: &AppHandle) -> Result<(), String> {
     let Some(window) = app.get_webview_window("main") else {
         return Ok(());
@@ -2961,6 +3128,7 @@ pub fn run() {
             clamp_window_position,
             save_current_pet_position,
             step_pet_walk,
+            dock_pet_to_edge,
             reset_pet_position,
             toggle_pet_visibility,
             get_pet_visibility,

@@ -77,6 +77,7 @@ import {
   setPassthroughLocked,
   startWindowDragging,
   stepPetWalk,
+  dockPetToEdge,
   subscribeChatBubbleStream,
   subscribeChatDelta,
   subscribeChatReplyBubble,
@@ -98,6 +99,8 @@ const DRAG_THRESHOLD_PX = 5;
 const DRAG_SETTLE_DEBOUNCE_MS = 180;
 /** 自主漫步落点记忆的最小间隔，避免每次漫步结束都原子写一次配置 */
 const WALK_POSITION_PERSIST_INTERVAL_MS = 30_000;
+/** 停靠贴边时等待停靠贴图轮廓就绪的最大帧数（约 0.5 秒，覆盖首帧延迟，不做固定延时） */
+const DOCK_ALIGN_MAX_ATTEMPTS = 30;
 const HIT_AREA_PADDING_PX = 2;
 /** 双击后的结算宽限期：期间出现第三、四次点击说明在狂点，取消打开气泡聊天 */
 const DOUBLE_CLICK_SETTLE_MS = 220;
@@ -391,8 +394,8 @@ export function App() {
   const stopActiveWalkRef = useRef<() => void>(() => {});
   const cancelAllWalkRef = useRef<() => void>(() => {});
   const ensureWalkScheduledRef = useRef<() => void>(() => {});
-  /** 进入停靠后的一次性贴边对齐计时器（标签尺寸切换会让角色在窗口内平移） */
-  const dockAlignTimerRef = useRef<number | null>(null);
+  /** 停靠贴边对齐的逐帧重试句柄（停靠贴图轮廓未就绪时按帧重试，不用固定延时） */
+  const dockAlignRafRef = useRef<number | null>(null);
   const stateRef = useRef(state);
   /** 视线跟随：(x, y) 归一化偏移在 rAF 中合并写入宠物热区的 CSS 变量 */
   const gazeRafRef = useRef<number | null>(null);
@@ -1437,9 +1440,9 @@ export function App() {
       stopActiveWalkRef.current = () => {};
       cancelAllWalkRef.current = () => {};
       ensureWalkScheduledRef.current = () => {};
-      if (dockAlignTimerRef.current !== null) {
-        window.clearTimeout(dockAlignTimerRef.current);
-        dockAlignTimerRef.current = null;
+      if (dockAlignRafRef.current !== null) {
+        window.cancelAnimationFrame(dockAlignRafRef.current);
+        dockAlignRafRef.current = null;
       }
       setWalkDirection(null);
       setDockEdge(null);
@@ -1474,9 +1477,9 @@ export function App() {
         window.clearTimeout(walkStopTimer);
         walkStopTimer = null;
       }
-      if (dockAlignTimerRef.current !== null) {
-        window.clearTimeout(dockAlignTimerRef.current);
-        dockAlignTimerRef.current = null;
+      if (dockAlignRafRef.current !== null) {
+        window.cancelAnimationFrame(dockAlignRafRef.current);
+        dockAlignRafRef.current = null;
       }
       if (stepTimer !== null) {
         window.clearInterval(stepTimer);
@@ -1567,6 +1570,48 @@ export function App() {
       }, waitMs);
     };
 
+    // 停靠贴边：等停靠贴图的 alpha 轮廓就绪后，把轮廓交给后端一次性算出落位。
+    // 轮廓缺失（贴图刚切换 / 遮罩还在解码）时逐帧重试，最多 DOCK_ALIGN_MAX_ATTEMPTS 帧，
+    // 覆盖「首帧延迟」而不需要任何固定延时。
+    const alignDockToEdge = (side: "left" | "right") => {
+      let attempts = 0;
+      const attempt = () => {
+        dockAlignRafRef.current = null;
+        if (cancelled || isDraggingRef.current || stateRef.current !== "dock") {
+          return;
+        }
+        attempts += 1;
+        const mask = currentAlphaMask();
+        const imageBox = measureLayoutBox(
+          petRef.current?.querySelector<HTMLElement>("img, video") ?? null
+        );
+        if (!mask || !imageBox) {
+          if (attempts <= DOCK_ALIGN_MAX_ATTEMPTS) {
+            dockAlignRafRef.current = window.requestAnimationFrame(attempt);
+          }
+          return;
+        }
+        const bounds = maskContentRect(mask, imageBox, petFlippedRef.current);
+        const retry = () => {
+          if (cancelled || stateRef.current !== "dock") {
+            return;
+          }
+          if (attempts <= DOCK_ALIGN_MAX_ATTEMPTS) {
+            dockAlignRafRef.current = window.requestAnimationFrame(attempt);
+          }
+        };
+        void dockPetToEdge(side, bounds)
+          .then((outcome) => {
+            // snapped=false 说明轮廓尺寸不可用（例如贴图尚未布局完成），下一帧再试
+            if (!outcome.snapped) {
+              retry();
+            }
+          })
+          .catch(retry);
+      };
+      attempt();
+    };
+
     // 撞边停靠：停在边缘、更新朝向并进入 dock 状态，随后按正常间隔排下一次漫步
     const dockAtEdgeNow = (inwardDir: -1 | 1) => {
       clearActiveWalkTimers();
@@ -1576,22 +1621,13 @@ export function App() {
       setDockEdge(inwardDir > 0 ? "left" : "right");
       persistWalkedPosition();
       dockAtEdge();
-      // 停靠贴图与漫步贴图宽高比不同，切换后角色在窗口内的水平位置会整体平移，
-      // 而落位只在漫步那一步夹紧过一次。这里等 dock 轮廓上报后再朝屏幕边缘走 1px，
-      // 让 Rust 侧按**当前**轮廓把内容重新夹到边缘上，保证左右两侧都真正贴住。
-      if (dockAlignTimerRef.current !== null) {
-        window.clearTimeout(dockAlignTimerRef.current);
-      }
-      const alignDir: -1 | 1 = inwardDir > 0 ? -1 : 1;
-      dockAlignTimerRef.current = window.setTimeout(() => {
-        dockAlignTimerRef.current = null;
-        if (cancelled || isDraggingRef.current || stateRef.current !== "dock") {
-          return;
-        }
-        void stepPetWalk(alignDir, 1).catch(() => {
-          // 对齐失败不影响停靠状态，下一次漫步会重新定位
-        });
-      }, 220);
+      // 停靠贴图与漫步贴图宽高比不同，切换后角色在窗口内的水平位置会整体平移。
+      // 过去这里固定等 220ms 再朝边缘「走 1 像素」，指望后端夹紧兜底——但步进只移动
+      // 1 像素，两侧各差十几像素时根本贴不住（实测 hit_edge 仍为 false）。
+      // 现在改为：等**停靠贴图**的 alpha 轮廓就绪后，把轮廓交给后端一次性算出落位。
+      dockAlignRafRef.current = window.requestAnimationFrame(() =>
+        alignDockToEdge(inwardDir > 0 ? "left" : "right")
+      );
       if (!cancelled && !isDraggingRef.current && stateRef.current !== "sleep") {
         scheduleNextWalk();
       }
@@ -1639,9 +1675,9 @@ export function App() {
       cancelled = true;
       clearAllWalkTimers();
       // 停靠贴边对齐可能仍在等待中：卸载/重建漫步逻辑时一并取消
-      if (dockAlignTimerRef.current !== null) {
-        window.clearTimeout(dockAlignTimerRef.current);
-        dockAlignTimerRef.current = null;
+      if (dockAlignRafRef.current !== null) {
+        window.cancelAnimationFrame(dockAlignRafRef.current);
+        dockAlignRafRef.current = null;
       }
       stopActiveWalkRef.current = () => {};
       cancelAllWalkRef.current = () => {};

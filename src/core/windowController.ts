@@ -18,6 +18,7 @@ import {
   type CursorLookEvent,
   type ContextMenuLayout,
   type ContextMenuPlacement,
+  type DockSnapOutcome,
   type GameCompatBehavior,
   type GameCompatChangedEvent,
   type InteractiveRect,
@@ -241,6 +242,22 @@ export async function stepPetWalk(
     return { moved: false, hitEdge: false, direction };
   }
   return invoke<WalkStepResult>("step_pet_walk", { direction, stepLogicalPx });
+}
+
+/**
+ * 执行一次贴边停靠落位
+ *
+ * 传入的 `bounds` 必须是**停靠贴图**的 alpha 轮廓（逻辑像素）：
+ * 停靠贴图与漫步贴图的宽高比不同，用漫步态轮廓会把角色停在离边缘还有一段空隙的地方。
+ */
+export async function dockPetToEdge(
+  side: "left" | "right",
+  bounds: InteractiveRect
+): Promise<DockSnapOutcome> {
+  if (!isTauriRuntime()) {
+    return { moved: false, snapped: false, x: 0, y: 0 };
+  }
+  return invoke<DockSnapOutcome>("dock_pet_to_edge", { side, bounds });
 }
 
 /** 将宠物窗口重置到工作区右下角 */
