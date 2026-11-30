@@ -22,6 +22,7 @@ export const ODETTE_ASSET_BUNDLE: PetAssetBundle = {
     stretch: ["稍作舒展，也是礼数的一部分。", "伸展一下，让仪态保持从容。"],
     look: ["那边的风景，似乎值得注目。", "我在看着你所注视的方向。"],
     pat: ["……只此一次，允许你这样亲近。", "嗯……轻一点，谢谢。"],
+    dock: ["靠着边缘稍作歇息，也是雅事。", "就让我在这里安静待一会儿吧。"],
   },
   proactiveLines: {
     morning: [

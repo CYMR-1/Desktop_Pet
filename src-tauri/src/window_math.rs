@@ -46,6 +46,41 @@ pub fn is_point_in_rects(x: f64, y: f64, rects: &[InteractiveRect]) -> bool {
     })
 }
 
+/// 将前端上报的角色可视区域（窗口内逻辑像素）换算为窗口坐标下的物理像素矩形
+///
+/// 角色贴图四周存在透明留白，碰撞与贴边应以角色实际轮廓（可视区域）为基准，
+/// 而不是整块透明窗口，因此需要按当前 DPI 缩放在物理坐标系中还原该矩形。
+pub fn visual_rect_physical(
+    window_x: i32,
+    window_y: i32,
+    scale: f64,
+    bounds: &InteractiveRect,
+) -> PhysicalBounds {
+    let safe_scale = if scale > 0.0 { scale } else { 1.0 };
+    let width = (bounds.width * safe_scale).max(1.0).round() as u32;
+    let height = (bounds.height * safe_scale).max(1.0).round() as u32;
+    PhysicalBounds {
+        x: (f64::from(window_x) + bounds.x * safe_scale).round() as i32,
+        y: (f64::from(window_y) + bounds.y * safe_scale).round() as i32,
+        width,
+        height,
+    }
+}
+
+/// 以可视区域为基准夹紧窗口：可视区域贴住工作区边缘，窗口透明留白允许越界
+///
+/// 返回窗口左上角的物理坐标；`visual` 必须与 `window` 同一坐标系且尺寸一致。
+pub fn clamp_window_by_visual(
+    window: PhysicalBounds,
+    visual: PhysicalBounds,
+    work_area: PhysicalBounds,
+) -> (i32, i32) {
+    let (visual_x, visual_y) = clamp_position_to_work_area(visual, work_area);
+    let offset_x = visual.x - window.x;
+    let offset_y = visual.y - window.y;
+    (visual_x - offset_x, visual_y - offset_y)
+}
+
 /// 将窗口物理坐标约束在显示器工作区范围内，防止宠物移出屏幕
 pub fn clamp_position_to_work_area(
     window_bounds: PhysicalBounds,
@@ -135,9 +170,10 @@ pub fn should_apply_position_change(current: (i32, i32), next: (i32, i32)) -> bo
 #[cfg(test)]
 mod tests {
     use super::{
-        clamp_position_to_work_area, compute_anchored_resize_position, compute_walk_step,
-        is_point_in_rects, should_apply_position_change, visible_content_size, InteractiveRect,
-        PhysicalBounds, BORDERLESS_SHADOW_MARGIN, EDGE_SNAP_TOLERANCE_PX,
+        clamp_position_to_work_area, clamp_window_by_visual, compute_anchored_resize_position,
+        compute_walk_step, is_point_in_rects, should_apply_position_change, visible_content_size,
+        visual_rect_physical, InteractiveRect, PhysicalBounds, BORDERLESS_SHADOW_MARGIN,
+        EDGE_SNAP_TOLERANCE_PX,
     };
 
     #[test]
@@ -256,6 +292,61 @@ mod tests {
             ),
             (100, 50)
         );
+    }
+
+    #[test]
+    fn visual_rect_physical_scales_logical_bounds() {
+        let bounds = InteractiveRect {
+            x: 30.0,
+            y: 40.0,
+            width: 100.0,
+            height: 120.0,
+        };
+        let physical = visual_rect_physical(100, 200, 1.5, &bounds);
+        assert_eq!(physical.x, 145);
+        assert_eq!(physical.y, 260);
+        assert_eq!(physical.width, 150);
+        assert_eq!(physical.height, 180);
+
+        // 非法缩放因子回退为 1.0，避免除零/NaN
+        let fallback = visual_rect_physical(0, 0, 0.0, &bounds);
+        assert_eq!(fallback.x, 30);
+        assert_eq!(fallback.y, 40);
+        assert_eq!(fallback.width, 100);
+        assert_eq!(fallback.height, 120);
+    }
+
+    #[test]
+    fn clamp_window_by_visual_keeps_character_inside_work_area() {
+        let area = PhysicalBounds {
+            x: 0,
+            y: 0,
+            width: 1000,
+            height: 800,
+        };
+        // 窗口已越过右边界，但角色可视区域也超出：应回退到角色右缘贴住 1000
+        let window = PhysicalBounds {
+            x: 900,
+            y: 100,
+            width: 260,
+            height: 330,
+        };
+        let visual = PhysicalBounds {
+            x: 960,
+            y: 150,
+            width: 110,
+            height: 200,
+        };
+        assert_eq!(clamp_window_by_visual(window, visual, area), (830, 100));
+
+        // 角色未越界时保持原位
+        let inside = PhysicalBounds {
+            x: 500,
+            y: 150,
+            width: 110,
+            height: 200,
+        };
+        assert_eq!(clamp_window_by_visual(window, inside, area), (900, 100));
     }
 
     #[test]

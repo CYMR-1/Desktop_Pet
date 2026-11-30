@@ -11,7 +11,16 @@ import {
   saveChatHistory,
   subscribeChatHistory,
 } from "./core/chatHistory";
-import { getPetProfile, pickProactiveLine, shouldFlipForWalk } from "./core/petRegistry";
+import { getPetAsset, getPetProfile, pickProactiveLine, shouldFlipForWalk } from "./core/petRegistry";
+import {
+  buildPetMaskRects,
+  isPointInPetMask,
+  loadPetAlphaMask,
+  maskContentRect,
+  type PetAlphaMask,
+  type PetMaskBox,
+  type PetMaskRect,
+} from "./core/petHitMask";
 import {
   INITIAL_PET_CLICK_SEQUENCE,
   isDoubleClickConfirmed,
@@ -71,6 +80,7 @@ import {
   subscribeWindowMoved,
   togglePetVisibility,
   updateInteractiveRects,
+  updatePetVisualBounds,
 } from "./core/windowController";
 
 const DRAG_THRESHOLD_PX = 5;
@@ -156,6 +166,9 @@ export function App() {
   const [enableAngryReaction, setEnableAngryReaction] = useState<boolean>(
     DEFAULT_APP_SETTINGS.enableAngryReaction
   );
+  const [edgeBehavior, setEdgeBehavior] = useState(DEFAULT_APP_SETTINGS.edgeBehavior);
+  /** 贴边停靠时靠住的一侧（仅影响倚靠动画方向） */
+  const [dockEdge, setDockEdge] = useState<"left" | "right" | null>(null);
   const [proactiveChatSeconds, setProactiveChatSeconds] = useState<number>(
     DEFAULT_APP_SETTINGS.proactiveChatSeconds
   );
@@ -196,6 +209,8 @@ export function App() {
     bubbleText,
     triggerClickInteraction,
     triggerHeadPat,
+    dockAtEdge,
+    clearDock,
     dismissBubble,
     setWalking,
     beginDrag,
@@ -271,6 +286,16 @@ export function App() {
   const passthroughLockedRef = useRef<boolean>(passthroughLocked);
   /** 上一条主动搭话台词，避免短时间重复 */
   const lastProactiveLineRef = useRef<string | null>(null);
+  /** 撞边行为镜像，供漫步定时器回调读取最新值 */
+  const edgeBehaviorRef = useRef(edgeBehavior);
+  /** 当前贴图的 alpha 命中遮罩（未就绪时回退整块矩形） */
+  const petAlphaMaskRef = useRef<PetAlphaMask | null>(null);
+  /** 按资源地址缓存遮罩，避免同一贴图在状态切换时重复解码 */
+  const petMaskCacheRef = useRef<Map<string, PetAlphaMask | null>>(new Map());
+  /** 上一次上报给后端的角色可视区域，用于去重 */
+  const lastVisualBoundsRef = useRef<PetMaskRect | null>(null);
+  /** 当前贴图是否镜像显示（遮罩坐标需要同步翻转） */
+  const petFlippedRef = useRef(false);
 
   currentPetIdRef.current = petId;
   rememberPositionRef.current = rememberPosition;
@@ -279,6 +304,7 @@ export function App() {
   stateRef.current = state;
   menuOpenRef.current = menuState.open;
   passthroughLockedRef.current = passthroughLocked;
+  edgeBehaviorRef.current = edgeBehavior;
 
   // 启动时读取系统双击时限：双击判定必须跟随系统设置，写死窗口会误伤慢速双击
   useEffect(() => {
@@ -560,6 +586,7 @@ export function App() {
       setBubbleDurationSeconds(nextSettings.bubbleDurationSeconds);
       setIdleSleepSeconds(nextSettings.idleSleepSeconds);
       setEnableAngryReaction(nextSettings.enableAngryReaction);
+      setEdgeBehavior(nextSettings.edgeBehavior);
       setProactiveChatSeconds(nextSettings.proactiveChatSeconds);
       setRememberPosition(nextSettings.rememberPosition);
       setLockPosition(nextSettings.lockPosition);
@@ -656,8 +683,33 @@ export function App() {
     }
     rectSyncRafRef.current = window.requestAnimationFrame(() => {
       rectSyncRafRef.current = null;
+
+      // 宠物本体按贴图 alpha 轮廓上报热区：透明留白不再拦截鼠标
+      const image = petRef.current?.querySelector("img");
+      const imageRect = image?.getBoundingClientRect();
+      const imageBox: PetMaskBox | null =
+        imageRect && imageRect.width > 0 && imageRect.height > 0
+          ? {
+              left: imageRect.left,
+              top: imageRect.top,
+              width: imageRect.width,
+              height: imageRect.height,
+            }
+          : null;
+      const mask = petAlphaMaskRef.current;
+      const maskRects: PetMaskRect[] =
+        mask && imageBox
+          ? buildPetMaskRects(mask, imageBox, petFlippedRef.current)
+          : [];
+      const petRects: InteractiveRect[] =
+        maskRects.length > 0
+          ? maskRects
+          : [toInteractiveRect(petRef.current)].filter(
+              (rect): rect is InteractiveRect => rect !== null
+            );
+
       const rects = [
-        toInteractiveRect(petRef.current),
+        ...petRects,
         toInteractiveRect(bubbleRef.current),
         toInteractiveRect(menuRef.current),
         // 收起层覆盖整窗：仅在气泡聊天展开时存在，用于承接「点空白处关闭」的点击
@@ -667,6 +719,38 @@ export function App() {
       void updateInteractiveRects(rects).catch(() => {
         // 热区上报失败仅影响穿透判定，下一帧会再次上报，无需打扰用户
       });
+
+      // 角色轮廓（而不是整块透明窗口）作为碰撞与贴边的基准
+      const visualBounds =
+        mask && imageBox
+          ? maskContentRect(mask, imageBox, petFlippedRef.current)
+          : null;
+      const previousBounds = lastVisualBoundsRef.current;
+      const boundsChanged =
+        visualBounds === null
+          ? previousBounds !== null
+          : previousBounds === null ||
+            Math.abs(previousBounds.x - visualBounds.x) > 0.5 ||
+            Math.abs(previousBounds.y - visualBounds.y) > 0.5 ||
+            Math.abs(previousBounds.width - visualBounds.width) > 0.5 ||
+            Math.abs(previousBounds.height - visualBounds.height) > 0.5;
+
+      if (boundsChanged) {
+        lastVisualBoundsRef.current = visualBounds;
+        void updatePetVisualBounds(visualBounds)
+          .then(() => {
+            // 轮廓变化（缩放 / 气泡展开 / 换状态）后按新基准重新夹紧；
+            // 拖拽与漫步由各自流程负责，避免抢写坐标
+            if (!isDraggingRef.current && stateRef.current !== "walk") {
+              void clampWindowPosition().catch(() => {
+                // 夹紧失败不影响后续上报
+              });
+            }
+          })
+          .catch(() => {
+            // 轮廓上报失败时后端回退整窗尺寸，下一帧会重试
+          });
+      }
     });
   }, []);
 
@@ -701,7 +785,41 @@ export function App() {
     syncInteractiveRects();
     // 结构性变化（气泡/菜单出现与消失、角色与状态切换）后立即重算热区；
     // 文本增量引起的尺寸变化由下方的 ResizeObserver 负责，避免流式期间反复重建观察器。
-  }, [syncInteractiveRects, bubbleText, bubbleChatOpen, menuState.open, menuState.x, menuState.y, petId, state, scale]);
+  }, [syncInteractiveRects, bubbleText, bubbleChatOpen, menuState.open, menuState.x, menuState.y, petId, state, scale, walkDirection, flipHorizontal]);
+
+  // 当前状态对应的贴图地址（用于 alpha 遮罩缓存与视频回退）
+  const petAssetSrc = getPetAsset(profile, state).src;
+  const isPetVideo = petAssetSrc.toLowerCase().endsWith(".webm");
+
+  // 按贴图 alpha 计算命中遮罩与角色轮廓；同一资源只解码一次并缓存
+  useEffect(() => {
+    if (isPetVideo) {
+      petAlphaMaskRef.current = null;
+      syncInteractiveRects();
+      return;
+    }
+
+    const cached = petMaskCacheRef.current.get(petAssetSrc);
+    if (cached !== undefined) {
+      petAlphaMaskRef.current = cached;
+      syncInteractiveRects();
+      return;
+    }
+
+    let cancelled = false;
+    void loadPetAlphaMask(petAssetSrc).then((mask) => {
+      if (cancelled) {
+        return;
+      }
+      petMaskCacheRef.current.set(petAssetSrc, mask);
+      petAlphaMaskRef.current = mask;
+      // 遮罩就绪后立即按角色轮廓重报热区与碰撞边界
+      syncInteractiveRects();
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isPetVideo, petAssetSrc, syncInteractiveRects]);
 
   useEffect(() => {
     const observer = new ResizeObserver(() => {
@@ -1086,6 +1204,8 @@ export function App() {
       cancelAllWalkRef.current = () => {};
       ensureWalkScheduledRef.current = () => {};
       setWalkDirection(null);
+      setDockEdge(null);
+      clearDock();
       setWalking(false);
       return;
     }
@@ -1138,18 +1258,22 @@ export function App() {
       const waitMs = 8000 + Math.floor(Math.random() * 9000);
       idleWaitTimer = window.setTimeout(() => {
         idleWaitTimer = null;
-        if (cancelled || isDraggingRef.current || stateRef.current !== "idle") {
+        // 贴边停靠时允许到点后继续漫步（会优先朝远离边缘的方向起步）
+        const inWalkableState =
+          stateRef.current === "idle" || stateRef.current === "dock";
+        if (cancelled || isDraggingRef.current || !inWalkableState) {
           if (!cancelled && stateRef.current !== "sleep") {
             scheduleNextWalk();
           }
           return;
         }
 
-        // 若上次漫步刚撞边反弹，优先沿远离边界的方向起步，否则随机左右
+        // 若上次漫步刚撞边（反弹或停靠），优先沿远离边界的方向起步，否则随机左右
         const preferredDir = lastEdgeBounceDirectionRef.current;
         const nextDir: -1 | 1 =
           preferredDir !== null ? preferredDir : Math.random() < 0.5 ? -1 : 1;
         lastEdgeBounceDirectionRef.current = null;
+        setDockEdge(null);
         walkDirectionRef.current = nextDir;
         setWalkDirection(nextDir);
         setWalking(true, Math.random() < 0.35);
@@ -1168,10 +1292,15 @@ export function App() {
                 return;
               }
               if (result.hitEdge) {
-                const bouncedDir: -1 | 1 = result.direction < 0 ? -1 : 1;
-                walkDirectionRef.current = bouncedDir;
-                lastEdgeBounceDirectionRef.current = bouncedDir;
-                setWalkDirection(bouncedDir);
+                const inwardDir: -1 | 1 = result.direction < 0 ? -1 : 1;
+                if (edgeBehaviorRef.current === "dock") {
+                  // 贴边停靠：停在边缘进入 dock 状态，并把下一次起步方向设为向内
+                  dockAtEdgeNow(inwardDir);
+                  return;
+                }
+                walkDirectionRef.current = inwardDir;
+                lastEdgeBounceDirectionRef.current = inwardDir;
+                setWalkDirection(inwardDir);
               }
             })
             .catch(() => {
@@ -1196,10 +1325,25 @@ export function App() {
       }, waitMs);
     };
 
+    // 撞边停靠：停在边缘、更新朝向并进入 dock 状态，随后按正常间隔排下一次漫步
+    const dockAtEdgeNow = (inwardDir: -1 | 1) => {
+      clearActiveWalkTimers();
+      walkDirectionRef.current = inwardDir;
+      setWalkDirection(inwardDir);
+      lastEdgeBounceDirectionRef.current = inwardDir;
+      setDockEdge(inwardDir > 0 ? "left" : "right");
+      persistWalkedPosition();
+      dockAtEdge();
+      if (!cancelled && !isDraggingRef.current && stateRef.current !== "sleep") {
+        scheduleNextWalk();
+      }
+    };
+
     // 封装活跃漫步清理逻辑，供打断或结束漫步时清除活跃步进定时器并继续待机排期
     stopActiveWalkRef.current = () => {
       clearActiveWalkTimers();
       setWalkDirection(null);
+      setDockEdge(null);
       setWalking(false);
       // 被打断（拖拽/菜单/入睡）时也要记住当前落点，否则退出后位置会回退到更早一次落盘
       persistWalkedPosition();
@@ -1212,6 +1356,7 @@ export function App() {
     cancelAllWalkRef.current = () => {
       clearAllWalkTimers();
       setWalkDirection(null);
+      setDockEdge(null);
       setWalking(false);
     };
 
@@ -1244,6 +1389,8 @@ export function App() {
   }, [
     autoWalkEnabled,
     bubbleChatOpen,
+    clearDock,
+    dockAtEdge,
     gameCompatActive,
     lockPosition,
     menuState.open,
@@ -1324,8 +1471,34 @@ export function App() {
     clickSequenceRef.current = INITIAL_PET_CLICK_SEQUENCE;
   };
 
+  /**
+   * 屏幕坐标是否落在角色实际轮廓内
+   *
+   * 后端按遮罩热区放行穿透，但遮罩可能滞后于动画帧；前端再兜底判定一次，
+   * 确保点击贴图空白区域不会触发拖拽、点击或右键菜单。
+   */
+  const isPointOnPet = (x: number, y: number): boolean => {
+    const mask = petAlphaMaskRef.current;
+    const image = petRef.current?.querySelector("img");
+    const rect = image?.getBoundingClientRect();
+    if (!mask || !rect || rect.width <= 0 || rect.height <= 0) {
+      return true;
+    }
+    return isPointInPetMask(
+      mask,
+      { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
+      x,
+      y,
+      petFlippedRef.current
+    );
+  };
+
   const handlePetPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) {
+      return;
+    }
+    // 贴图空白区域不参与交互（后端通常已放行穿透，这里兜底动画帧与遮罩不同步的瞬间）
+    if (!isPointOnPet(event.clientX, event.clientY)) {
       return;
     }
 
@@ -1470,6 +1643,10 @@ export function App() {
 
   const handlePetContextMenu = (event: React.MouseEvent<HTMLDivElement>) => {
     event.preventDefault();
+    // 右键同样只对角色本体生效，透明留白不弹出菜单
+    if (!isPointOnPet(event.clientX, event.clientY)) {
+      return;
+    }
     // 右键菜单代表更明确的操作意图：取消尚未结算的双击，避免菜单与聊天同时弹出
     cancelPendingDoubleClick();
     // 气泡聊天展开时点击宠物本体视为点击气泡外部，先收起聊天态再决定是否弹出菜单
@@ -1810,9 +1987,12 @@ export function App() {
   } as CSSProperties;
 
   const effectiveFlipped =
-    state === "walk" && walkDirection !== null
+    (state === "walk" || state === "dock") && walkDirection !== null
       ? shouldFlipForWalk(walkDirection, profile.walkNaturalFacing)
       : flipHorizontal;
+
+  // 遮罩坐标需要跟随当前镜像状态：在渲染阶段写入，供 rAF 中的热区上报读取
+  petFlippedRef.current = effectiveFlipped;
 
   return (
     <main
@@ -1858,6 +2038,7 @@ export function App() {
         state={state}
         flipped={effectiveFlipped}
         lockedPosition={lockPosition}
+        dockEdge={dockEdge}
         onPointerDown={handlePetPointerDown}
         onContextMenu={handlePetContextMenu}
         onKeyboardActivate={handleKeyboardActivate}

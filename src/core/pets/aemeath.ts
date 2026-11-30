@@ -44,6 +44,7 @@ export const AEMEATH_ASSET_BUNDLE: PetAssetBundle = {
     stretch: ["伸——展——！星辉天线重启完毕！", "活动活动天线，信号立刻满格～"],
     look: ["检测到新的信号方向，正在注视～", "那边有什么？星辉眼睛已经跟上啦！"],
     pat: ["呜……摸头会让人家信号过载啦～", "诶嘿嘿……再摸一下也不是不行。"],
+    dock: ["星辉低电量，靠边充一会儿电～", "在屏幕边趴着，信号好像更稳了呢！"],
   },
   proactiveLines: {
     morning: [

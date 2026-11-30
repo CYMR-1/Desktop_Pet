@@ -7,6 +7,8 @@ interface PetSpriteProps {
   state: PetState;
   flipped?: boolean;
   lockedPosition?: boolean;
+  /** 贴边停靠时靠住的一侧，用于播放对应方向的倚靠动画 */
+  dockEdge?: "left" | "right" | null;
   onPointerDown: (event: React.PointerEvent<HTMLDivElement>) => void;
   onContextMenu: (event: React.MouseEvent<HTMLDivElement>) => void;
   onKeyboardActivate?: () => void;
@@ -96,6 +98,7 @@ export const PetSprite = forwardRef<HTMLDivElement, PetSpriteProps>(
       state,
       flipped = false,
       lockedPosition = false,
+      dockEdge = null,
       onPointerDown,
       onContextMenu,
       onKeyboardActivate,
@@ -109,10 +112,13 @@ export const PetSprite = forwardRef<HTMLDivElement, PetSpriteProps>(
       }
     };
 
+    const dockClass =
+      state === "dock" && dockEdge ? `pet-dock-${dockEdge}` : "";
+
     return (
       <div
         ref={ref}
-        className={`pet-hit-area pet-state-${state} ${
+        className={`pet-hit-area pet-state-${state} ${dockClass} ${
           lockedPosition ? "is-position-locked" : ""
         }`}
         onPointerDown={onPointerDown}

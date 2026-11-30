@@ -427,6 +427,23 @@ html[data-window="pet"] .speech-bubble-capsule-actions {
   animation: pet-head-pat 0.9s ease-in-out infinite alternate;
 }
 
+/* 贴边停靠：靠住一侧轻微下沉起伏，像趴在屏幕边缘休息
+   动画只做位移与纵向缩放（不做旋转），避免命中遮罩与旋转后的包围盒错位 */
+.pet-state-dock {
+  --dock-shift: 0px;
+  animation: pet-dock-settle 3.4s ease-in-out infinite;
+}
+
+.pet-state-dock.pet-dock-left {
+  --dock-shift: -2px;
+  transform-origin: left bottom;
+}
+
+.pet-state-dock.pet-dock-right {
+  --dock-shift: 2px;
+  transform-origin: right bottom;
+}
+
 .pet-pat-effects {
   position: absolute;
   inset: 0;
@@ -819,6 +836,16 @@ html[data-window="pet"] .speech-bubble-capsule-actions {
   }
 }
 
+@keyframes pet-dock-settle {
+  0%,
+  100% {
+    transform: translate(var(--dock-shift, 0px), 2px) scaleY(0.985);
+  }
+  50% {
+    transform: translate(var(--dock-shift, 0px), 0) scaleY(1);
+  }
+}
+
 @keyframes pet-heart-float {
   0% {
     opacity: 0;
@@ -850,7 +877,8 @@ html[data-window="pet"] .speech-bubble-capsule-actions {
   .pet-state-yawn,
   .pet-state-stretch,
   .pet-state-look,
-  .pet-state-pat {
+  .pet-state-pat,
+  .pet-state-dock {
     animation: none;
   }
 

@@ -30,9 +30,9 @@ use settings::{
     AppSettingsPatch, LlmSettingsUpdate, PublicAppSettings, SettingsPayload,
 };
 use window_math::{
-    clamp_position_to_work_area, compute_anchored_resize_position, compute_walk_step,
-    is_point_in_rects, should_apply_position_change, visible_content_size, InteractiveRect,
-    PhysicalBounds,
+    clamp_position_to_work_area, clamp_window_by_visual, compute_anchored_resize_position,
+    compute_walk_step, is_point_in_rects, should_apply_position_change, visible_content_size,
+    visual_rect_physical, InteractiveRect, PhysicalBounds,
 };
 
 const BASE_WINDOW_WIDTH: f64 = 260.0;
@@ -71,6 +71,8 @@ pub struct WalkStepResult {
 struct PetWindowInner {
     /// 以 `Arc` 持有，热区轮询线程每 tick 只做一次引用计数克隆，避免 60ms 频率下的堆分配
     rects: Arc<Vec<InteractiveRect>>,
+    /// 角色实际轮廓在窗口内的逻辑区域（由前端按 alpha 包围盒上报），用于碰撞与贴边
+    visual_bounds: Option<InteractiveRect>,
     passthrough_locked: bool,
     dragging: bool,
     menu_open: bool,
@@ -100,6 +102,7 @@ impl PetWindowState {
             write_lock: Mutex::new(()),
             inner: Mutex::new(PetWindowInner {
                 rects: Arc::new(Vec::new()),
+                visual_bounds: None,
                 passthrough_locked,
                 dragging: false,
                 menu_open: false,
@@ -123,6 +126,8 @@ impl PetWindowState {
             Err(poisoned) => poisoned.into_inner(),
         };
         guard.rects = Arc::new(Vec::new());
+        // 尺寸变化后旧的可视区域坐标已失效，清空并由前端按新布局重新上报
+        guard.visual_bounds = None;
         guard.last_cursor_ignored = None;
         guard.passthrough_locked
     }
@@ -164,6 +169,15 @@ impl PetWindowState {
             guard.settings.to_public(guard.revision),
             guard.load_warning.clone(),
         )
+    }
+
+    /// 获取角色实际轮廓在窗口内的逻辑区域（未上报时返回 None，回退到整窗内容尺寸）
+    pub fn snapshot_visual_bounds(&self) -> Option<InteractiveRect> {
+        let guard = match self.inner.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.visual_bounds.clone()
     }
 }
 
@@ -427,6 +441,39 @@ fn sync_autostart_if_needed(
     Ok(())
 }
 
+/// 角色可视区域的物理映射：可视矩形 + 客户区/窗口坐标偏移
+struct VisualMapping {
+    visual: PhysicalBounds,
+    inner_x: i32,
+    inner_y: i32,
+    offset_x: i32,
+    offset_y: i32,
+}
+
+/// 根据窗口当前位置与前端上报的逻辑轮廓，计算物理可视矩形
+fn resolve_visual_mapping(
+    window: &WebviewWindow,
+    scale: f64,
+    bounds: InteractiveRect,
+) -> Result<VisualMapping, String> {
+    let outer_pos = window.outer_position().map_err(|err| err.to_string())?;
+    let inner_pos = window.inner_position().map_err(|err| err.to_string())?;
+    Ok(VisualMapping {
+        visual: visual_rect_physical(inner_pos.x, inner_pos.y, scale, &bounds),
+        inner_x: inner_pos.x,
+        inner_y: inner_pos.y,
+        offset_x: inner_pos.x - outer_pos.x,
+        offset_y: inner_pos.y - outer_pos.y,
+    })
+}
+
+/// 由目标可视矩形位置反推窗口外框位置
+fn mapping_window_position(mapping: &VisualMapping, visual_x: i32, visual_y: i32) -> (i32, i32) {
+    let inner_x = visual_x - (mapping.visual.x - mapping.inner_x);
+    let inner_y = visual_y - (mapping.visual.y - mapping.inner_y);
+    (inner_x - mapping.offset_x, inner_y - mapping.offset_y)
+}
+
 /// 内部夹紧主窗口位置到当前显示器工作区内部
 fn clamp_window_position_inner(window: &WebviewWindow) -> Result<(), String> {
     let monitor = match window.current_monitor().map_err(|err| err.to_string())? {
@@ -441,23 +488,44 @@ fn clamp_window_position_inner(window: &WebviewWindow) -> Result<(), String> {
     let pos = window.outer_position().map_err(|err| err.to_string())?;
     let size = window.outer_size().map_err(|err| err.to_string())?;
     let area = monitor.work_area();
-    // 无边框透明窗口的外框余量不可见，夹紧基准改用可见内容尺寸，避免贴边时坐标与可见边界互相拉扯
-    let (visible_w, visible_h) = visible_content_size(size.width, size.height);
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let area_bounds = PhysicalBounds {
+        x: area.position.x,
+        y: area.position.y,
+        width: area.size.width,
+        height: area.size.height,
+    };
+    let state = window.state::<PetWindowState>();
+    let logical_bounds = state.snapshot_visual_bounds();
 
-    let (clamped_x, clamped_y) = clamp_position_to_work_area(
-        PhysicalBounds {
-            x: pos.x,
-            y: pos.y,
-            width: visible_w,
-            height: visible_h,
-        },
-        PhysicalBounds {
-            x: area.position.x,
-            y: area.position.y,
-            width: area.size.width,
-            height: area.size.height,
-        },
-    );
+    // 有角色轮廓时以轮廓为夹紧基准（透明留白允许越界），否则回退到整窗可见内容尺寸
+    let (clamped_x, clamped_y) = if let Some(bounds) = logical_bounds {
+        let mapping = resolve_visual_mapping(window, scale, bounds)?;
+        let inner_size = window.inner_size().map_err(|err| err.to_string())?;
+        let (visual_x, visual_y) = clamp_window_by_visual(
+            PhysicalBounds {
+                x: mapping.inner_x,
+                y: mapping.inner_y,
+                width: inner_size.width,
+                height: inner_size.height,
+            },
+            mapping.visual,
+            area_bounds,
+        );
+        mapping_window_position(&mapping, visual_x, visual_y)
+    } else {
+        // 无边框透明窗口的外框余量不可见，夹紧基准改用可见内容尺寸，避免贴边时坐标与可见边界互相拉扯
+        let (visible_w, visible_h) = visible_content_size(size.width, size.height);
+        clamp_position_to_work_area(
+            PhysicalBounds {
+                x: pos.x,
+                y: pos.y,
+                width: visible_w,
+                height: visible_h,
+            },
+            area_bounds,
+        )
+    };
 
     // 差值落在吸附容差内时保持原位，抑制拖拽贴边过程中的微抖导致的位置闪烁
     if should_apply_position_change((pos.x, pos.y), (clamped_x, clamped_y)) {
@@ -506,10 +574,11 @@ fn apply_main_window_scale(window: &WebviewWindow, scale: f64, bubble_chat_open:
             }
         }
     }
-    let _ = clamp_window_position_inner(window);
-
+    // 尺寸变化后旧的轮廓坐标已失效：先清空，再用整窗基准夹紧，随后由前端上报新轮廓再精调
     let state = window.state::<PetWindowState>();
     let passthrough_locked = state.invalidate_rects_on_resize();
+    let _ = clamp_window_position_inner(window);
+
     if !passthrough_locked && window.set_ignore_cursor_events(false).is_ok() {
         state.set_last_cursor_ignored(Some(false));
     }
@@ -869,6 +938,37 @@ fn update_interactive_rects(
         Err(poisoned) => poisoned.into_inner(),
     };
     guard.rects = Arc::new(rects);
+    Ok(())
+}
+
+/// 更新角色实际轮廓在窗口内的逻辑区域（用于碰撞与贴边判定，替代整块透明窗口）
+///
+/// 前端根据贴图 alpha 通道计算内容包围盒后上报；传入 `None` 表示回退到整窗内容尺寸
+/// （例如视频渲染或遮罩计算失败时）。
+#[tauri::command]
+fn update_pet_visual_bounds(
+    bounds: Option<InteractiveRect>,
+    window: WebviewWindow,
+    state: State<'_, PetWindowState>,
+) -> Result<(), String> {
+    ensure_window_label(&window, &["main"])?;
+    let mut guard = match state.inner.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    guard.visual_bounds = match bounds {
+        Some(rect)
+            if rect.x.is_finite()
+                && rect.y.is_finite()
+                && rect.width.is_finite()
+                && rect.height.is_finite()
+                && rect.width > 0.0
+                && rect.height > 0.0 =>
+        {
+            Some(rect)
+        }
+        _ => None,
+    };
     Ok(())
 }
 
@@ -1269,25 +1369,35 @@ fn step_pet_walk(
         .round()
         .clamp(1.0, 200.0) as i32;
 
-    // 与拖拽落位保持同一夹紧基准（可见内容尺寸），避免漫步贴边时与位置夹紧互相拉扯
-    let (visible_w, visible_h) = visible_content_size(size.width, size.height);
+    // 以角色实际轮廓（而非透明窗口边缘）判定是否触边，贴边看得见才停
+    let logical_bounds = app.state::<PetWindowState>().snapshot_visual_bounds();
+    let area_bounds = PhysicalBounds {
+        x: area.position.x,
+        y: area.position.y,
+        width: area.size.width,
+        height: area.size.height,
+    };
 
-    let (next_x, next_y, hit_edge) = compute_walk_step(
-        PhysicalBounds {
-            x: pos.x,
-            y: pos.y,
-            width: visible_w,
-            height: visible_h,
-        },
-        PhysicalBounds {
-            x: area.position.x,
-            y: area.position.y,
-            width: area.size.width,
-            height: area.size.height,
-        },
-        dir,
-        step_px,
-    );
+    let (next_x, next_y, hit_edge) = if let Some(bounds) = logical_bounds {
+        let mapping = resolve_visual_mapping(&main_win, safe_scale, bounds)?;
+        let (visual_x, visual_y, hit) = compute_walk_step(mapping.visual, area_bounds, dir, step_px);
+        let (window_x, window_y) = mapping_window_position(&mapping, visual_x, visual_y);
+        (window_x, window_y, hit)
+    } else {
+        // 与拖拽落位保持同一夹紧基准（可见内容尺寸），避免漫步贴边时与位置夹紧互相拉扯
+        let (visible_w, visible_h) = visible_content_size(size.width, size.height);
+        compute_walk_step(
+            PhysicalBounds {
+                x: pos.x,
+                y: pos.y,
+                width: visible_w,
+                height: visible_h,
+            },
+            area_bounds,
+            dir,
+            step_px,
+        )
+    };
 
     let moved = next_x != pos.x || next_y != pos.y;
     if moved {
@@ -1320,30 +1430,53 @@ fn reset_pet_position_inner(app: &AppHandle) -> Result<(), String> {
     let size = window.outer_size().map_err(|err| err.to_string())?;
     let area = monitor.work_area();
     let scale = monitor.scale_factor();
-    let margin = i64::from((24.0 * if scale > 0.0 { scale } else { 1.0 }).round() as i32);
-    let (visible_w, visible_h) = visible_content_size(size.width, size.height);
+    let safe_scale = if scale > 0.0 { scale } else { 1.0 };
+    let margin = i64::from((24.0 * safe_scale).round() as i32);
+    let area_bounds = PhysicalBounds {
+        x: area.position.x,
+        y: area.position.y,
+        width: area.size.width,
+        height: area.size.height,
+    };
+    let visual_bounds = app.state::<PetWindowState>().snapshot_visual_bounds();
 
-    let raw_x = i64::from(area.position.x) + i64::from(area.size.width)
-        - i64::from(visible_w)
-        - margin;
-    let raw_y = i64::from(area.position.y) + i64::from(area.size.height)
-        - i64::from(visible_h)
-        - margin;
-
-    let (target_x, target_y) = clamp_position_to_work_area(
-        PhysicalBounds {
-            x: i32::try_from(raw_x).unwrap_or(area.position.x),
-            y: i32::try_from(raw_y).unwrap_or(area.position.y),
-            width: visible_w,
-            height: visible_h,
-        },
-        PhysicalBounds {
-            x: area.position.x,
-            y: area.position.y,
-            width: area.size.width,
-            height: area.size.height,
-        },
-    );
+    // 有角色轮廓时按轮廓归位（右下角留 24 逻辑像素），否则回退整窗可见内容尺寸
+    let (target_x, target_y) = if let Some(bounds) = visual_bounds {
+        let mapping = resolve_visual_mapping(&window, safe_scale, bounds)?;
+        let raw_x = i64::from(area.position.x) + i64::from(area.size.width)
+            - i64::from(mapping.visual.width)
+            - margin;
+        let raw_y = i64::from(area.position.y) + i64::from(area.size.height)
+            - i64::from(mapping.visual.height)
+            - margin;
+        let (visual_x, visual_y) = clamp_position_to_work_area(
+            PhysicalBounds {
+                x: i32::try_from(raw_x).unwrap_or(area.position.x),
+                y: i32::try_from(raw_y).unwrap_or(area.position.y),
+                width: mapping.visual.width,
+                height: mapping.visual.height,
+            },
+            area_bounds,
+        );
+        mapping_window_position(&mapping, visual_x, visual_y)
+    } else {
+        let (visible_w, visible_h) = visible_content_size(size.width, size.height);
+        let raw_x = i64::from(area.position.x) + i64::from(area.size.width)
+            - i64::from(visible_w)
+            - margin;
+        let raw_y = i64::from(area.position.y) + i64::from(area.size.height)
+            - i64::from(visible_h)
+            - margin;
+        clamp_position_to_work_area(
+            PhysicalBounds {
+                x: i32::try_from(raw_x).unwrap_or(area.position.x),
+                y: i32::try_from(raw_y).unwrap_or(area.position.y),
+                width: visible_w,
+                height: visible_h,
+            },
+            area_bounds,
+        )
+    };
 
     window
         .set_position(Position::Physical(PhysicalPosition::new(
@@ -1984,6 +2117,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             update_interactive_rects,
+            update_pet_visual_bounds,
             set_dragging_state,
             set_context_menu_open,
             set_bubble_chat_open,

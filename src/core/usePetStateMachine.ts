@@ -16,6 +16,8 @@ const MICRO_ACTION_MAX_DURATION_MS = 2_400;
 const MICRO_ACTION_LINE_CHANCE = 0.3;
 /** 长按摸头的保持时长（毫秒） */
 const HEAD_PAT_DURATION_MS = 2_600;
+/** 贴边停靠台词的冷却时间：避免每次撞边都说话 */
+const DOCK_LINE_COOLDOWN_MS = 180_000;
 
 /** 随机穿插在待机中的短时微动作（素材复用 idle，仅叠加位移/缩放变体） */
 const MICRO_ACTION_STATES: PetState[] = ["yawn", "stretch", "look"];
@@ -51,6 +53,8 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
   const bubbleTimerRef = useRef<number | null>(null);
   const sleepTimerRef = useRef<number | null>(null);
   const microActionTimerRef = useRef<number | null>(null);
+  /** 上一次说出「贴边停靠」台词的时间，用于冷却 */
+  const lastDockLineAtRef = useRef<number>(0);
   const isDraggingRef = useRef(false);
   const petIdRef = useRef<PetId>(resolvedInitialPetId);
   /** 当前行为状态的实时镜像，供定时器回调读取最新值（避免闭包过期） */
@@ -252,6 +256,35 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
     scheduleSleep();
   }, [scheduleSleep, showBubble]);
 
+  /**
+   * 贴边停靠：漫步撞到工作区边缘后停在边缘进入 `dock` 状态
+   *
+   * 停靠台词有 3 分钟冷却，避免每次撞边都说话；停靠不重置打盹计时，
+   * 宠物在边缘待着时仍会按正常空闲时长入睡。
+   */
+  const dockAtEdge = useCallback(() => {
+    if (isDraggingRef.current) {
+      return;
+    }
+    const profile = getPetProfile(petIdRef.current);
+    clearTimer(stateResetTimerRef);
+    clearTimer(microActionTimerRef);
+    setState("dock");
+
+    const now = Date.now();
+    if (now - lastDockLineAtRef.current >= DOCK_LINE_COOLDOWN_MS) {
+      lastDockLineAtRef.current = now;
+      showBubble(pickPetLine(profile, "dock"));
+    }
+
+    scheduleSleep();
+  }, [scheduleSleep, showBubble]);
+
+  /** 退出贴边停靠回到待机（关闭自主漫步、锁定位置等场景） */
+  const clearDock = useCallback(() => {
+    setState((prev) => (prev === "dock" ? "idle" : prev));
+  }, []);
+
   /** 进入或退出自主漫步状态（自主漫步不重置打盹计时器，避免宠物无法自动入睡） */
   const setWalking = useCallback(
     (walking: boolean, speak = false) => {
@@ -328,9 +361,11 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
     [scheduleSleep, showBubble]
   );
 
-  /** 从睡眠/漫步等状态唤醒并重置闲置计时 */
+  /** 从睡眠/漫步/停靠等状态唤醒并重置闲置计时 */
   const wakeUp = useCallback(() => {
-    setState((prev) => (prev === "sleep" || prev === "walk" ? "idle" : prev));
+    setState((prev) =>
+      prev === "sleep" || prev === "walk" || prev === "dock" ? "idle" : prev
+    );
     scheduleSleep();
   }, [scheduleSleep]);
 
@@ -386,6 +421,8 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
     bubbleText: showSpeechBubble ? bubbleText : null,
     triggerClickInteraction,
     triggerHeadPat,
+    dockAtEdge,
+    clearDock,
     dismissBubble,
     setWalking,
     beginDrag,

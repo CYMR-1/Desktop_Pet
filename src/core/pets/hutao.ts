@@ -24,6 +24,7 @@ export const HUTAO_ASSET_BUNDLE: PetAssetBundle = {
     stretch: ["伸个懒腰，筋骨都松快啦！", "活动活动，待会儿干活才有劲嘛。"],
     look: ["嗯？那边好像有什么有趣的东西。", "本堂主在认真观察你的桌面哦。"],
     pat: ["诶嘿～摸头可以，收费就免了哦。", "唔……手法还不错嘛，继续保持！"],
+    dock: ["靠着边歇会儿，本堂主也是有累的时候嘛。", "就趴这儿看看风景，挺好。"],
   },
   proactiveLines: {
     morning: [

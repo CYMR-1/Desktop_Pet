@@ -140,6 +140,7 @@ export interface LlmTestResult {
  * - 基础状态：`idle`、`walk`、`drag`、`happy`、`sleep`、`angry`
  * - 待机微动作：`yawn`（打哈欠）、`stretch`（伸懒腰）、`look`（张望）
  * - 互动状态：`pat`（长按摸头）
+ * - 停靠状态：`dock`（漫步撞边后贴边停靠）
  */
 export type PetState =
   | "idle"
@@ -151,7 +152,11 @@ export type PetState =
   | "yawn"
   | "stretch"
   | "look"
-  | "pat";
+  | "pat"
+  | "dock";
+
+/** 自主漫步撞到屏幕工作区边缘后的行为 */
+export type EdgeBehavior = "bounce" | "dock";
 
 /** 自主漫步速度档位 */
 export type WalkSpeed = "slow" | "normal" | "fast";
@@ -299,6 +304,8 @@ export interface AppSettings {
   walkSpeed: WalkSpeed;
   bubbleDurationSeconds: number;
   enableAngryReaction: boolean;
+  /** 撞到屏幕工作区边缘后的行为：反弹（默认）或贴边停靠 */
+  edgeBehavior: EdgeBehavior;
   /** 空闲多少秒后主动搭话一次（0 表示关闭，默认关闭以免打扰） */
   proactiveChatSeconds: number;
   shortcuts: ShortcutSettings;
@@ -325,6 +332,7 @@ export interface AppSettingsPatch {
   walkSpeed?: WalkSpeed;
   bubbleDurationSeconds?: number;
   enableAngryReaction?: boolean;
+  edgeBehavior?: EdgeBehavior;
   proactiveChatSeconds?: number;
   shortcuts?: ShortcutSettings;
 }
@@ -383,6 +391,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   walkSpeed: "normal",
   bubbleDurationSeconds: 3,
   enableAngryReaction: true,
+  edgeBehavior: "bounce",
   proactiveChatSeconds: 0,
   shortcuts: {
     enabled: true,

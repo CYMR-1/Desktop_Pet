@@ -21,6 +21,7 @@
   - `src/core/features.ts`：集中维护设置窗口一级导航 `SETTINGS_NAV_ITEMS`、平台能力清单 `FEATURE_MODULES` 与 `isValidSettingsSection`。
   - `src/core/usePetStateMachine.ts`：独立于 UI 与渲染层的行为状态机 Hook（提供 `sayLine` 支持外部台词气泡联动；待机微动作可用 `enableMicroActions` 关闭；`sayAmbientLine` 用于空闲主动搭话）。
   - `src/core/petGesture.ts`：点击手势的纯函数判定（单击 / 双击 / 狂点），供主窗口事件处理与单元测试复用。
+  - `src/core/petHitMask.ts`：按贴图 alpha 计算命中遮罩、角色轮廓包围盒与热区矩形（含镜像与单元测试），驱动像素级鼠标穿透与轮廓碰撞。
   - `src/core/proactive.ts`：空闲主动搭话的纯函数判定（空闲阈值、打扰场景、气泡停留时长），并集中防御 NaN 等脏数据。
   - `src/core/*.test.ts`：Vitest 单元测试（`npm.cmd test`），覆盖点击手势、主动搭话判定与时间段划分。
   - `src/core/chatHistory.ts`：按角色隔离的异步会话历史管理层，在桌面端通过后端 `chat_history` 命令读写 `%APPDATA%/chat_history/<petId>.json` 并订阅 `pet:chat-history-changed` 跨窗口同步（首次读取支持从旧 `localStorage` 自动一次性迁移并清理），浏览器预览模式保留 `localStorage` 降级。
@@ -194,7 +195,8 @@ export const PET_ASSET_BUNDLES: Record<string, PetAssetBundle> = {
     | "yawn"
     | "stretch"
     | "look"
-    | "pat";
+    | "pat"
+    | "dock";
   ```
 - 状态调度位于 `src/core/usePetStateMachine.ts` 中的 `usePetStateMachine`：
   - 状态机通过 `resolvePetId`、`getPetProfile` 与 `pickPetLine` 读取当前角色数据，完全不依赖具体 DOM 结构或贴图类型。
@@ -207,6 +209,8 @@ export const PET_ASSET_BUNDLES: Record<string, PetAssetBundle> = {
   3. 在 `usePetStateMachine` 中增加对应的状态转换方法与计时器清理逻辑；
   4. 若需样式配合，可在 `src/styles/global.css` 为 `.pet-state-<state>` 补充动画效果。
 - 视线跟随：`src-tauri/src/lib.rs` 的热区轮询（60ms）在光标靠近主窗口时广播 `pet:cursor-look`（`{ x, y, active }`，窗口内逻辑像素坐标，离开范围时补发一次 `active: false`）；`src/App.tsx` 订阅后以宠物头部为锚点归一化到 `-1 ~ 1`，写入 `.pet-hit-area` 的 `--gaze-x` / `--gaze-y`，最终由 `.pet-image` 的 `translate` 属性生效（与镜像翻转的 `transform` 互不覆盖）。浏览器预览模式没有后台轮询，自动退化为窗口内 `pointermove` 监听。
+- 像素级命中与轮廓碰撞：`src/core/petHitMask.ts` 加载当前状态贴图（`crossOrigin="anonymous"`，依赖 `petasset` 响应里的 `Access-Control-Allow-Origin`），读取 alpha 生成归一化网格，输出「命中矩形」与「内容包围盒」；`App.tsx` 通过 `update_interactive_rects` 上报只覆盖角色实体的热区，通过 `update_pet_visual_bounds` 上报轮廓矩形，Rust 端据此执行漫步触边、拖拽夹紧与归位（贴图留白允许越界）。贴图镜像显示时遮罩与包围盒同步水平翻转；视频（`.webm`）或遮罩计算失败时自动回退整块矩形与整窗尺寸。新增角色无需额外配置，遮罩按状态贴图自动生成。
+- 撞边行为：设置项 `edgeBehavior`（`bounce` / `dock`）决定漫步撞边后反弹还是进入 `dock` 贴边停靠；停靠台词通过 `lines.dock` 配置（缺省回退 idle），并有 3 分钟冷却。
 
 ### 3. 设置分区与功能模块扩展（`SettingsSection`、`features.ts` 与 `normalize_settings_section`）
 

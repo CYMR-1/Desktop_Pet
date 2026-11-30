@@ -153,6 +153,8 @@ pub fn handle_petasset_protocol(app: &AppHandle, request: Request<Vec<u8>>) -> R
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, mime)
         .header(header::CACHE_CONTROL, "public, max-age=3600")
+        // 允许前端以 CORS 方式读取像素（跨域 canvas 计算 alpha 命中遮罩），否则画布会被污染
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
         .body(bytes)
         .unwrap_or_default()
 }

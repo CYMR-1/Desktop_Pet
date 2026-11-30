@@ -152,6 +152,19 @@ export async function updateInteractiveRects(rects: InteractiveRect[]): Promise<
   await invoke("update_interactive_rects", { rects });
 }
 
+/**
+ * 上报角色实际轮廓在窗口内的逻辑区域
+ *
+ * 后端用它作为漫步触边与贴边夹紧的基准，避免宠物停在贴图透明留白处；
+ * 传入 `null` 表示回退到整窗可见内容尺寸（视频渲染或遮罩不可用时）。
+ */
+export async function updatePetVisualBounds(bounds: InteractiveRect | null): Promise<void> {
+  if (!isTauriRuntime()) {
+    return;
+  }
+  await invoke("update_pet_visual_bounds", { bounds });
+}
+
 /** 同步拖拽状态给 Rust 后端，防止拖拽过程中切换鼠标穿透 */
 export async function setDraggingState(dragging: boolean): Promise<void> {
   if (!isTauriRuntime()) {

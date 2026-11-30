@@ -11,6 +11,7 @@ import {
   DEFAULT_APP_SETTINGS,
   type AppSettings,
   type AppSettingsPatch,
+  type EdgeBehavior,
   type GameCompatBehavior,
   type PublicLlmSettings,
   type SettingsSection,
@@ -66,6 +67,11 @@ const WALK_SPEED_OPTIONS: { value: WalkSpeed; label: string }[] = [
   { value: "slow", label: "慢速" },
   { value: "normal", label: "适中" },
   { value: "fast", label: "轻快" },
+];
+
+const EDGE_BEHAVIOR_OPTIONS: { value: EdgeBehavior; label: string }[] = [
+  { value: "bounce", label: "反弹继续走" },
+  { value: "dock", label: "贴边停靠" },
 ];
 
 const GAME_COMPAT_BEHAVIOR_OPTIONS: { value: GameCompatBehavior; label: string }[] = [
@@ -1763,6 +1769,41 @@ export function SettingsWindow() {
                             return;
                           }
                           updateNonLlmSettings({ walkSpeed: option.value });
+                        }}
+                      >
+                        {option.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            <div className="settings-row">
+              <div className="settings-row-info">
+                <div className="settings-label">撞到屏幕边缘时</div>
+                <div className="settings-desc">
+                  选择反弹继续漫步，或贴边停靠在屏幕边缘休息（碰撞与贴边均以角色实际轮廓判定，
+                  不会停在贴图的透明留白处）
+                </div>
+              </div>
+              <div className="settings-row-control">
+                <div className="settings-segmented" role="radiogroup" aria-label="撞边行为">
+                  {EDGE_BEHAVIOR_OPTIONS.map((option) => {
+                    const active = settings.edgeBehavior === option.value;
+                    return (
+                      <button
+                        key={option.value}
+                        type="button"
+                        role="radio"
+                        aria-checked={active}
+                        className={`settings-segment-btn ${active ? "is-active" : ""}`}
+                        disabled={!settings.autoWalkEnabled}
+                        onClick={() => {
+                          if (active) {
+                            return;
+                          }
+                          updateNonLlmSettings({ edgeBehavior: option.value });
                         }}
                       >
                         {option.label}
