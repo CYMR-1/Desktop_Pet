@@ -1106,6 +1106,104 @@ mod tests {
     }
 
     #[test]
+    fn pet_feature_settings_roundtrip_through_disk_keeps_each_pet_isolated() {
+        // 这是一条跨边界的端到端用例：旧版磁盘配置 → 结构迁移 → 写入角色专属设置
+        // → 原子落盘 → 重新读盘。任何一环把归属写错，都会在这里暴露。
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let temp_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("test-tmp")
+            .join(format!(
+                "desktop-pet-pet-feature-test-{}-{}",
+                std::process::id(),
+                stamp
+            ));
+        let settings_path = temp_dir.join("settings.json");
+        fs::create_dir_all(&temp_dir).expect("创建测试目录失败");
+
+        // 1. 磁盘上放一份 v2 的旧配置：自定义人设仍躺在全局 llm.systemPrompt 里
+        let legacy_json = r#"{
+            "schemaVersion": 2,
+            "petId": "hutao",
+            "scale": 1.1,
+            "llm": {
+                "enabled": true,
+                "baseUrl": "https://api.example.com/v1",
+                "model": "gpt-4o",
+                "systemPrompt": "胡桃的专属设定"
+            }
+        }"#;
+        fs::write(&settings_path, legacy_json).expect("写入旧配置失败");
+
+        // 2. 读盘：完成 v2 → v3 迁移，并确保自定义人设归到胡桃名下
+        let (mut loaded, warning) = load_settings_from_disk_path(&settings_path);
+        assert!(warning.is_none(), "旧配置读取不应产生告警");
+        assert_eq!(loaded.schema_version, CURRENT_SCHEMA_VERSION);
+        assert_eq!(loaded.system_prompt_for("hutao"), "胡桃的专属设定");
+
+        // 3. 给爱弥斯写角色专属设置；胡桃未声明该功能，必须被拒绝
+        let mut patch = serde_json::Map::new();
+        patch.insert("autoFly".to_string(), serde_json::json!(false));
+        loaded
+            .apply_pet_feature_patch("aemeath", "pixel-form", &patch)
+            .expect("爱弥斯应能写入自己的专属设置");
+        assert!(
+            loaded
+                .apply_pet_feature_patch("hutao", "pixel-form", &patch)
+                .is_err(),
+            "未声明功能的角色不得写入"
+        );
+
+        // 4. 落盘后重新读取
+        save_settings_to_disk_path(&settings_path, &loaded).expect("原子落盘失败");
+        let (reloaded, warning) = load_settings_from_disk_path(&settings_path);
+        assert!(warning.is_none());
+
+        assert_eq!(
+            reloaded
+                .pet_features_for("aemeath")
+                .get("pixel-form")
+                .and_then(|values| values.get("autoFly")),
+            Some(&serde_json::json!(false)),
+            "爱弥斯的设置必须原样保留"
+        );
+        assert!(
+            !reloaded.pet_features_for("hutao").contains_key("pixel-form"),
+            "胡桃不应因为别人的写入而拿到该功能的设置"
+        );
+        assert!(
+            !reloaded.pet_features.contains_key("hutao"),
+            "磁盘上不应出现未声明该功能的角色条目"
+        );
+        assert_eq!(reloaded.system_prompt_for("hutao"), "胡桃的专属设定");
+        assert_eq!(
+            reloaded.system_prompt_for("aemeath"),
+            catalog::default_system_prompt_for_pet("aemeath"),
+            "爱弥斯不应继承胡桃的自定义人设"
+        );
+
+        // 5. 磁盘结构本身要符合「按角色 → 按功能」的两级层次
+        let raw = fs::read_to_string(&settings_path).expect("读取落盘配置失败");
+        let value: serde_json::Value = serde_json::from_str(&raw).expect("落盘内容不是合法 JSON");
+        assert_eq!(value["schemaVersion"], serde_json::json!(3));
+        assert_eq!(
+            value["petFeatures"]["aemeath"]["pixel-form"]["autoFly"],
+            serde_json::json!(false)
+        );
+        // 迁移后旧全局字段被清空，人设改由 petSystemPrompts 承载
+        assert_eq!(value["llm"]["systemPrompt"], serde_json::json!(""));
+        assert_eq!(
+            value["petSystemPrompts"]["hutao"],
+            serde_json::json!("胡桃的专属设定")
+        );
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
     fn atomic_save_and_corrupt_backup_work_reliably() {
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)

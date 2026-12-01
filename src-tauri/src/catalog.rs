@@ -214,8 +214,8 @@ pub fn pets_grouped_by_category() -> Vec<(&'static PetCategoryEntry, Vec<&'stati
 mod tests {
     use super::{
         default_pet_id, default_system_prompt_for_pet, find_pet, is_valid_pet_id,
-        parse_catalog_str, pet_catalog, pets_grouped_by_category, resolve_pet_id,
-        tray_tooltip_for_pet,
+        parse_catalog_str, pet_catalog, pet_declares_feature, pet_feature_ids,
+        pets_grouped_by_category, resolve_pet_id, tray_tooltip_for_pet,
     };
 
     #[test]
@@ -237,6 +237,36 @@ mod tests {
         assert_eq!(aemeath.name, "爱弥斯");
         assert_eq!(aemeath.category_id, "wuwa");
         assert!(!aemeath.theme.accent.is_empty());
+    }
+
+    #[test]
+    fn every_feature_declared_in_catalog_is_registered() {
+        // 目录里写了但没注册的功能会被 `pet_feature_ids` 静默过滤掉，表现为
+        // 「角色看起来没这个功能」。这里把它变成测试期硬失败，新增角色拼错 ID 会立刻暴露。
+        for pet in pet_catalog().pets.iter() {
+            for feature_id in &pet.features {
+                assert!(
+                    crate::pet_features::find_feature(feature_id).is_some(),
+                    "角色 \"{}\" 声明的功能 \"{}\" 未在 pet_features 注册",
+                    pet.id,
+                    feature_id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn pet_declares_feature_only_for_declared_pets() {
+        // 爱弥斯声明了像素形态，胡桃与奥黛塔没有
+        assert!(pet_declares_feature("aemeath", "pixel-form"));
+        assert!(!pet_declares_feature("hutao", "pixel-form"));
+        assert!(!pet_declares_feature("odette", "pixel-form"));
+        // 未知角色一律不认，避免写入时回退到默认角色导致归属错配
+        assert!(!pet_declares_feature("unknown", "pixel-form"));
+        assert!(!pet_declares_feature("aemeath", "unknown-feature"));
+
+        assert_eq!(pet_feature_ids("aemeath"), vec!["pixel-form"]);
+        assert!(pet_feature_ids("hutao").is_empty());
     }
 
     #[test]
