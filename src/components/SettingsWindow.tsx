@@ -464,6 +464,14 @@ export function SettingsWindow() {
   const savedLlmRef = useRef<LlmFormDraft>(
     toLlmFormDraft(DEFAULT_APP_SETTINGS.llm, DEFAULT_APP_SETTINGS.petId)
   );
+  /**
+   * 人设草稿当前归属的角色
+   *
+   * 保存人设必须写到「这段文字是给哪个角色写的」那个角色名下，而不是保存那一刻
+   * 的当前角色——否则「编辑 A 的人设 → 期间从托盘切到 B → 点保存」会把 A 的
+   * 自定义人设写进 B。草稿未编辑时跟随后端当前角色，编辑后锁定为编辑时的角色。
+   */
+  const llmOwnerPetIdRef = useRef<string>(DEFAULT_APP_SETTINGS.petId);
   const llmDirtyFieldsRef = useRef<Set<LlmDirtyField>>(llmDirtyFields);
   const latestRevisionRef = useRef<number>(DEFAULT_APP_SETTINGS.revision);
   const activeSectionRef = useRef<SettingsSection>(activeSection);
@@ -517,6 +525,11 @@ export function SettingsWindow() {
       const effective = toLlmFormDraft(incomingLlm, petId);
       savedLlmRef.current = effective;
       const dirty = llmDirtyFieldsRef.current;
+      // 草稿归属：用户正在编辑人设时保持原归属（这段文字是为原角色写的），
+      // 未编辑时跟随后端当前角色
+      if (!dirty.has("systemPrompt")) {
+        llmOwnerPetIdRef.current = petId;
+      }
       if (dirty.size === 0) {
         setLlmDraft(effective);
         return;
@@ -667,6 +680,7 @@ export function SettingsWindow() {
           settingsRef.current = payload.settings;
           setSettings(payload.settings);
           savedLlmRef.current = effectiveLlm;
+          llmOwnerPetIdRef.current = payload.settings.petId;
           setLlmDraft(effectiveLlm);
           setApiKeyDraft("");
           setClearApiKey(false);
@@ -1065,7 +1079,7 @@ export function SettingsWindow() {
         systemPrompt: llmDraft.systemPrompt,
         systemPromptTouched: llmDirtyFieldsRef.current.has("systemPrompt"),
         screenViewEnabled: llmDraft.screenViewEnabled,
-        expectedPetId: settingsRef.current.petId,
+        expectedPetId: llmOwnerPetIdRef.current,
       });
 
       if (saved.revision >= latestRevisionRef.current) {
@@ -1345,6 +1359,7 @@ export function SettingsWindow() {
       savedLlmRef.current = effectiveLlm;
       settingsRef.current = defaults;
       setSettings(defaults);
+      llmOwnerPetIdRef.current = defaults.petId;
       setLlmDraft(effectiveLlm);
       setApiKeyDraft("");
       setClearApiKey(false);
