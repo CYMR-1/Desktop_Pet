@@ -5,6 +5,9 @@
 ## [Unreleased]
 
 ### Added
+- **「查看屏幕」授权收回后端**：新增 `src-tauri/src/screen_view.rs`，把「本轮是否为明确的查看屏幕请求」的判定规则（屏幕指代 + 查看动作 + 否定词 / 引用块 / 过去时 / 粘贴内容 / 配置意图）在后端复刻一份，并与 `src/core/screenView.test.ts` 逐条对齐（新增 5 个 Rust 单测）。`capture_pet_screen` 与 `get_pet_display_id` 必须携带本轮用户消息原文（`requestText`）由后端复核——只靠前端把关不足以保护敏感能力。
+- **发送边界三重校验**：`enforce_screen_view_authorization` 扩展为①开关仍开启；②末条用户消息本身是明确的查看请求；③图片只能挂在末条用户消息上。
+- **角色目录单源校验**：新增命令 `get_pet_catalog_version`，启动时比对后端生效目录版本与编译进包的 `CATALOG_VERSION`，不一致即停用角色专属功能并给出提示。
 - **角色专属功能与专属设置域**：新增 `petSettings` 式的按角色隔离配置，存储结构为 `petFeatures.<petId>.<featureId>.<字段>`。归属由 `petCatalog.json` 里每个角色新声明的 `features` 数组决定，字段契约由新增模块 `src-tauri/src/pet_features.rs` 的静态注册表（`FieldKind` / `FeatureFieldSpec` / `PET_FEATURE_SPECS`）描述，界面由新增模块 `src/core/petFeatures.ts`（`PET_FEATURE_DESCRIPTORS`）描述。三者任一缺失，功能都不会出现在设置页，也不会被写入。
 - 新增命令 `patch_pet_feature_settings({ ownerPetId, featureId, patch })`：前端在**编辑发起时**捕获 owner，后端在同一写锁内校验「角色存在 + 角色声明了该功能 + 字段与取值合法」后按叶字段合并；任何一步失败整单拒绝，不会留下半写配置。由此杜绝「编辑 A → 托盘切到 B → 补丁落到 B 名下」。
 - 设置窗口一级导航改为**按当前角色动态生成**：公共分区不变，专属分区（`feature:<id>`）插在「关于与维护」之前，只对声明了该功能的角色显示；切角后原分区失效时统一回落到「行为与互动」，直达链接、`pet:settings-navigate` 与待消费跳转共用同一套收窄逻辑（Rust `resolve_settings_section_for_pet` / 前端 `resolveVisibleSettingsSection`）。
@@ -19,6 +22,9 @@
 
 ### Removed
 - 移除「全局只有一份系统提示词」的隐式契约：它曾让「角色专属人设」实际表现为「角色默认值 + 全局自定义覆盖」，是把角色专属设置塞进全局结构时会踩的同一个坑。
+
+### Fixed
+- **切角被防抖覆盖**：设置窗口的角色切换原先走 120ms 合并队列，期间若从托盘切角，队列里的旧 `petId` 会把新值覆盖回去；现在 `petId` 补丁立即提交（`schedulePatchSave` 的 `immediate` 分支）。
 
 ## [v0.12.0] - 2026-12-01
 
