@@ -49,6 +49,7 @@
       "tags": ["鸣潮", "漫步动画", "多表情", "电子幽灵"],
       "walkNaturalFacing": "right",
       "renderer": "image",
+      "features": ["pixel-form"],
       "theme": {
         "accent": "#ff7aa2",
         "accentHover": "#ff92b3",

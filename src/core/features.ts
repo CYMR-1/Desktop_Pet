@@ -92,13 +92,5 @@ export const FEATURE_MODULES: FeatureModuleDescriptor[] = [
   },
 ];
 
-const VALID_SETTINGS_SECTION_SET = new Set<SettingsSection>(
-  SETTINGS_NAV_ITEMS.map((item) => item.id)
-);
-
-/** 校验给定字符串是否为合法设置分区标识 */
-export function isValidSettingsSection(
-  value: string | null | undefined
-): value is SettingsSection {
-  return typeof value === "string" && VALID_SETTINGS_SECTION_SET.has(value as SettingsSection);
-}
+// 分区合法性校验下放到 `petFeatures.ts`：那里同时掌握公共分区与
+// 按角色动态生成的 `feature:<id>` 分区，避免同一套规则在多个文件里各写一遍。

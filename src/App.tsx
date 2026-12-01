@@ -20,6 +20,7 @@ import {
   shouldFlipForDock,
   shouldFlipForWalk,
 } from "./core/petRegistry";
+import { getPetFeatureBoolean } from "./core/petFeatures";
 import { resolveBodyBoxPx } from "./core/pixelFormLayout";
 import { planFlightStep, type FlightBounds, type FlightVector } from "./core/flightController";
 import { type MenuAnchorRect, type MenuPanelSide } from "./core/menuLayout";
@@ -306,6 +307,15 @@ export function App() {
     DEFAULT_APP_SETTINGS.llm.screenViewEnabled
   );
   const [gameCompatActive, setGameCompatActive] = useState<boolean>(false);
+  /**
+   * 当前角色专属功能的设置切片
+   *
+   * 后端只投影当前角色的数据，所以这里不需要按 petId 再分一层；
+   * 切角后广播会带上新角色的切片，直接覆盖即可。
+   */
+  const [petFeatures, setPetFeatures] = useState<Record<string, Record<string, unknown>>>(
+    DEFAULT_APP_SETTINGS.petFeatures
+  );
   const [bubbleChatOpen, setBubbleChatOpen] = useState<boolean>(false);
   const [bubbleInput, setBubbleInput] = useState<string>("");
   const [bubbleLastUserText, setBubbleLastUserText] = useState<string>("");
@@ -455,6 +465,14 @@ export function App() {
     onFormSwitchRequest: handleFormSwitchRequest,
     // 随机自主切换形态：菜单 / 气泡聊天 / 游戏兼容期间不抢跑
     enableFormAutonomy: !menuState.open && !bubbleChatOpen && !gameCompatActive,
+    // 角色专属设置：仅爱弥斯拥有「像素形态」分区，里面可分别关闭自动变身与自动起飞。
+    // 没有这个功能的角色读到的永远是注册表默认值（开启），行为与改动前一致。
+    autoTransformEnabled: getPetFeatureBoolean(
+      { petFeatures },
+      "pixel-form",
+      "autoTransform"
+    ),
+    autoFlyEnabled: getPetFeatureBoolean({ petFeatures }, "pixel-form", "autoFly"),
   });
   beginFormTransitionRef.current = beginFormTransition;
   clearDockRef.current = clearDock;
@@ -870,6 +888,8 @@ export function App() {
       setWalkSpeed(nextSettings.walkSpeed);
       setLlmEnabled(nextSettings.llm.enabled);
       setScreenViewEnabled(nextSettings.llm.screenViewEnabled);
+      // 角色专属功能设置：只保留当前角色自己的切片
+      setPetFeatures(nextSettings.petFeatures ?? {});
       // 「查看屏幕」一旦关闭，立即作废缓存画面：后续追问不得再复用旧截图
       screenViewEnabledRef.current = nextSettings.llm.screenViewEnabled;
       if (!nextSettings.llm.screenViewEnabled) {

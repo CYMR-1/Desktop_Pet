@@ -1,5 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import { SETTINGS_NAV_ITEMS, isValidSettingsSection } from "../core/features";
+import {
+  findPetFeatureDescriptor,
+  getFeatureIdFromSection,
+  getPetFeatureDescriptors,
+  getPetFeatureValues,
+  getVisibleSettingsNavItems,
+  isValidSettingsSection,
+  resolveVisibleSettingsSection,
+} from "../core/petFeatures";
 import { getPetCategory, getPetProfile } from "../core/petRegistry";
 import {
   DEFAULT_PROACTIVE_MINUTES,
@@ -30,6 +38,7 @@ import {
   openChatWindow,
   openConfigDir,
   patchSettings,
+  patchPetFeatureSettings,
   resetPetPosition,
   resetSettings,
   saveLlmSettings,
@@ -406,6 +415,18 @@ function SectionIcon({ section }: { section: SettingsSection }) {
           />
         </svg>
       );
+    default:
+      // 角色专属功能分区：用星形标记，和公共分区在视觉上区分开
+      return (
+        <svg className="settings-nav-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+          <path
+            d="M10 3.2l1.86 3.77 4.16.6-3.01 2.93.71 4.14L10 12.68l-3.72 1.96.71-4.14L3.98 7.57l4.16-.6L10 3.2Z"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinejoin="round"
+          />
+        </svg>
+      );
   }
 }
 
@@ -779,11 +800,72 @@ export function SettingsWindow() {
   }, [confirmingReset]);
 
   const currentPetProfile = getPetProfile(settings.petId);
-  const currentPetCategory = getPetCategory(currentPetProfile.categoryId);
-  const activeNavMeta = useMemo(
-    () => SETTINGS_NAV_ITEMS.find((item) => item.id === activeSection) ?? SETTINGS_NAV_ITEMS[0],
-    [activeSection]
+
+  const activeFeatureDescriptor = useMemo(() => {
+    const featureId = getFeatureIdFromSection(activeSection);
+    if (!featureId) {
+      return null;
+    }
+    const descriptor = findPetFeatureDescriptor(featureId);
+    if (!descriptor) {
+      return null;
+    }
+    // 分区可见性已由上面的回落 effect 收窄，这里是第二道防御：
+    // 角色没有该能力时绝不渲染设置项
+    const owned = getPetFeatureDescriptors(currentPetProfile).some(
+      (item) => item.id === descriptor.id
+    );
+    return owned ? descriptor : null;
+  }, [activeSection, currentPetProfile]);
+
+  /** 切换某个角色专属功能里的布尔设置项 */
+  const handleTogglePetFeature = useCallback(
+    async (featureId: string, key: string, nextValue: boolean) => {
+      // owner 在点击这一刻就确定：之后即使从托盘切了角色，本次补丁仍然落在原角色名下
+      const ownerPetId = settingsRef.current.petId;
+      try {
+        const updated = await patchPetFeatureSettings({
+          ownerPetId,
+          featureId,
+          patch: { [key]: nextValue },
+        });
+        if (updated.revision >= latestRevisionRef.current) {
+          latestRevisionRef.current = updated.revision;
+          settingsRef.current = updated;
+          setSettings(updated);
+        }
+        showToast("已保存");
+      } catch (error: unknown) {
+        const reason = error instanceof Error ? error.message : String(error);
+        showToast(reason || "保存角色专属设置失败");
+      }
+    },
+    [showToast]
   );
+
+  const currentPetCategory = getPetCategory(currentPetProfile.categoryId);
+
+  /** 当前角色可见的设置分区：公共分区 + 它自己声明且实现齐备的专属分区 */
+  const visibleNavItems = useMemo(
+    () => getVisibleSettingsNavItems(currentPetProfile),
+    [currentPetProfile]
+  );
+
+  const activeNavMeta = useMemo(
+    () => visibleNavItems.find((item) => item.id === activeSection) ?? visibleNavItems[0],
+    [activeSection, visibleNavItems]
+  );
+
+  // 切角后原来停留的专属分区可能已经不属于当前角色（例如从爱弥斯切到胡桃）：
+  // 统一回落到「行为与互动」，而不是把一个空页面留给用户。直达链接、
+  // 跳转事件与待消费跳转最终都会走到这里，是可见性的最后一道闸门。
+  useEffect(() => {
+    const resolved = resolveVisibleSettingsSection(activeSection, currentPetProfile);
+    if (resolved !== activeSection) {
+      setActiveSection(resolved);
+      setConfirmingReset(false);
+    }
+  }, [activeSection, currentPetProfile]);
 
   // 动态注入当前角色主题色变量，消除硬编码角色样式规则
   const shellThemeStyle = useMemo(
@@ -1303,7 +1385,7 @@ export function SettingsWindow() {
         </div>
 
         <nav className="settings-nav" role="tablist" aria-orientation="vertical">
-          {SETTINGS_NAV_ITEMS.map((item) => {
+          {visibleNavItems.map((item) => {
             const active = item.id === activeSection;
             return (
               <button
@@ -2280,6 +2362,45 @@ export function SettingsWindow() {
               </div>
             )}
           </form>
+        )}
+
+        {activeFeatureDescriptor && (
+          <div className="settings-section">
+            <div className="settings-feature-banner" role="note">
+              「{activeFeatureDescriptor.label}」是 {currentPetProfile.name} 独有的功能，
+              相关设置只保存在该角色名下；切换到其它角色时此分区会自动隐藏。
+            </div>
+            {activeFeatureDescriptor.items.map((item) => {
+              const values = getPetFeatureValues(settings, activeFeatureDescriptor.id);
+              const checked = values[item.key] === true;
+              return (
+                <div className="settings-row" key={item.key}>
+                  <div className="settings-row-info">
+                    <div className="settings-label">{item.label}</div>
+                    <div className="settings-desc">{item.description}</div>
+                  </div>
+                  <div className="settings-row-control">
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={checked}
+                      aria-label={item.label}
+                      className={`settings-switch ${checked ? "is-checked" : ""}`}
+                      onClick={() => {
+                        void handleTogglePetFeature(
+                          activeFeatureDescriptor.id,
+                          item.key,
+                          !checked
+                        );
+                      }}
+                    >
+                      <span className="settings-switch-thumb" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         )}
 
         {activeSection === "about" && (

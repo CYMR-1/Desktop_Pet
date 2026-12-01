@@ -1032,6 +1032,18 @@ html[data-window="settings"] .settings-warning-banner {
   line-height: 1.45;
 }
 
+/* 角色专属功能分区的说明条：提醒用户这些设置只属于当前角色 */
+html[data-window="settings"] .settings-feature-banner {
+  margin-bottom: 14px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px dashed var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
 html[data-window="settings"] .settings-btn {
   display: inline-flex;
   align-items: center;

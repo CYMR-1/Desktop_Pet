@@ -10,7 +10,12 @@ export type PetCategoryId = "genshin" | "hsr" | "zzz" | "wuwa" | "other" | (stri
 /** 宠物渲染器类型（预留序列帧与 Live2D 扩展） */
 export type PetRendererKind = "image" | "spritesheet" | "live2d";
 
-/** 设置窗口一级导航分区标识 */
+/**
+ * 设置窗口一级导航分区标识
+ *
+ * 前八个是所有角色共享的公共分区；`feature:<id>` 是按角色功能动态生成的专属分区，
+ * 只有声明了该功能的角色才会看到（见 `src/core/petFeatures.ts`）。
+ */
 export type SettingsSection =
   | "general"
   | "pets"
@@ -19,7 +24,8 @@ export type SettingsSection =
   | "behavior"
   | "shortcuts"
   | "llm"
-  | "about";
+  | "about"
+  | `feature:${string}`;
 
 /** 全屏/无边框游戏兼容模式触发策略 */
 export type GameCompatBehavior = "overlay" | "passthrough" | "hide";
@@ -344,6 +350,13 @@ export interface PetProfile {
   formAssets: PetFormAssets;
   /** 是否支持像素形态（过渡素材与像素待机 / 飞行素材齐备） */
   supportsPixelForm: boolean;
+  /**
+   * 该角色在目录里声明的专属功能标识
+   *
+   * 这里只反映「目录声明」，是否真正可用还要看前端注册表登记与运行时素材齐备，
+   * 判断请用 `getPetFeatureDescriptors()`，不要直接读本字段做界面显隐。
+   */
+  featureIds: string[];
   lines: PetAssetBundle["lines"];
   /** 按时间段划分的主动搭话台词（可能为空数组，调用方需回退到 idle 台词） */
   proactiveLines: PetProactiveLines;
@@ -483,6 +496,27 @@ export interface AppSettings {
   proactiveChatSeconds: number;
   shortcuts: ShortcutSettings;
   llm: PublicLlmSettings;
+  /**
+   * 当前角色专属功能的生效设置：`featureId → 字段表`
+   *
+   * 后端只投影**当前角色**的切片，所以这里永远不含其它角色的配置；
+   * 切换角色后事件广播会带上新角色的切片。
+   */
+  petFeatures: Record<string, Record<string, unknown>>;
+  /** 当前角色声明且已注册的专属功能标识（目录与实现都到位才会出现在这里） */
+  availableFeatures: string[];
+}
+
+/**
+ * 角色专属功能设置的提交载荷
+ *
+ * `ownerPetId` 必须在**编辑发起时**捕获：提交时才读「当前角色」的话，
+ * 「编辑 A → 托盘切到 B → 补丁到达」就会把 A 的设置写进 B 名下。
+ */
+export interface PetFeatureSettingsUpdate {
+  ownerPetId: PetId;
+  featureId: string;
+  patch: Record<string, unknown>;
 }
 
 /** 非 LLM 字段的增量补丁结构 */
@@ -542,7 +576,7 @@ const DEFAULT_CATALOG_SYSTEM_PROMPT: string = defaultCatalogPet?.defaultSystemPr
 
 /** 默认应用配置 */
 export const DEFAULT_APP_SETTINGS: AppSettings = {
-  schemaVersion: 2,
+  schemaVersion: 3,
   revision: 0,
   petId: DEFAULT_CATALOG_PET_ID,
   scale: 1,
@@ -585,4 +619,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
     systemPrompt: DEFAULT_CATALOG_SYSTEM_PROMPT,
     screenViewEnabled: false,
   },
+  // 预览模式没有后端投影，这里的空集合由 petFeatures.ts 的默认值兜底
+  petFeatures: {},
+  availableFeatures: [],
 };

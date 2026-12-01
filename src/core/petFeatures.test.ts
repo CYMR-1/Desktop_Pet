@@ -1,0 +1,130 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  PET_FEATURE_DESCRIPTORS,
+  findPetFeatureDescriptor,
+  getFeatureIdFromSection,
+  getPetFeatureBoolean,
+  getPetFeatureDescriptors,
+  getPetFeatureValues,
+  getVisibleSettingsNavItems,
+  isPetFeatureSection,
+  isSettingsSectionVisible,
+  isValidSettingsSection,
+  resolveVisibleSettingsSection,
+} from "./petFeatures";
+import { getPetProfile } from "./petRegistry";
+import { SETTINGS_NAV_ITEMS } from "./features";
+import type { PetProfile } from "./types";
+
+/** 构造一个「目录声明了像素形态、但素材不齐」的角色，用于校验运行时就绪判定 */
+function withRuntimeReady(profile: PetProfile, ready: boolean): PetProfile {
+  return { ...profile, supportsPixelForm: ready };
+}
+
+describe("角色专属设置分区", () => {
+  it("只有声明了功能的角色能看到对应分区", () => {
+    const aemeath = getPetProfile("aemeath");
+    const hutao = getPetProfile("hutao");
+
+    const aemeathFeatures = getPetFeatureDescriptors(aemeath).map((item) => item.id);
+    const hutaoFeatures = getPetFeatureDescriptors(hutao).map((item) => item.id);
+
+    expect(aemeathFeatures).toContain("pixel-form");
+    // 胡桃的目录条目没有声明 pixel-form，设置页里就该彻底看不到
+    expect(hutaoFeatures).not.toContain("pixel-form");
+  });
+
+  it("导航项按角色动态生成，专属分区插在「关于与维护」之前", () => {
+    const aemeath = getPetProfile("aemeath");
+    const hutao = getPetProfile("hutao");
+
+    const aemeathNav = getVisibleSettingsNavItems(aemeath).map((item) => item.id);
+    const hutaoNav = getVisibleSettingsNavItems(hutao).map((item) => item.id);
+
+    // 公共分区一个都不能少，顺序不变
+    expect(hutaoNav).toEqual(SETTINGS_NAV_ITEMS.map((item) => item.id));
+    expect(aemeathNav.length).toBe(hutaoNav.length + 1);
+    expect(aemeathNav).toContain("feature:pixel-form");
+    expect(aemeathNav.indexOf("feature:pixel-form")).toBe(aemeathNav.indexOf("about") - 1);
+  });
+
+  it("切换角色后停留在专属分区会回落到「行为与互动」", () => {
+    const aemeath = getPetProfile("aemeath");
+    const hutao = getPetProfile("hutao");
+
+    expect(isSettingsSectionVisible("feature:pixel-form", aemeath)).toBe(true);
+    expect(isSettingsSectionVisible("feature:pixel-form", hutao)).toBe(false);
+
+    // 爱弥斯身上保持不动
+    expect(resolveVisibleSettingsSection("feature:pixel-form", aemeath)).toBe(
+      "feature:pixel-form"
+    );
+    // 切到胡桃后回落到最相关的公共分区，而不是留一个空页面
+    expect(resolveVisibleSettingsSection("feature:pixel-form", hutao)).toBe("behavior");
+
+    // 公共分区对所有角色都有效
+    expect(resolveVisibleSettingsSection("general", hutao)).toBe("general");
+  });
+
+  it("目录声明了但素材不齐时仍然不暴露分区", () => {
+    const aemeath = getPetProfile("aemeath");
+    const notReady = withRuntimeReady(aemeath, false);
+
+    expect(getPetFeatureDescriptors(notReady)).toHaveLength(0);
+    expect(isSettingsSectionVisible("feature:pixel-form", notReady)).toBe(false);
+  });
+
+  it("分区标识解析与合法性校验覆盖功能分区", () => {
+    expect(isPetFeatureSection("feature:pixel-form")).toBe(true);
+    expect(isPetFeatureSection("general")).toBe(false);
+    expect(getFeatureIdFromSection("feature:pixel-form")).toBe("pixel-form");
+    expect(getFeatureIdFromSection("general")).toBeNull();
+
+    expect(isValidSettingsSection("general")).toBe(true);
+    expect(isValidSettingsSection("feature:pixel-form")).toBe(true);
+    // 未登记的功能分区不算合法，避免直达链接把用户带进不存在的页面
+    expect(isValidSettingsSection("feature:unknown-feature")).toBe(false);
+    expect(isValidSettingsSection("feature:")).toBe(false);
+    expect(isValidSettingsSection("unknown")).toBe(false);
+    expect(isValidSettingsSection(null)).toBe(false);
+  });
+
+  it("功能描述与 Rust 侧注册表的标识保持一致", () => {
+    // 这里固定住标识与分区名，Rust 的 PetFeatureSpec.section 必须完全一致，
+    // 否则「前端能点、后端拒绝写入」这种错配不会被任何单侧测试发现
+    const descriptor = findPetFeatureDescriptor("pixel-form");
+    expect(descriptor).not.toBeNull();
+    expect(descriptor?.section).toBe("feature:pixel-form");
+    expect(descriptor?.items.map((item) => item.key)).toEqual(["autoTransform", "autoFly"]);
+    expect(PET_FEATURE_DESCRIPTORS).toHaveLength(1);
+  });
+});
+
+describe("角色专属设置取值", () => {
+  it("读取时用注册表默认值补齐缺失字段", () => {
+    const settings = { petFeatures: {} };
+    expect(getPetFeatureValues(settings, "pixel-form")).toEqual({
+      autoTransform: true,
+      autoFly: true,
+    });
+
+    const overridden = { petFeatures: { "pixel-form": { autoFly: false } } };
+    expect(getPetFeatureValues(overridden, "pixel-form")).toEqual({
+      autoTransform: true,
+      autoFly: false,
+    });
+  });
+
+  it("布尔开关遇到脏值时回落到兜底值而不是强行转换", () => {
+    // 后端投影永远只给布尔值，但本地 localStorage 预览可能被手工改坏
+    const dirty = { petFeatures: { "pixel-form": { autoFly: "false" } } };
+    expect(getPetFeatureBoolean(dirty, "pixel-form", "autoFly", true)).toBe(true);
+
+    const clean = { petFeatures: { "pixel-form": { autoFly: false } } };
+    expect(getPetFeatureBoolean(clean, "pixel-form", "autoFly", true)).toBe(false);
+
+    // 未登记的功能直接给兜底值
+    expect(getPetFeatureBoolean({ petFeatures: {} }, "unknown", "autoFly", true)).toBe(true);
+  });
+});

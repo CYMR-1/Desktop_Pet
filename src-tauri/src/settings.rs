@@ -1,17 +1,27 @@
+use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use tauri::{AppHandle, Manager};
 
 use crate::catalog;
+use crate::pet_features;
 
 /// 本地持久化配置文件名
 pub const SETTINGS_FILE_NAME: &str = "settings.json";
 /// 配置文件损坏时的备份文件名
 pub const CORRUPT_SETTINGS_FILE_NAME: &str = "settings.json.corrupt";
+
+/// 当前配置结构版本号
+///
+/// - v2：主动搭话默认值由 600 秒改为关闭
+/// - v3：全局 `llm.systemPrompt` 迁移为按角色隔离的 `petSystemPrompts`，
+///   并新增按角色隔离的 `petFeatures` 设置域
+pub const CURRENT_SCHEMA_VERSION: u32 = 3;
 
 static TEMP_SAVE_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -70,6 +80,10 @@ pub struct LlmSettings {
         deserialize_with = "crate::secret::deserialize_api_key"
     )]
     pub api_key: String,
+    /// 旧版全局人设提示词（仅用于 v2 → v3 迁移读取）
+    ///
+    /// v3 起人设改为按角色隔离保存在 [`AppSettings::pet_system_prompts`]，
+    /// 本字段在迁移后会被清空，不再参与运行期解析，请勿直接使用。
     pub system_prompt: String,
     /// 是否允许宠物在对话中按用户指令查看当前屏幕（默认关闭，需用户显式开启）
     pub screen_view_enabled: bool,
@@ -118,6 +132,23 @@ pub struct AppSettings {
     pub game_compat_behavior: String,
     pub shortcuts: ShortcutSettings,
     pub llm: LlmSettings,
+    /// 角色专属功能设置域：`petId → featureId → 字段表`
+    ///
+    /// 用通用 JSON 表保存而不是强类型结构，是为了让**本版本不认识**的角色、功能或字段
+    /// 在降级安装 / 未来版本回写时原样保留。写入侧仍然严格校验，见
+    /// [`AppSettings::apply_pet_feature_patch`]。
+    pub pet_features: BTreeMap<String, BTreeMap<String, Map<String, Value>>>,
+    /// 按角色隔离的系统人设提示词：`petId → 提示词`
+    ///
+    /// 缺省表示该角色使用目录里的官方人设。与 `pet_features` 分开存放，
+    /// 因为人设是对话功能的基础能力，而不是某个「专属功能」的开关。
+    pub pet_system_prompts: BTreeMap<String, String>,
+    /// 本版本不认识的持久化字段，读写时原样保留
+    ///
+    /// 有了它，更高版本写入的新字段不会在我们保存时被静默抹掉；
+    /// 降级安装也只丢功能、不丢配置。
+    #[serde(flatten)]
+    pub unknown_fields: BTreeMap<String, Value>,
 }
 
 /// 对外返回与事件广播的脱敏应用配置
@@ -152,6 +183,16 @@ pub struct PublicAppSettings {
     pub game_compat_behavior: String,
     pub shortcuts: ShortcutSettings,
     pub llm: PublicLlmSettings,
+    /// 当前角色专属功能的生效设置（已按默认值补齐，**只含当前角色**）
+    ///
+    /// 只投影当前角色，避免把 A 角色的私有设置交给 B 角色的表单；
+    /// 切角后前端会自动拿到新角色的切片。
+    pub pet_features: BTreeMap<String, Map<String, Value>>,
+    /// 当前角色声明且已注册的专属功能标识清单
+    ///
+    /// 前端据此决定是否渲染对应设置分区；与目录声明保持一致，防止
+    /// 「目录写了但实现没有」或「实现有了但目录没写」的错配。
+    pub available_features: Vec<String>,
 }
 
 /// 增量更新非 LLM 设置的补丁结构
@@ -200,10 +241,23 @@ pub struct LlmSettingsUpdate {
     pub expected_pet_id: Option<String>,
 }
 
+/// 角色专属功能设置的提交载荷
+///
+/// `ownerPetId` 由前端在**编辑发起时**捕获，而不是提交时才读「当前角色」：
+/// 这样「编辑 A → 从托盘切到 B → 补丁才到达」也不会写错归属。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PetFeatureSettingsUpdate {
+    pub owner_pet_id: String,
+    pub feature_id: String,
+    #[serde(default)]
+    pub patch: Map<String, Value>,
+}
+
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
-            schema_version: 2,
+            schema_version: CURRENT_SCHEMA_VERSION,
             pet_id: catalog::default_pet_id().to_string(),
             scale: 1.0,
             opacity: 1.0,
@@ -228,6 +282,9 @@ impl Default for AppSettings {
             game_compat_behavior: "overlay".to_string(),
             shortcuts: ShortcutSettings::default(),
             llm: LlmSettings::default(),
+            pet_features: BTreeMap::new(),
+            pet_system_prompts: BTreeMap::new(),
+            unknown_fields: BTreeMap::new(),
         }
         .sanitized()
     }
@@ -236,15 +293,10 @@ impl Default for AppSettings {
 impl AppSettings {
     /// 对外部传入或磁盘读取的配置执行合法性归一化，防止越界参数破坏窗口行为
     pub fn sanitized(mut self) -> Self {
-        // v0.8 起主动搭话默认关闭：旧版本（schemaVersion < 2）里持久化的 600 秒是历史默认值，
-        // 迁移时统一关闭，避免升级后被动接受周期提醒；用户显式改过的其它值保持不变。
-        if self.schema_version < 2 {
-            if self.proactive_chat_seconds == 600 {
-                self.proactive_chat_seconds = 0;
-            }
-            self.schema_version = 2;
-        }
+        // 先规范化角色 ID，后续迁移与按角色隔离的配置都要以它为归属依据
         self.pet_id = catalog::resolve_pet_id(&self.pet_id).to_string();
+        self.migrate();
+
         if !self.scale.is_finite() {
             self.scale = 1.0;
         } else {
@@ -295,11 +347,152 @@ impl AppSettings {
         self.llm.base_url = self.llm.base_url.trim().to_string();
         self.llm.model = self.llm.model.trim().to_string();
         self.llm.api_key = self.llm.api_key.trim().to_string();
-        if self.llm.system_prompt.trim().is_empty() {
-            self.llm.system_prompt =
-                catalog::default_system_prompt_for_pet(&self.pet_id).to_string();
-        }
+        self.normalize_pet_scoped_settings();
         self
+    }
+
+    /// 按版本顺序执行配置结构迁移（幂等：只在版本号落后时执行）
+    fn migrate(&mut self) {
+        // v0.8 起主动搭话默认关闭：旧版本（schemaVersion < 2）里持久化的 600 秒是历史默认值，
+        // 迁移时统一关闭，避免升级后被动接受周期提醒；用户显式改过的其它值保持不变。
+        if self.schema_version < 2 {
+            if self.proactive_chat_seconds == 600 {
+                self.proactive_chat_seconds = 0;
+            }
+            self.schema_version = 2;
+        }
+
+        // v3 起人设按角色隔离：旧版只有一份全局 `llm.systemPrompt`。
+        // 若它与当前角色的官方人设不同，说明是用户自定义过的，迁到该角色名下；
+        // 与官方默认一致或为空时不写任何东西，让它继续回落到目录官方人设。
+        if self.schema_version < 3 {
+            let legacy = self.llm.system_prompt.trim().to_string();
+            if !legacy.is_empty() {
+                let official = catalog::default_system_prompt_for_pet(&self.pet_id)
+                    .trim()
+                    .to_string();
+                if legacy != official {
+                    self.pet_system_prompts.insert(self.pet_id.clone(), legacy);
+                }
+            }
+            self.llm.system_prompt.clear();
+            self.schema_version = 3;
+        }
+    }
+
+    /// 规范化按角色隔离的设置域
+    ///
+    /// 与写入校验的策略不同：磁盘内容可能来自更高版本，这里只夹紧**已知**字段，
+    /// 未知功能、未知字段与已下线角色的设置一律原样保留，避免降级安装丢配置。
+    fn normalize_pet_scoped_settings(&mut self) {
+        let raw_features = std::mem::take(&mut self.pet_features);
+        self.pet_features = raw_features
+            .into_iter()
+            .filter_map(|(pet_id, features)| {
+                let pet_id = pet_id.trim().to_string();
+                if pet_id.is_empty() {
+                    return None;
+                }
+                let cleaned: BTreeMap<String, Map<String, Value>> = features
+                    .into_iter()
+                    .filter_map(|(feature_id, values)| {
+                        let feature_id = feature_id.trim().to_string();
+                        if feature_id.is_empty() {
+                            return None;
+                        }
+                        // 已知功能按注册表夹紧，未知功能原样保留
+                        let normalized = match pet_features::find_feature(&feature_id) {
+                            Some(spec) => pet_features::sanitize_values(spec, &values),
+                            None => values,
+                        };
+                        (!normalized.is_empty()).then_some((feature_id, normalized))
+                    })
+                    .collect();
+                (!cleaned.is_empty()).then_some((pet_id, cleaned))
+            })
+            .collect();
+
+        let raw_prompts = std::mem::take(&mut self.pet_system_prompts);
+        self.pet_system_prompts = raw_prompts
+            .into_iter()
+            .filter_map(|(pet_id, prompt)| {
+                let pet_id = pet_id.trim().to_string();
+                let prompt = prompt.trim().to_string();
+                (!pet_id.is_empty() && !prompt.is_empty()).then_some((pet_id, prompt))
+            })
+            .collect();
+    }
+
+    /// 解析某角色当前生效的系统人设
+    ///
+    /// 顺序：该角色的自定义人设 → 目录里的官方人设。人设按角色隔离后，
+    /// 切换角色不会再出现「A 的自定义人设被带到 B 身上」。
+    pub fn system_prompt_for(&self, pet_id: &str) -> String {
+        if let Some(prompt) = self.pet_system_prompts.get(pet_id) {
+            let trimmed = prompt.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
+        }
+        catalog::default_system_prompt_for_pet(pet_id).to_string()
+    }
+
+    /// 写入某角色的自定义人设；传空或与官方人设一致时恢复为「使用官方人设」
+    pub fn set_system_prompt_for(&mut self, pet_id: &str, prompt: &str) {
+        let resolved = catalog::resolve_pet_id(pet_id).to_string();
+        let trimmed = prompt.trim();
+        let official = catalog::default_system_prompt_for_pet(&resolved);
+        if trimmed.is_empty() || trimmed == official.trim() {
+            self.pet_system_prompts.remove(&resolved);
+        } else {
+            self.pet_system_prompts
+                .insert(resolved, trimmed.to_string());
+        }
+    }
+
+    /// 重新计算某角色专属功能的生效设置（按注册表默认值补齐）
+    pub fn pet_features_for(&self, pet_id: &str) -> BTreeMap<String, Map<String, Value>> {
+        let feature_ids = catalog::pet_feature_ids(pet_id);
+        match self.pet_features.get(pet_id) {
+            Some(stored) => pet_features::resolved_for_pet(&feature_ids, stored),
+            None => pet_features::resolved_for_pet(&feature_ids, &BTreeMap::new()),
+        }
+    }
+
+    /// 提交某角色专属功能设置的增量补丁
+    ///
+    /// 归属校验是硬门槛：调用方必须明确给出 `owner_pet_id`，且该角色必须在目录里
+    /// 声明了这个功能。任何一步失败都**不写任何字段**，从根上避免
+    /// 「编辑 A 之后切到 B，补丁落到 B 名下」这类错配。
+    pub fn apply_pet_feature_patch(
+        &mut self,
+        owner_pet_id: &str,
+        feature_id: &str,
+        patch: &Map<String, Value>,
+    ) -> Result<(), String> {
+        let owner = owner_pet_id.trim();
+        if !catalog::is_valid_pet_id(owner) {
+            return Err(format!("未知角色 \"{owner}\"，已拒绝写入专属设置"));
+        }
+        let feature = pet_features::find_feature(feature_id.trim())
+            .ok_or_else(|| format!("未知功能 \"{feature_id}\"，已拒绝写入专属设置"))?;
+        if !catalog::pet_declares_feature(owner, feature.id) {
+            return Err(format!(
+                "角色 \"{owner}\" 未声明功能 \"{}\"，已拒绝写入专属设置",
+                feature.id
+            ));
+        }
+        pet_features::validate_patch(feature, patch)?;
+
+        let entry = self
+            .pet_features
+            .entry(owner.to_string())
+            .or_default()
+            .entry(feature.id.to_string())
+            .or_default();
+        let current = entry.clone();
+        *entry = pet_features::merge_patch(feature, &current, patch);
+        Ok(())
     }
 
     /// 转换为脱敏的对外配置结构，绝不暴露明文 API Key
@@ -335,26 +528,25 @@ impl AppSettings {
                 base_url: self.llm.base_url.clone(),
                 model: self.llm.model.clone(),
                 has_api_key: !self.llm.api_key.trim().is_empty(),
-                system_prompt: self.llm.system_prompt.clone(),
+                // 对外一律给「当前角色生效」的人设，前端无需知道它是自定义还是官方默认
+                system_prompt: self.system_prompt_for(&self.pet_id),
                 screen_view_enabled: self.llm.screen_view_enabled,
             },
+            // 只投影当前角色的专属设置，避免把 A 角色的配置交给 B 角色的表单
+            pet_features: self.pet_features_for(&self.pet_id),
+            available_features: catalog::pet_feature_ids(&self.pet_id)
+                .into_iter()
+                .map(str::to_string)
+                .collect(),
         }
     }
 
     /// 按需应用增量补丁，绝不覆盖未在补丁中出现的字段或 LLM 敏感配置
     pub fn apply_patch(mut self, patch: AppSettingsPatch) -> Self {
-        let prev_pet_id = self.pet_id.clone();
+        // 注意：人设已按角色隔离保存在 `pet_system_prompts`，切角时无需搬运，
+        // 这里只切换「当前角色」指针。
         if let Some(pet_id) = patch.pet_id {
-            let next_pet_id = catalog::resolve_pet_id(&pet_id).to_string();
-            if prev_pet_id != next_pet_id {
-                let old_default = catalog::default_system_prompt_for_pet(&prev_pet_id).trim();
-                let cur_prompt = self.llm.system_prompt.trim();
-                if cur_prompt.is_empty() || cur_prompt == old_default {
-                    self.llm.system_prompt =
-                        catalog::default_system_prompt_for_pet(&next_pet_id).to_string();
-                }
-            }
-            self.pet_id = next_pet_id;
+            self.pet_id = catalog::resolve_pet_id(&pet_id).to_string();
         }
         if let Some(scale) = patch.scale {
             self.scale = scale;
@@ -581,8 +773,8 @@ mod tests {
 
     use super::{
         load_settings_from_disk_path, resolve_persisted_position, save_settings_to_disk_path,
-        AppSettings, AppSettingsPatch, CORRUPT_SETTINGS_FILE_NAME, LlmSettings, ShortcutBindings,
-        ShortcutSettings,
+        AppSettings, AppSettingsPatch, LlmSettings, ShortcutBindings, ShortcutSettings,
+        CORRUPT_SETTINGS_FILE_NAME, CURRENT_SCHEMA_VERSION,
     };
     use crate::catalog;
 
@@ -631,10 +823,13 @@ mod tests {
                 system_prompt: "保持俏皮".to_string(),
                 screen_view_enabled: true,
             },
+            pet_features: Default::default(),
+            pet_system_prompts: Default::default(),
+            unknown_fields: Default::default(),
         };
 
         let sanitized = raw.sanitized();
-        assert_eq!(sanitized.schema_version, 2);
+        assert_eq!(sanitized.schema_version, CURRENT_SCHEMA_VERSION);
         assert_eq!(sanitized.pet_id, catalog::default_pet_id());
         assert!((sanitized.scale - 1.8).abs() < f64::EPSILON);
         assert!((sanitized.opacity - 0.4).abs() < f64::EPSILON);
@@ -651,6 +846,9 @@ mod tests {
         assert_eq!(sanitized.llm.base_url, "https://api.example.com/v1");
         assert_eq!(sanitized.llm.model, "gpt-4o-mini");
         assert_eq!(sanitized.llm.api_key, "sk-test");
+        // v3 迁移：自定义人设迁到该角色名下，旧全局字段被清空
+        assert_eq!(sanitized.llm.system_prompt, "");
+        assert_eq!(sanitized.system_prompt_for(catalog::default_pet_id()), "保持俏皮");
     }
 
     #[test]
@@ -661,7 +859,7 @@ mod tests {
             ..AppSettings::default()
         }
         .sanitized();
-        assert_eq!(legacy.schema_version, 2);
+        assert_eq!(legacy.schema_version, CURRENT_SCHEMA_VERSION);
         assert_eq!(legacy.proactive_chat_seconds, 0);
 
         // 用户显式改过的非默认间隔应被保留
@@ -675,7 +873,7 @@ mod tests {
     }
 
     #[test]
-    fn settings_missing_system_prompt_fills_prompt_for_non_default_pet() {
+    fn settings_missing_system_prompt_falls_back_to_pet_official_prompt() {
         let json = r#"{
             "petId": "odette",
             "llm": {
@@ -689,9 +887,11 @@ mod tests {
             .sanitized();
         assert_eq!(parsed.pet_id, "odette");
         assert_eq!(
-            parsed.llm.system_prompt,
+            parsed.system_prompt_for("odette"),
             catalog::default_system_prompt_for_pet("odette")
         );
+        // 没有自定义人设时不应该往磁盘写任何按角色的人设条目
+        assert!(parsed.pet_system_prompts.is_empty());
     }
 
     #[test]
@@ -767,8 +967,140 @@ mod tests {
         assert_eq!(patched.llm.api_key, "sk-keep-me");
         assert_eq!(patched.llm.model, "gpt-4o");
         assert!(patched.llm.screen_view_enabled);
+        // 人设按角色隔离后，切换角色只切换指针：生效人设自动变成目标角色的官方人设，
+        // 旧全局字段不再参与解析，也不会被搬来搬去
+        assert_eq!(patched.pet_id, "odette");
         assert_eq!(
-            patched.llm.system_prompt,
+            patched.system_prompt_for("odette"),
+            catalog::default_system_prompt_for_pet("odette")
+        );
+    }
+
+    #[test]
+    fn pet_feature_patch_writes_only_to_the_declared_owner() {
+        let mut settings = AppSettings {
+            pet_id: "aemeath".to_string(),
+            ..AppSettings::default()
+        };
+
+        let mut patch = serde_json::Map::new();
+        patch.insert("autoFly".to_string(), serde_json::json!(false));
+        settings
+            .apply_pet_feature_patch("aemeath", "pixel-form", &patch)
+            .expect("爱弥斯声明了像素形态，应允许写入");
+
+        // 只有爱弥斯那份被改动
+        assert_eq!(
+            settings.pet_features_for("aemeath")
+                .get("pixel-form")
+                .and_then(|values| values.get("autoFly")),
+            Some(&serde_json::json!(false))
+        );
+        // 未声明该功能的角色读到的仍是默认值，且磁盘上不会出现它的条目
+        assert_eq!(
+            settings.pet_features_for("hutao").get("pixel-form"),
+            None
+        );
+        assert!(!settings.pet_features.contains_key("hutao"));
+    }
+
+    #[test]
+    fn pet_feature_patch_rejects_unknown_owner_feature_and_field() {
+        let mut settings = AppSettings::default();
+        let mut patch = serde_json::Map::new();
+        patch.insert("autoFly".to_string(), serde_json::json!(false));
+
+        // 未知角色：不允许用「回退到默认角色」的方式猜归属
+        assert!(settings
+            .apply_pet_feature_patch("not-a-pet", "pixel-form", &patch)
+            .is_err());
+        // 未注册功能
+        assert!(settings
+            .apply_pet_feature_patch("aemeath", "unknown-feature", &patch)
+            .is_err());
+        // 角色未声明该功能
+        assert!(settings
+            .apply_pet_feature_patch("hutao", "pixel-form", &patch)
+            .is_err());
+
+        // 未声明的字段
+        let mut bad = serde_json::Map::new();
+        bad.insert("hackThePlanet".to_string(), serde_json::json!(true));
+        assert!(settings
+            .apply_pet_feature_patch("aemeath", "pixel-form", &bad)
+            .is_err());
+
+        // 全部被拒绝后，磁盘上不该留下任何功能设置
+        assert!(settings.pet_features.is_empty());
+    }
+
+    #[test]
+    fn public_settings_only_expose_current_pet_feature_slice() {
+        let mut settings = AppSettings {
+            pet_id: "aemeath".to_string(),
+            ..AppSettings::default()
+        };
+        let mut patch = serde_json::Map::new();
+        patch.insert("autoTransform".to_string(), serde_json::json!(false));
+        settings
+            .apply_pet_feature_patch("aemeath", "pixel-form", &patch)
+            .unwrap();
+
+        let public = settings.to_public(1);
+        assert_eq!(public.available_features, vec!["pixel-form".to_string()]);
+        assert_eq!(
+            public.pet_features.get("pixel-form").and_then(|v| v.get("autoTransform")),
+            Some(&serde_json::json!(false))
+        );
+
+        // 切到没有该功能的角色：投影里既没有设置切片，也没有可用功能
+        settings.pet_id = "hutao".to_string();
+        let public = settings.to_public(2);
+        assert!(public.available_features.is_empty());
+        assert!(!public.pet_features.contains_key("pixel-form"));
+    }
+
+    #[test]
+    fn unknown_persisted_fields_survive_a_load_and_save_roundtrip() {
+        // 模拟更高版本写入的配置：顶层陌生字段必须原样保留，不能被静默丢弃
+        let json = r#"{
+            "schemaVersion": 3,
+            "petId": "aemeath",
+            "futureTopLevel": { "keep": [1, 2, 3] },
+            "llm": { "enabled": false, "baseUrl": "", "model": "" }
+        }"#;
+        let parsed = serde_json::from_str::<AppSettings>(json).expect("反序列化失败");
+        assert!(parsed.unknown_fields.contains_key("futureTopLevel"));
+
+        let re_serialized = serde_json::to_string(&parsed.sanitized()).expect("序列化失败");
+        let value: serde_json::Value = serde_json::from_str(&re_serialized).unwrap();
+        assert_eq!(
+            value.get("futureTopLevel"),
+            Some(&serde_json::json!({ "keep": [1, 2, 3] }))
+        );
+    }
+
+    #[test]
+    fn legacy_global_prompt_migrates_into_the_owning_pet_only() {
+        let json = r#"{
+            "schemaVersion": 2,
+            "petId": "hutao",
+            "llm": {
+                "enabled": false,
+                "baseUrl": "",
+                "model": "",
+                "systemPrompt": "胡桃的专属设定"
+            }
+        }"#;
+        let migrated = serde_json::from_str::<AppSettings>(json)
+            .expect("反序列化失败")
+            .sanitized();
+
+        assert_eq!(migrated.schema_version, CURRENT_SCHEMA_VERSION);
+        assert_eq!(migrated.system_prompt_for("hutao"), "胡桃的专属设定");
+        // 其它角色不会继承这份自定义人设
+        assert_eq!(
+            migrated.system_prompt_for("odette"),
             catalog::default_system_prompt_for_pet("odette")
         );
     }

@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { isTauriRuntimeEnv, resolvePetAssetUrl } from "./assetUrl";
-import { isValidSettingsSection } from "./features";
+import { isValidSettingsSection } from "./petFeatures";
 import { isValidPetId } from "./petRegistry";
 import {
   DEFAULT_APP_SETTINGS,
@@ -24,6 +24,7 @@ import {
   type InteractiveRect,
   type LlmSettingsUpdate,
   type LlmTestResult,
+  type PetFeatureSettingsUpdate,
   type MoveStepOutcome,
   type PetId,
   type PublicLlmSettings,
@@ -618,6 +619,36 @@ export async function patchSettings(patch: AppSettingsPatch): Promise<AppSetting
     return next;
   }
   return invoke<AppSettings>("patch_settings", { patch });
+}
+
+/**
+ * 提交某角色专属功能的设置补丁
+ *
+ * `ownerPetId` 由调用方在编辑发起时捕获，后端据此校验归属；
+ * 浏览器预览下按同样的「角色 → 功能」层级写回，保证两种运行环境语义一致。
+ */
+export async function patchPetFeatureSettings(
+  update: PetFeatureSettingsUpdate
+): Promise<AppSettings> {
+  if (!isTauriRuntime()) {
+    const current = readLocalPreviewSettings();
+    const ownerValues = current.petFeatures?.[update.ownerPetId] ?? {};
+    const featureValues = ownerValues[update.featureId] ?? {};
+    const next: AppSettings = {
+      ...current,
+      petFeatures: {
+        ...current.petFeatures,
+        [update.ownerPetId]: {
+          ...ownerValues,
+          [update.featureId]: { ...featureValues, ...update.patch },
+        },
+      },
+      revision: current.revision + 1,
+    };
+    writeLocalPreviewSettings(next);
+    return next;
+  }
+  return invoke<AppSettings>("patch_pet_feature_settings", { update });
 }
 
 /** 独立保存大模型配置与角色人设 */

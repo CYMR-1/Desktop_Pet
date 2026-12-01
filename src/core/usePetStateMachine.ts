@@ -89,6 +89,15 @@ export interface PetStateMachineOptions {
   onFormSwitchRequest?: (target: PetForm) => void;
   /** 是否允许宠物随机自主切换形态（人形待机时会自己变成像素形态，反之亦然） */
   enableFormAutonomy?: boolean;
+  /**
+   * 角色专属设置：是否允许「自动切换像素形态」
+   *
+   * 与 `enableFormAutonomy` 分工不同：后者是运行期时机约束（菜单 / 气泡聊天 / 游戏兼容
+   * 期间不抢跑），本项是用户偏好，关掉后只能手动双击切换。
+   */
+  autoTransformEnabled?: boolean;
+  /** 角色专属设置：是否允许「像素形态自动起飞」 */
+  autoFlyEnabled?: boolean;
 }
 
 /** 宠物行为状态机 Hook（完全独立于 UI 与渲染实现） */
@@ -103,6 +112,8 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
     onDockExitComplete,
     onFormSwitchRequest,
     enableFormAutonomy = false,
+    autoTransformEnabled = true,
+    autoFlyEnabled = true,
   } = options;
 
   const resolvedInitialPetId = resolvePetId(initialPetId);
@@ -595,6 +606,11 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
 
       if (formRef.current === "human") {
         takeoffDeadlineRef.current = null;
+        // 用户关闭了「自动切换像素形态」：不再排期，只能手动双击切换
+        if (!autoTransformEnabled) {
+          pixelSwitchDeadlineRef.current = null;
+          return;
+        }
         if (pixelSwitchDeadlineRef.current === null) {
           pixelSwitchDeadlineRef.current =
             now + randomDelay(PIXEL_SWITCH_MIN_DELAY_MS, PIXEL_SWITCH_MAX_DELAY_MS);
@@ -616,6 +632,11 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
         takeoffDeadlineRef.current = null;
         return;
       }
+      // 用户关闭了「自动起飞」：停在像素待机，不再排期
+      if (!autoFlyEnabled) {
+        takeoffDeadlineRef.current = null;
+        return;
+      }
       if (takeoffDeadlineRef.current === null) {
         takeoffDeadlineRef.current =
           now + randomDelay(PIXEL_TAKEOFF_MIN_DELAY_MS, PIXEL_TAKEOFF_MAX_DELAY_MS);
@@ -632,7 +653,14 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
       window.clearInterval(timer);
       clearTimer(autoFormTimerRef);
     };
-  }, [enableFormAutonomy, petId, requestFormSwitch, startFlying]);
+  }, [
+      enableFormAutonomy,
+      autoTransformEnabled,
+      autoFlyEnabled,
+      petId,
+      requestFormSwitch,
+      startFlying,
+    ]);
 
   /**
    * 常驻期间随机穿插眨眼

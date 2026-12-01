@@ -27,6 +27,8 @@ interface RawPetCatalogEntry {
   renderer: string;
   theme: PetThemeTokens;
   defaultSystemPrompt: string;
+  /** 该角色声明的专属功能（可缺省；缺省即没有专属功能） */
+  features?: string[];
 }
 
 interface RawPetCatalog {
@@ -100,6 +102,8 @@ export const PET_LIST: PetProfile[] = catalog.pets.map((entry) => {
     supportsPixelForm: Boolean(
       formAssets.toPixel && formAssets.toHuman && bundle.assets.pixelIdle && bundle.assets.pixelFly
     ),
+    // 目录声明的专属功能原样带上，界面可见性由 petFeatures.ts 结合实现与素材判定
+    featureIds: [...(entry.features ?? [])],
     lines: bundle.lines,
     proactiveLines: bundle.proactiveLines ?? EMPTY_PROACTIVE_LINES,
   };

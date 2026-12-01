@@ -39,6 +39,12 @@ pub struct PetCatalogEntry {
     pub theme: PetThemeCatalog,
     #[serde(default)]
     pub default_system_prompt: String,
+    /// 该角色声明的专属功能标识（与 `pet_features::PET_FEATURE_SPECS` 对齐）
+    ///
+    /// 声明了哪个功能，这个角色就独占对应的设置域；未声明的角色既读不到
+    /// 也写不进那段配置，设置页里也不会出现对应分区。
+    #[serde(default)]
+    pub features: Vec<String>,
 }
 
 /// 前后端共享的宠物目录清单
@@ -134,6 +140,31 @@ pub fn resolve_pet_id(pet_id: &str) -> &'static str {
 /// 根据 ID 查找宠物目录条目
 pub fn find_pet(pet_id: &str) -> Option<&'static PetCatalogEntry> {
     pet_catalog().pets.iter().find(|pet| pet.id == pet_id)
+}
+
+/// 判断某角色是否在目录里声明了指定专属功能
+///
+/// 这是角色设置域的**唯一归属依据**：不认「当前选中角色」，只认目录声明，
+/// 因此写入 A 角色的设置绝不会因为切角而被记到 B 角色的名下。
+pub fn pet_declares_feature(pet_id: &str, feature_id: &str) -> bool {
+    find_pet(pet_id)
+        .map(|pet| pet.features.iter().any(|id| id == feature_id))
+        .unwrap_or(false)
+}
+
+/// 返回某角色声明且当前版本已注册的专属功能标识
+///
+/// 目录里写了但没在 `pet_features` 注册的功能会被过滤掉：功能实现不存在时
+/// 不应把设置分区暴露给用户。
+pub fn pet_feature_ids(pet_id: &str) -> Vec<&'static str> {
+    find_pet(pet_id)
+        .map(|pet| {
+            pet.features
+                .iter()
+                .filter_map(|id| crate::pet_features::find_feature(id).map(|spec| spec.id))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// 返回指定角色的官方默认人设；无效角色或未配置时回退默认角色官方人设

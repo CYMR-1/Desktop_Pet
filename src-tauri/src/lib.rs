@@ -3,6 +3,7 @@ pub mod catalog;
 pub mod chat_history;
 pub mod game_compat;
 pub mod llm;
+pub mod pet_features;
 pub mod screen_capture;
 pub mod secret;
 pub mod settings;
@@ -27,7 +28,8 @@ use tauri_plugin_autostart::ManagerExt;
 
 use settings::{
     load_settings_from_disk, resolve_settings_path, save_settings_to_disk, AppSettings,
-    AppSettingsPatch, LlmSettingsUpdate, PublicAppSettings, SettingsPayload,
+    AppSettingsPatch, LlmSettingsUpdate, PetFeatureSettingsUpdate, PublicAppSettings,
+    SettingsPayload,
 };
 use window_math::{
     clamp_position_to_work_area, compute_content_center_range, compute_dock_snap,
@@ -132,7 +134,8 @@ struct PetWindowInner {
     revision: u64,
     llm_revision: u64,
     load_warning: Option<String>,
-    pending_settings_section: Option<&'static str>,
+    /// 设置窗口创建 / 聚焦期间缓冲的目标分区（含按角色动态生成的 `feature:<id>`）
+    pending_settings_section: Option<String>,
 }
 
 /// 桌面宠物窗口共享状态（含单一写锁与修订号追踪）
@@ -289,18 +292,33 @@ pub(crate) fn ensure_window_label(
 }
 
 /// 校验并归一化设置窗口目标分区名，非法值一律返回 None
-pub fn normalize_settings_section(section: Option<&str>) -> Option<&'static str> {
-    match section?.trim() {
-        "general" => Some("general"),
-        "pets" => Some("pets"),
-        "appearance" => Some("appearance"),
-        "window" => Some("window"),
-        "behavior" => Some("behavior"),
-        "shortcuts" => Some("shortcuts"),
-        "llm" => Some("llm"),
-        "about" => Some("about"),
-        _ => None,
+///
+/// 除八个公共分区外，还接受按角色功能生成的 `feature:<id>` 分区：这里只要求
+/// `<id>` 在功能注册表里存在，「当前角色是否真的拥有该功能」由
+/// [`resolve_settings_section_for_pet`] 收窄。
+pub fn normalize_settings_section(section: Option<&str>) -> Option<String> {
+    let trimmed = section?.trim();
+    match trimmed {
+        "general" | "pets" | "appearance" | "window" | "behavior" | "shortcuts" | "llm"
+        | "about" => return Some(trimmed.to_string()),
+        _ => {}
     }
+
+    let feature_id = trimmed.strip_prefix("feature:")?;
+    crate::pet_features::find_feature(feature_id).map(|spec| spec.section.to_string())
+}
+
+/// 按当前角色收窄目标分区
+///
+/// 角色专属分区只有声明了该功能的角色可见。切到不具备该功能的角色后，
+/// 直达链接、右键菜单跳转与待消费跳转会统一回落到默认分区，
+/// 而不是把用户停在一个与他当前角色无关的空页面上。
+pub fn resolve_settings_section_for_pet(section: Option<&str>, pet_id: &str) -> Option<String> {
+    let normalized = normalize_settings_section(section)?;
+    let Some(feature_id) = normalized.strip_prefix("feature:") else {
+        return Some(normalized);
+    };
+    catalog::pet_declares_feature(pet_id, feature_id).then_some(normalized)
 }
 
 /// 根据当前游戏兼容模式与菜单/气泡输入状态刷新主窗口 `WS_EX_NOACTIVATE` 属性
@@ -479,34 +497,6 @@ fn reconcile_game_compat_state(
                 behavior,
             },
         );
-    }
-}
-
-/// 切换宠物角色时，若当前仍为默认或空人设且未显式修改，则自动切换为新角色官方人设
-pub fn resolve_system_prompt_on_pet_change(
-    prev_pet_id: &str,
-    prev_prompt: &str,
-    next_pet_id: &str,
-    incoming_prompt: &str,
-) -> String {
-    if prev_pet_id == next_pet_id {
-        return if incoming_prompt.trim().is_empty() {
-            catalog::default_system_prompt_for_pet(next_pet_id).to_string()
-        } else {
-            incoming_prompt.to_string()
-        };
-    }
-
-    let prev_trimmed = prev_prompt.trim();
-    let old_default = catalog::default_system_prompt_for_pet(prev_pet_id).trim();
-    let incoming_trimmed = incoming_prompt.trim();
-    let prev_was_default = prev_trimmed.is_empty() || prev_trimmed == old_default;
-    let prompt_not_customized = incoming_trimmed.is_empty() || incoming_trimmed == prev_trimmed;
-
-    if (prev_was_default && prompt_not_customized) || incoming_trimmed.is_empty() {
-        catalog::default_system_prompt_for_pet(next_pet_id).to_string()
-    } else {
-        incoming_prompt.to_string()
     }
 }
 
@@ -1211,7 +1201,7 @@ fn exit_application(app: &AppHandle) {
 fn focus_existing_settings_window(
     app: &AppHandle,
     window: &WebviewWindow,
-    section: Option<&'static str>,
+    section: Option<&str>,
 ) -> Result<(), String> {
     if let Some(sec) = section {
         let state = app.state::<PetWindowState>();
@@ -1219,7 +1209,7 @@ fn focus_existing_settings_window(
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        guard.pending_settings_section = Some(sec);
+        guard.pending_settings_section = Some(sec.to_string());
     }
     let _ = window.unminimize();
     window.show().map_err(|err| err.to_string())?;
@@ -1233,14 +1223,31 @@ fn focus_existing_settings_window(
 /// 创建或聚焦唯一的设置窗口（必须在非主线程调用，防止 Windows WebView2 死锁）
 pub(crate) fn create_or_focus_settings_window(
     app: AppHandle,
-    section: Option<&'static str>,
+    section: Option<String>,
 ) -> Result<(), String> {
     if APP_EXITING.load(Ordering::SeqCst) {
         return Ok(());
     }
 
+    // 三条进入路径（首次创建 / 已存在窗口 / 创建中抢占）在这里统一收窄：
+    // 角色专属分区只对声明了该功能的当前角色放行，避免直达链接把用户带到空页面。
+    let section = match section {
+        Some(requested) => {
+            let pet_id = {
+                let state = app.state::<PetWindowState>();
+                let guard = match state.inner.lock() {
+                    Ok(guard) => guard,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                guard.settings.pet_id.clone()
+            };
+            resolve_settings_section_for_pet(Some(&requested), &pet_id)
+        }
+        None => None,
+    };
+
     if let Some(window) = app.get_webview_window("settings") {
-        return focus_existing_settings_window(&app, &window, section);
+        return focus_existing_settings_window(&app, &window, section.as_deref());
     }
 
     if SETTINGS_WINDOW_OPENING
@@ -1261,7 +1268,7 @@ pub(crate) fn create_or_focus_settings_window(
 
     // 二次检查，防止并发抢占瞬间已被创建
     if let Some(window) = app.get_webview_window("settings") {
-        return focus_existing_settings_window(&app, &window, section);
+        return focus_existing_settings_window(&app, &window, section.as_deref());
     }
 
     {
@@ -1270,7 +1277,7 @@ pub(crate) fn create_or_focus_settings_window(
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        guard.pending_settings_section = section;
+        guard.pending_settings_section = section.clone();
     }
 
     let settings_url = match section {
@@ -1806,16 +1813,8 @@ fn set_current_pet(
 ) -> Result<PublicAppSettings, String> {
     ensure_window_label(&window, &["main", "settings"])?;
     update_settings_and_apply(&app, |s| {
-        let next_pet_id = catalog::resolve_pet_id(&pet_id).to_string();
-        if s.pet_id != next_pet_id {
-            s.llm.system_prompt = resolve_system_prompt_on_pet_change(
-                &s.pet_id,
-                &s.llm.system_prompt,
-                &next_pet_id,
-                &s.llm.system_prompt,
-            );
-        }
-        s.pet_id = next_pet_id;
+        // 人设已按角色隔离保存，切角只需切换指针，不会把 A 的自定义人设带到 B 身上
+        s.pet_id = catalog::resolve_pet_id(&pet_id).to_string();
     })
 }
 
@@ -1869,7 +1868,7 @@ fn consume_pending_settings_section(
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     };
-    Ok(guard.pending_settings_section.take().map(str::to_string))
+    Ok(guard.pending_settings_section.take())
 }
 
 /// 隐藏设置窗口
@@ -1941,6 +1940,24 @@ fn patch_settings(
     mutate_and_commit_settings(&app, |prev| Ok(prev.clone().apply_patch(patch)))
 }
 
+/// 提交某个角色专属功能的设置补丁（仅允许 `settings` 窗口）
+///
+/// 归属由 `ownerPetId` 显式给出，并在写锁内校验「角色存在 + 角色声明了该功能 +
+/// 字段与取值合法」。校验失败整单拒绝，不会留下半写的配置。
+#[tauri::command]
+fn patch_pet_feature_settings(
+    update: PetFeatureSettingsUpdate,
+    window: WebviewWindow,
+    app: AppHandle,
+) -> Result<PublicAppSettings, String> {
+    ensure_window_label(&window, &["settings"])?;
+    mutate_and_commit_settings(&app, |prev| {
+        let mut next = prev.clone();
+        next.apply_pet_feature_patch(&update.owner_pet_id, &update.feature_id, &update.patch)?;
+        Ok(next)
+    })
+}
+
 /// 独立保存大模型配置与当前角色人设（仅允许 `settings` 窗口）
 #[tauri::command]
 fn save_llm_settings(
@@ -1974,20 +1991,19 @@ fn save_llm_settings(
             };
         }
 
-        let pet_matches = update
-            .expected_pet_id
-            .as_deref()
-            .is_none_or(|expected| expected == prev.pet_id);
-
+        // 人设按角色隔离：**编辑发起时**的 owner（expectedPetId）才是写入目标。
+        // 若用户在此期间切了角色，补丁仍然落在原来那个角色名下，不会被写到新角色身上。
         if update.system_prompt_touched {
-            next.llm.system_prompt = if update.system_prompt.trim().is_empty() {
-                catalog::default_system_prompt_for_pet(&prev.pet_id).to_string()
-            } else {
-                update.system_prompt
-            };
-        } else if !pet_matches {
-            // 若期间发生了角色切换且用户未编辑人设，保留当前新角色的官方/已有提示词
-            next.llm.system_prompt = prev.llm.system_prompt.clone();
+            let owner = update
+                .expected_pet_id
+                .as_deref()
+                .unwrap_or(prev.pet_id.as_str())
+                .trim()
+                .to_string();
+            if !catalog::is_valid_pet_id(&owner) {
+                return Err(format!("未知角色 \"{owner}\"，已拒绝保存人设"));
+            }
+            next.set_system_prompt_for(&owner, &update.system_prompt);
         }
 
         Ok(next)
@@ -2972,14 +2988,7 @@ fn start_cursor_hit_test_loop(app: AppHandle) {
 fn handle_tray_switch_pet(app_handle: &AppHandle, pet_id: &str) {
     let resolved_id = catalog::resolve_pet_id(pet_id);
     let _ = update_settings_and_apply(app_handle, |s| {
-        if s.pet_id != resolved_id {
-            s.llm.system_prompt = resolve_system_prompt_on_pet_change(
-                &s.pet_id,
-                &s.llm.system_prompt,
-                resolved_id,
-                &s.llm.system_prompt,
-            );
-        }
+        // 人设按角色隔离后，切角不需要搬运提示词
         s.pet_id = resolved_id.to_string();
     });
     let _ = app_handle.emit("pet:switch", resolved_id);
@@ -3102,7 +3111,7 @@ fn setup_tray(app: &tauri::App, initial_settings: &AppSettings) -> tauri::Result
                 "open_pet_library" => {
                     let app_clone = app_handle.clone();
                     tauri::async_runtime::spawn_blocking(move || {
-                        let _ = create_or_focus_settings_window(app_clone, Some("pets"));
+                        let _ = create_or_focus_settings_window(app_clone, Some("pets".to_string()));
                     });
                 }
                 "reset_position" => {
@@ -3311,6 +3320,7 @@ pub fn run() {
             exit_app,
             get_settings,
             patch_settings,
+            patch_pet_feature_settings,
             save_llm_settings,
             reset_settings,
             clamp_window_position,
@@ -3334,8 +3344,7 @@ pub fn run() {
 mod tests {
     use super::{
         compute_main_window_logical_size, normalize_settings_section,
-        resolve_system_prompt_on_pet_change, PetWindowState, MENU_PANEL_MIN_HEIGHT,
-        MENU_PANEL_WIDTH,
+        resolve_settings_section_for_pet, PetWindowState, MENU_PANEL_MIN_HEIGHT, MENU_PANEL_WIDTH,
     };
     use crate::catalog;
     use crate::settings::AppSettings;
@@ -3344,24 +3353,42 @@ mod tests {
 
     #[test]
     fn normalize_settings_section_accepts_known_sections_and_rejects_invalid() {
-        assert_eq!(normalize_settings_section(Some("general")), Some("general"));
-        assert_eq!(normalize_settings_section(Some("pets")), Some("pets"));
+        assert_eq!(
+            normalize_settings_section(Some("general")),
+            Some("general".to_string())
+        );
+        assert_eq!(
+            normalize_settings_section(Some("pets")),
+            Some("pets".to_string())
+        );
         assert_eq!(
             normalize_settings_section(Some("appearance")),
-            Some("appearance")
+            Some("appearance".to_string())
         );
-        assert_eq!(normalize_settings_section(Some("window")), Some("window"));
+        assert_eq!(
+            normalize_settings_section(Some("window")),
+            Some("window".to_string())
+        );
         assert_eq!(
             normalize_settings_section(Some("behavior")),
-            Some("behavior")
+            Some("behavior".to_string())
         );
         assert_eq!(
             normalize_settings_section(Some("shortcuts")),
-            Some("shortcuts")
+            Some("shortcuts".to_string())
         );
-        assert_eq!(normalize_settings_section(Some("llm")), Some("llm"));
-        assert_eq!(normalize_settings_section(Some("about")), Some("about"));
-        assert_eq!(normalize_settings_section(Some(" pets ")), Some("pets"));
+        assert_eq!(
+            normalize_settings_section(Some("llm")),
+            Some("llm".to_string())
+        );
+        assert_eq!(
+            normalize_settings_section(Some("about")),
+            Some("about".to_string())
+        );
+        assert_eq!(
+            normalize_settings_section(Some(" pets ")),
+            Some("pets".to_string())
+        );
 
         assert_eq!(normalize_settings_section(None), None);
         assert_eq!(normalize_settings_section(Some("")), None);
@@ -3370,25 +3397,59 @@ mod tests {
     }
 
     #[test]
-    fn resolve_system_prompt_on_pet_change_preserves_custom_and_updates_default() {
-        let hutao_default = catalog::default_system_prompt_for_pet("hutao");
-        let odette_default = catalog::default_system_prompt_for_pet("odette");
+    fn normalize_settings_section_accepts_registered_feature_sections() {
+        // 已注册的功能分区放行，未注册的功能标识拒绝
+        assert_eq!(
+            normalize_settings_section(Some("feature:pixel-form")),
+            Some("feature:pixel-form".to_string())
+        );
+        assert_eq!(normalize_settings_section(Some("feature:unknown")), None);
+        assert_eq!(normalize_settings_section(Some("feature:")), None);
+    }
 
+    #[test]
+    fn resolve_settings_section_for_pet_hides_feature_section_for_other_pets() {
+        // 爱弥斯声明了像素形态：直达链接放行
         assert_eq!(
-            resolve_system_prompt_on_pet_change("hutao", hutao_default, "odette", hutao_default),
-            odette_default
+            resolve_settings_section_for_pet(Some("feature:pixel-form"), "aemeath"),
+            Some("feature:pixel-form".to_string())
         );
+        // 胡桃没有声明：同一链接被收窄掉，前端会回落到默认分区
         assert_eq!(
-            resolve_system_prompt_on_pet_change("hutao", "  ", "odette", ""),
-            odette_default
+            resolve_settings_section_for_pet(Some("feature:pixel-form"), "hutao"),
+            None
         );
+        // 公共分区不受角色影响
         assert_eq!(
-            resolve_system_prompt_on_pet_change("hutao", hutao_default, "odette", "自定义人设"),
-            "自定义人设"
+            resolve_settings_section_for_pet(Some("behavior"), "hutao"),
+            Some("behavior".to_string())
         );
+    }
+
+    #[test]
+    fn switching_pets_keeps_each_pet_custom_prompt_isolated() {
+        let mut settings = AppSettings {
+            pet_id: "hutao".to_string(),
+            ..AppSettings::default()
+        };
+        settings.set_system_prompt_for("hutao", "胡桃专属人设");
+
+        // 切到奥黛塔：拿到的必须是奥黛塔官方人设，不能带出胡桃的自定义内容
+        settings.pet_id = "odette".to_string();
         assert_eq!(
-            resolve_system_prompt_on_pet_change("hutao", "专属设定", "odette", "专属设定"),
-            "专属设定"
+            settings.system_prompt_for("odette"),
+            catalog::default_system_prompt_for_pet("odette")
+        );
+
+        // 切回胡桃：自定义人设还在
+        settings.pet_id = "hutao".to_string();
+        assert_eq!(settings.system_prompt_for("hutao"), "胡桃专属人设");
+
+        // 传空表示恢复官方人设
+        settings.set_system_prompt_for("hutao", "   ");
+        assert_eq!(
+            settings.system_prompt_for("hutao"),
+            catalog::default_system_prompt_for_pet("hutao")
         );
     }
 

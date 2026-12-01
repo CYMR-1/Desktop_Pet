@@ -10,7 +10,7 @@ use tauri::{AppHandle, Emitter, State, WebviewWindow};
 use tokio::sync::{Notify, Semaphore};
 use url::{Host, Url};
 
-use crate::{catalog, ensure_window_label, PetWindowState};
+use crate::{ensure_window_label, PetWindowState};
 
 const MAX_CONCURRENT_CHATS: usize = 4;
 const MAX_HISTORY_MESSAGES: usize = 20;
@@ -1058,11 +1058,8 @@ pub async fn send_llm_chat(
         return Err("请先在设置中填写模型名称（Model）".to_string());
     }
     let api_key = settings.llm.api_key.trim().to_string();
-    let base_system_prompt = if settings.llm.system_prompt.trim().is_empty() {
-        catalog::default_system_prompt_for_pet(&settings.pet_id).to_string()
-    } else {
-        settings.llm.system_prompt.trim().to_string()
-    };
+    // 人设按角色隔离：直接取当前角色生效的人设（自定义优先，其次目录官方人设）
+    let base_system_prompt = settings.system_prompt_for(&settings.pet_id);
 
     // 仅当本轮请求确实携带图片时补充「查看屏幕」引导语，普通文字对话保持人设原样
     let carries_image = messages.iter().any(|msg| !msg.images.is_empty());
