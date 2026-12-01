@@ -3,7 +3,6 @@ import {
   findPetFeatureDescriptor,
   getFeatureIdFromSection,
   getPetFeatureDescriptors,
-  getPetFeatureValues,
   getVisibleSettingsNavItems,
   isValidSettingsSection,
   resolveVisibleSettingsSection,
@@ -49,7 +48,9 @@ import {
   testLlmConnection,
   togglePetVisibility,
 } from "../core/windowController";
-import { PetGallery } from "./PetGallery";
+import { AboutPanel } from "./settings/AboutPanel";
+import { PetFeaturePanel } from "./settings/PetFeaturePanel";
+import { PetsPanel } from "./settings/PetsPanel";
 import { ShortcutRecorder } from "./ShortcutRecorder";
 
 interface IdleSleepOption {
@@ -1594,7 +1595,7 @@ export function SettingsWindow() {
         )}
 
         {activeSection === "pets" && (
-          <PetGallery
+          <PetsPanel
             currentPetId={settings.petId}
             flipHorizontal={settings.flipHorizontal}
             onSelectPet={(petId) => {
@@ -2380,157 +2381,38 @@ export function SettingsWindow() {
         )}
 
         {activeFeatureDescriptor && (
-          <div className="settings-section">
-            <div className="settings-feature-banner" role="note">
-              「{activeFeatureDescriptor.label}」是 {currentPetProfile.name} 独有的功能，
-              相关设置只保存在该角色名下；切换到其它角色时此分区会自动隐藏。
-            </div>
-            {activeFeatureDescriptor.items.map((item) => {
-              const values = getPetFeatureValues(settings, activeFeatureDescriptor.id);
-              const checked = values[item.key] === true;
-              return (
-                <div className="settings-row" key={item.key}>
-                  <div className="settings-row-info">
-                    <div className="settings-label">{item.label}</div>
-                    <div className="settings-desc">{item.description}</div>
-                  </div>
-                  <div className="settings-row-control">
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={checked}
-                      aria-label={item.label}
-                      className={`settings-switch ${checked ? "is-checked" : ""}`}
-                      onClick={() => {
-                        void handleTogglePetFeature(
-                          activeFeatureDescriptor.id,
-                          item.key,
-                          !checked
-                        );
-                      }}
-                    >
-                      <span className="settings-switch-thumb" />
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
+          <PetFeaturePanel
+            descriptor={activeFeatureDescriptor}
+            petName={currentPetProfile.name}
+            settings={settings}
+            onToggle={(featureId, key, nextValue) => {
+              void handleTogglePetFeature(featureId, key, nextValue);
+            }}
+          />
         )}
 
         {activeSection === "about" && (
-          <div className="settings-section">
-            <div className="settings-row">
-              <div className="settings-row-info">
-                <div className="settings-label">应用名称</div>
-                <div className="settings-desc">Windows 轻量级透明桌面宠物应用</div>
-              </div>
-              <div className="settings-row-control">
-                <span className="settings-value-text">Desktop Pet</span>
-              </div>
-            </div>
-
-            <div className="settings-row">
-              <div className="settings-row-info">
-                <div className="settings-label">当前版本</div>
-                <div className="settings-desc">基于 Tauri 2 + React + TypeScript 构建</div>
-              </div>
-              <div className="settings-row-control">
-                <span className="settings-metric">v{appVersion}</span>
-              </div>
-            </div>
-
-            <div className="settings-field-row">
-              <div className="settings-label">本机配置文件路径</div>
-              <div className="settings-path-group">
-                <code className="settings-path-code" title={configPath}>
-                  {configPath || "加载中..."}
-                </code>
-                <button
-                  type="button"
-                  className="settings-btn"
-                  disabled={!configPath}
-                  onClick={() => {
-                    void handleCopyConfigPath();
-                  }}
-                >
-                  {copiedPath ? "已复制" : "复制路径"}
-                </button>
-                <button
-                  type="button"
-                  className="settings-btn"
-                  onClick={() => {
-                    void handleOpenConfigDir();
-                  }}
-                >
-                  打开目录
-                </button>
-              </div>
-              <div className="settings-desc">
-                配置文件 settings.json 与按角色隔离的聊天记录目录 chat_history/ 均保存在同一用户本机目录，点击「打开目录」即可直达查看
-              </div>
-            </div>
-
-            <div className="settings-row">
-              <div className="settings-row-info">
-                <div className="settings-label">恢复默认设置</div>
-                <div className="settings-desc">
-                  将常规、外观、窗口、行为、快捷键与 AI 配置全部重置为初始默认值
-                </div>
-              </div>
-              <div className="settings-row-control">
-                {!confirmingReset ? (
-                  <button
-                    type="button"
-                    className="settings-btn settings-btn-danger"
-                    onClick={() => setConfirmingReset(true)}
-                  >
-                    恢复默认设置
-                  </button>
-                ) : (
-                  <div className="settings-confirm-inline">
-                    <span className="settings-confirm-label">确定重置全部配置？</span>
-                    <button
-                      type="button"
-                      className="settings-btn settings-btn-danger-solid"
-                      disabled={resetting}
-                      onClick={() => {
-                        void handleConfirmResetAll();
-                      }}
-                    >
-                      {resetting ? "重置中..." : "确认恢复"}
-                    </button>
-                    <button
-                      type="button"
-                      className="settings-btn settings-btn-ghost"
-                      disabled={resetting}
-                      onClick={() => setConfirmingReset(false)}
-                    >
-                      取消
-                    </button>
-                  </div>
-                )}
-              </div>
-            </div>
-
-            <div className="settings-row settings-row-danger">
-              <div className="settings-row-info">
-                <div className="settings-label">退出 Desktop Pet</div>
-                <div className="settings-desc">立即关闭宠物主窗口、设置窗口并停止后台驻留进程</div>
-              </div>
-              <div className="settings-row-control">
-                <button
-                  type="button"
-                  className="settings-btn settings-btn-danger-solid"
-                  onClick={() => {
-                    void exitApp();
-                  }}
-                >
-                  退出程序
-                </button>
-              </div>
-            </div>
-          </div>
+          <AboutPanel
+            appVersion={appVersion}
+            configPath={configPath}
+            copiedPath={copiedPath}
+            confirmingReset={confirmingReset}
+            resetting={resetting}
+            onCopyConfigPath={() => {
+              void handleCopyConfigPath();
+            }}
+            onOpenConfigDir={() => {
+              void handleOpenConfigDir();
+            }}
+            onRequestReset={() => setConfirmingReset(true)}
+            onConfirmReset={() => {
+              void handleConfirmResetAll();
+            }}
+            onCancelReset={() => setConfirmingReset(false)}
+            onExitApp={() => {
+              void exitApp();
+            }}
+          />
         )}
       </main>
 
