@@ -12,6 +12,8 @@ mod hit_test;
 mod menu_panel;
 mod motion;
 mod settings_commit;
+mod interaction_commands;
+mod rects;
 mod settings_commands;
 mod window_lifecycle;
 mod window_size;
@@ -22,7 +24,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
-use hit_test::{start_cursor_hit_test_loop, win32_input};
+use hit_test::start_cursor_hit_test_loop;
 use menu_panel::collapse_menu_panel;
 // 运动命令已迁到 motion 模块，托盘与本文件仍通过 crate 根复用落位重置
 pub(crate) use motion::reset_pet_position_inner;
@@ -30,6 +32,7 @@ pub(crate) use motion::reset_pet_position_inner;
 pub(crate) use window_size::apply_main_window_scale;
 pub use window_size::compute_main_window_logical_size;
 // 设置提交通道迁到 settings_commit，命令层与托盘仍从 crate 根调用
+pub(crate) use interaction_commands::toggle_main_window_visibility;
 pub(crate) use window_lifecycle::{
     create_or_focus_chat_window, create_or_focus_settings_window, exit_application,
 };
@@ -39,7 +42,7 @@ pub(crate) use settings_commit::{
 };
 use tray::setup_tray;
 use tauri::{
-    AppHandle, Emitter, Manager, PhysicalPosition, Position, State,
+    AppHandle, Emitter, Manager, PhysicalPosition, Position,
     WebviewWindow,
 };
 use tauri_plugin_autostart::ManagerExt;
@@ -699,252 +702,6 @@ pub(crate) fn clamp_window_position_inner(window: &WebviewWindow) -> Result<(), 
 
 
 
-/// 更新前端交互热区（宠物本体、气泡、右键菜单）
-#[tauri::command]
-fn update_interactive_rects(
-    rects: Vec<InteractiveRect>,
-    window: WebviewWindow,
-    state: State<'_, PetWindowState>,
-) -> Result<(), String> {
-    ensure_window_label(&window, &["main"])?;
-    let mut guard = match state.inner.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    guard.rects = Arc::new(rects);
-    Ok(())
-}
-
-/// 更新角色实际轮廓在窗口内的逻辑区域（用于碰撞与贴边判定，替代整块透明窗口）
-///
-/// 前端根据贴图 alpha 通道计算内容包围盒后上报；传入 `None` 表示回退到整窗内容尺寸
-/// （例如视频渲染或遮罩计算失败时）。
-#[tauri::command]
-fn update_pet_visual_bounds(
-    bounds: Option<InteractiveRect>,
-    window: WebviewWindow,
-    state: State<'_, PetWindowState>,
-) -> Result<(), String> {
-    ensure_window_label(&window, &["main"])?;
-    // 先取几何信息再进锁：窗口查询需要主线程派发，持锁等待会与主线程事件处理器交叉阻塞
-    let layout_key = LayoutKey::from_window(&window);
-    let mut guard = match state.inner.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    // 记录上报时的布局基准：窗口尺寸或 DPI 一旦变化，旧轮廓必须整体作废
-    guard.visual_bounds_key = layout_key;
-    guard.visual_bounds = match bounds {
-        Some(rect)
-            if rect.x.is_finite()
-                && rect.y.is_finite()
-                && rect.width.is_finite()
-                && rect.height.is_finite()
-                && rect.width > 0.0
-                && rect.height > 0.0 =>
-        {
-            Some(rect)
-        }
-        _ => None,
-    };
-    Ok(())
-}
-
-/// 更新当前可见内容并集区域（角色 + 气泡聊天界面 / 右键菜单），用于窗口夹紧
-///
-/// 与角色轮廓分开上报：贴边允许窗口透明留白越界，但展开的聊天界面 / 菜单
-/// 必须完整留在工作区内，否则会被屏幕边缘裁掉。普通台词浮层不计入并集，
-/// 避免宠物贴边说话时被反复往屏幕内推。
-#[tauri::command]
-fn update_window_content_bounds(
-    bounds: Option<InteractiveRect>,
-    window: WebviewWindow,
-    state: State<'_, PetWindowState>,
-) -> Result<(), String> {
-    ensure_window_label(&window, &["main"])?;
-    // 同上：先取几何信息再进锁
-    let layout_key = LayoutKey::from_window(&window);
-    let mut guard = match state.inner.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    // 内容并集必须带着「测量时的布局基准」一起存，避免用旧布局夹紧窗口
-    guard.content_bounds_key = layout_key;
-    guard.content_bounds = match bounds {
-        Some(rect)
-            if rect.x.is_finite()
-                && rect.y.is_finite()
-                && rect.width.is_finite()
-                && rect.height.is_finite()
-                && rect.width > 0.0
-                && rect.height > 0.0 =>
-        {
-            Some(rect)
-        }
-        _ => None,
-    };
-    Ok(())
-}
-
-
-/// 将主窗口位置夹紧到当前显示器工作区内部
-/// 切换主窗口显示或隐藏，并在显示时重新夹紧工作区位置，返回切换后的可见状态
-pub(crate) fn toggle_main_window_visibility(app: &AppHandle) -> bool {
-    let Some(window) = app.get_webview_window("main") else {
-        return false;
-    };
-
-    let want_no_activate = {
-        let state = app.state::<PetWindowState>();
-        let mut guard = match state.inner.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        guard.hidden_by_game_compat = false;
-        guard.settings.game_compat_mode && !guard.menu_open && !guard.bubble_chat_open
-    };
-
-    let next_visible = if window.is_visible().unwrap_or(true) {
-        let _ = window.hide();
-        false
-    } else {
-        game_compat::set_window_no_activate(&window, want_no_activate);
-        let _ = window.show();
-        let _ = clamp_window_position_inner(&window);
-        if !want_no_activate {
-            let _ = window.set_focus();
-        }
-        true
-    };
-    let _ = app.emit("pet:visibility-changed", next_visible);
-    next_visible
-}
-
-/// 供设置窗口或主窗口切换主宠物显示/隐藏
-#[tauri::command]
-fn toggle_pet_visibility(window: WebviewWindow, app: AppHandle) -> Result<bool, String> {
-    ensure_window_label(&window, &["main", "settings"])?;
-    Ok(toggle_main_window_visibility(&app))
-}
-
-/// 查询主宠物当前是否可见
-#[tauri::command]
-fn get_pet_visibility(window: WebviewWindow, app: AppHandle) -> Result<bool, String> {
-    ensure_window_label(&window, &["main", "settings"])?;
-    Ok(app
-        .get_webview_window("main")
-        .and_then(|win| win.is_visible().ok())
-        .unwrap_or(false))
-}
-
-/// 查询鼠标左键当前是否仍处于按下状态
-///
-/// 原生窗口拖拽期间前端可能长时间收不到 `moved` 事件（用户在拖拽中停顿），
-/// 仅靠「静默超时」判定拖拽结束会把落位夹紧与位置记忆提前触发，因此以真实按键状态兜底。
-#[tauri::command]
-fn is_primary_mouse_button_down(window: WebviewWindow) -> Result<bool, String> {
-    ensure_window_label(&window, &["main"])?;
-    Ok(primary_mouse_button_pressed())
-}
-
-/// 读取鼠标左键的物理按下状态（Windows 下查询异步按键状态最高位）
-fn primary_mouse_button_pressed() -> bool {
-    #[cfg(windows)]
-    {
-        // SAFETY: GetAsyncKeyState 只读取当前按键状态，无指针参数与生命周期约束
-        let state = unsafe { win32_input::GetAsyncKeyState(win32_input::VK_LBUTTON) };
-        (state as u16 & 0x8000) != 0
-    }
-    #[cfg(not(windows))]
-    {
-        false
-    }
-}
-
-/// 读取 Windows 系统双击时限（毫秒）
-///
-/// 前端双击判定必须跟随系统设置：系统默认约 500ms 且允许用户调高，
-/// 写死更短的窗口会把慢速双击误判成两次单击。非 Windows 或读取异常时回退 500ms。
-#[tauri::command]
-fn get_double_click_time(window: WebviewWindow) -> Result<u32, String> {
-    ensure_window_label(&window, &["main"])?;
-    Ok(system_double_click_ms())
-}
-
-/// 读取系统双击时限的原始值，异常值回退 500ms
-fn system_double_click_ms() -> u32 {
-    #[cfg(windows)]
-    {
-        // SAFETY: GetDoubleClickTime 无参数，只读取系统设置，不涉及指针与生命周期
-        let value = unsafe { win32_input::GetDoubleClickTime() };
-        if value > 0 {
-            value
-        } else {
-            500
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        500
-    }
-}
-
-/// 采集宠物所在显示器的当前画面并返回 base64 PNG（允许 `main` 与 `chat` 窗口，且必须在设置中开启「查看屏幕」）
-#[tauri::command]
-async fn capture_pet_screen(
-    window: WebviewWindow,
-    app: AppHandle,
-    state: State<'_, PetWindowState>,
-) -> Result<screen_capture::ScreenCaptureResult, String> {
-    // 桌面气泡（main）与独立 AI 对话窗口（chat）都会发起「查看屏幕」，两者必须同时放行
-    ensure_window_label(&window, &["main", "chat"])?;
-
-    let screen_view_enabled = {
-        let guard = match state.inner.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        guard.settings.llm.screen_view_enabled
-    };
-    if !screen_view_enabled {
-        return Err("尚未在设置中开启「允许宠物查看屏幕」".to_string());
-    }
-
-    let target = app.get_webview_window("main").unwrap_or(window);
-    // GDI 采集 + PNG 编码为重量级同步操作，必须移出 IPC 主线程，避免整窗冻结
-    tauri::async_runtime::spawn_blocking(move || {
-        screen_capture::capture_screen(&target).map_err(|err| err.to_message())
-    })
-    .await
-    .map_err(|err| err.to_string())?
-}
-
-/// 查询宠物当前所在显示器标识（不采集画面，仅供前端校验截图缓存是否仍属于当前屏幕）
-///
-/// 与 `capture_pet_screen` 一样只允许在已开启「查看屏幕」时调用：
-/// 功能关闭后前端不得再以任何形式探测或复用屏幕画面。
-#[tauri::command]
-async fn get_pet_display_id(
-    window: WebviewWindow,
-    app: AppHandle,
-    state: State<'_, PetWindowState>,
-) -> Result<String, String> {
-    ensure_window_label(&window, &["main", "chat"])?;
-
-    let screen_view_enabled = {
-        let guard = match state.inner.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        guard.settings.llm.screen_view_enabled
-    };
-    if !screen_view_enabled {
-        return Err("尚未在设置中开启「允许宠物查看屏幕」".to_string());
-    }
-
-    let target = app.get_webview_window("main").unwrap_or(window);
-    screen_capture::current_display_id(&target).map_err(|err| err.to_message())
-}
 
 
 /// Tauri 应用入口
@@ -1076,9 +833,9 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            update_interactive_rects,
-            update_pet_visual_bounds,
-            update_window_content_bounds,
+            rects::update_interactive_rects,
+            rects::update_pet_visual_bounds,
+            rects::update_window_content_bounds,
             settings_commands::set_dragging_state,
             menu_panel::set_context_menu_open,
             menu_panel::get_context_menu_placement,
@@ -1115,12 +872,12 @@ pub fn run() {
             motion::step_pet_move,
             motion::dock_pet_to_edge,
             motion::reset_pet_position,
-            toggle_pet_visibility,
-            get_pet_visibility,
-            is_primary_mouse_button_down,
-            get_double_click_time,
-            capture_pet_screen,
-            get_pet_display_id
+            interaction_commands::toggle_pet_visibility,
+            interaction_commands::get_pet_visibility,
+            interaction_commands::is_primary_mouse_button_down,
+            interaction_commands::get_double_click_time,
+            interaction_commands::capture_pet_screen,
+            interaction_commands::get_pet_display_id
         ])
         .run(tauri::generate_context!())
         .expect("运行 Desktop Pet 时发生错误");
