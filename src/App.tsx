@@ -21,7 +21,13 @@ import {
   shouldFlipForWalk,
 } from "./core/petRegistry";
 import { getPetFeatureBoolean } from "./core/petFeatures";
-import { resolveBodyBoxPx } from "./core/pixelFormLayout";
+import {
+  extractLatestTurnPreview,
+  layoutBoxToInteractiveRect,
+  measureLayoutBox,
+  resolveAssetVisualBounds,
+  unionRects,
+} from "./core/overlayLayout";
 import { planFlightStep, type FlightBounds, type FlightVector } from "./core/flightController";
 import { type MenuAnchorRect, type MenuPanelSide } from "./core/menuLayout";
 import {
@@ -37,7 +43,6 @@ import {
   watchPetImageAlphaMask,
   watchPetVideoAlphaMask,
   type PetAlphaMask,
-  type PetMaskBox,
   type PetMaskRect,
 } from "./core/petHitMask";
 import {
@@ -116,8 +121,6 @@ const DRAG_SETTLE_DEBOUNCE_MS = 180;
 const WALK_POSITION_PERSIST_INTERVAL_MS = 30_000;
 /** 停靠贴边时等待停靠贴图轮廓就绪的最大帧数（约 0.5 秒，覆盖首帧延迟，不做固定延时） */
 const DOCK_ALIGN_MAX_ATTEMPTS = 30;
-const HIT_AREA_PADDING_PX = 2;
-/** 双击后的结算宽限期：期间出现第三、四次点击说明在狂点，取消打开气泡聊天 */
 const DOUBLE_CLICK_SETTLE_MS = 220;
 /** 长按摸头的按住时长 */
 const LONG_PRESS_DURATION_MS = 500;
@@ -148,115 +151,6 @@ const FLIGHT_TICK_MS = 40;
 const FLIGHT_SESSION_MIN_MS = 15_000;
 const FLIGHT_SESSION_MAX_MS = 32_000;
 
-/**
- * 读取元素在视口中的**布局**矩形（不含 transform / 动画 / 视线位移）
- *
- * `getBoundingClientRect()` 会把状态动画（呼吸缩放、开心弹跳、生气抖动、贴边起伏）、
- * 视线跟随位移与镜像翻转全部算进去，同一条贴图在不同帧会量到不同的位置和尺寸。
- * 这种抖动一旦被当成「角色姿态变了」上报给后端，就会反复触发窗口夹紧，
- * 把角色一点点推走——所以命中、轮廓与内容并集统一改用 offset 累加的布局盒。
- */
-function measureLayoutBox(element: HTMLElement | null): PetMaskBox | null {
-  if (!element) {
-    return null;
-  }
-  const width = element.offsetWidth;
-  const height = element.offsetHeight;
-  if (width <= 0 || height <= 0) {
-    return null;
-  }
-  let left = 0;
-  let top = 0;
-  let node: HTMLElement | null = element;
-  while (node) {
-    left += node.offsetLeft;
-    top += node.offsetTop;
-    const parent = node.offsetParent as HTMLElement | null;
-    if (parent) {
-      // offsetLeft/Top 相对 offsetParent 的 padding 边，补上它的边框宽度
-      left += parent.clientLeft;
-      top += parent.clientTop;
-    }
-    node = parent;
-  }
-  return { left, top, width, height };
-}
-
-/**
- * 解析当前素材的「角色本体」可视矩形（窗口内逻辑像素）
- *
- * 默认按 alpha 轮廓包围盒；素材声明了 `bodyBox`（像素飞行）时改按声明的本体盒，
- * 这样工作区夹紧、撞边与落位都不会被四周零散的尾迹粒子带偏。
- */
-function resolveAssetVisualBounds(
-  asset: PetAssetConfig | null,
-  mask: PetAlphaMask,
-  imageBox: PetMaskBox,
-  flipped: boolean
-): PetMaskRect {
-  const display = asset?.display;
-  const bodyBox = asset?.bodyBox;
-  if (display && bodyBox) {
-    const box = resolveBodyBoxPx(bodyBox, display.canvas, imageBox);
-    if (box.width > 0 && box.height > 0) {
-      // 镜像显示时围绕贴图盒中心水平翻转
-      const left = flipped ? imageBox.left * 2 + imageBox.width - (box.left + box.width) : box.left;
-      return { x: left, y: box.top, width: box.width, height: box.height };
-    }
-  }
-  return maskContentRect(mask, imageBox, flipped);
-}
-
-/** 由布局盒生成上报给后端的矩形（保留热区外扩，取整避免亚像素抖动引起的重复上报） */
-function layoutBoxToInteractiveRect(box: PetMaskBox | null): InteractiveRect | null {
-  if (!box) {
-    return null;
-  }
-  return {
-    x: Math.max(0, Math.round(box.left - HIT_AREA_PADDING_PX)),
-    y: Math.max(0, Math.round(box.top - HIT_AREA_PADDING_PX)),
-    width: Math.round(box.width + HIT_AREA_PADDING_PX * 2),
-    height: Math.round(box.height + HIT_AREA_PADDING_PX * 2),
-  };
-}
-
-
-/** 合并多个矩形为最小包围矩形（用于窗口夹紧的可见内容并集） */
-function unionRects(rects: InteractiveRect[]): InteractiveRect | null {
-  if (rects.length === 0) {
-    return null;
-  }
-  let left = Number.POSITIVE_INFINITY;
-  let top = Number.POSITIVE_INFINITY;
-  let right = Number.NEGATIVE_INFINITY;
-  let bottom = Number.NEGATIVE_INFINITY;
-  for (const rect of rects) {
-    left = Math.min(left, rect.x);
-    top = Math.min(top, rect.y);
-    right = Math.max(right, rect.x + rect.width);
-    bottom = Math.max(bottom, rect.y + rect.height);
-  }
-  return { x: left, y: top, width: right - left, height: bottom - top };
-}
-
-function extractLatestTurnPreview(history: ChatMessage[]): {
-  lastUserText: string;
-  replyText: string;
-} {
-  for (let i = history.length - 1; i >= 0; i -= 1) {
-    if (history[i].role === "user") {
-      const nextAssistant = history
-        .slice(i + 1)
-        .reverse()
-        .find((item) => item.role === "assistant");
-      return {
-        lastUserText: history[i].content,
-        replyText: nextAssistant?.content ?? "",
-      };
-    }
-  }
-  return { lastUserText: "", replyText: "" };
-}
 
 interface ActiveBubbleChatRequest {
   requestId: string;
