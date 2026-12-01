@@ -12,6 +12,7 @@ mod hit_test;
 mod menu_panel;
 mod motion;
 mod settings_commit;
+mod settings_commands;
 mod window_lifecycle;
 mod window_size;
 mod tray;
@@ -44,9 +45,7 @@ use tauri::{
 use tauri_plugin_autostart::ManagerExt;
 
 use settings::{
-    load_settings_from_disk, resolve_settings_path, AppSettings,
-    AppSettingsPatch, LlmSettingsUpdate, PetFeatureSettingsUpdate, PublicAppSettings,
-    SettingsPayload,
+    load_settings_from_disk, AppSettings, PublicAppSettings,
 };
 use window_math::{
     is_correction_sane, should_apply_position_change,
@@ -787,225 +786,6 @@ fn update_window_content_bounds(
     Ok(())
 }
 
-/// 设置拖拽状态，拖拽期间保持光标事件拦截以避免丢手势
-#[tauri::command]
-fn set_dragging_state(
-    dragging: bool,
-    window: WebviewWindow,
-    state: State<'_, PetWindowState>,
-) -> Result<(), String> {
-    ensure_window_label(&window, &["main"])?;
-    let mut guard = match state.inner.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    guard.dragging = dragging;
-    Ok(())
-}
-
-
-/// 切换主窗口气泡聊天展开状态，锚定底部中心点扩展或收起主窗口尺寸
-#[tauri::command]
-fn set_bubble_chat_open(
-    open: bool,
-    window: WebviewWindow,
-    app: AppHandle,
-    state: State<'_, PetWindowState>,
-) -> Result<(), String> {
-    ensure_window_label(&window, &["main"])?;
-    let (changed, scale, passthrough_locked) = {
-        let mut guard = match state.inner.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        let changed = guard.bubble_chat_open != open;
-        guard.bubble_chat_open = open;
-        (changed, guard.settings.scale, guard.passthrough_locked)
-    };
-
-    refresh_main_window_no_activate(&app);
-    if changed {
-        apply_main_window_scale(&window, scale, open);
-    }
-    if open {
-        if !changed && !passthrough_locked && window.set_ignore_cursor_events(false).is_ok() {
-            state.set_last_cursor_ignored(Some(false));
-        }
-        let _ = window.set_focus();
-    }
-    Ok(())
-}
-
-/// 设置锁定鼠标穿透并同步系统托盘与持久化配置
-#[tauri::command]
-fn set_passthrough_locked(
-    locked: bool,
-    window: WebviewWindow,
-    app: AppHandle,
-) -> Result<(), String> {
-    ensure_window_label(&window, &["main"])?;
-    update_settings_and_apply(&app, |s| s.passthrough_locked = locked)?;
-    let _ = app.emit("pet:passthrough-changed", locked);
-    Ok(())
-}
-
-/// 同步窗口置顶状态到窗口、系统托盘与持久化配置
-#[tauri::command]
-fn set_always_on_top_enabled(
-    enabled: bool,
-    window: WebviewWindow,
-    app: AppHandle,
-) -> Result<(), String> {
-    ensure_window_label(&window, &["main"])?;
-    update_settings_and_apply(&app, |s| s.always_on_top = enabled)?;
-    let _ = app.emit("pet:always-on-top-changed", enabled);
-    Ok(())
-}
-
-/// 设置是否锁定桌面位置并同步系统托盘与持久化配置
-#[tauri::command]
-fn set_lock_position(locked: bool, window: WebviewWindow, app: AppHandle) -> Result<(), String> {
-    ensure_window_label(&window, &["main"])?;
-    update_settings_and_apply(&app, |s| s.lock_position = locked)?;
-    Ok(())
-}
-
-/// 设置是否开启桌面自主漫步并同步系统托盘与持久化配置
-#[tauri::command]
-fn set_auto_walk_enabled(
-    enabled: bool,
-    window: WebviewWindow,
-    app: AppHandle,
-) -> Result<(), String> {
-    ensure_window_label(&window, &["main"])?;
-    update_settings_and_apply(&app, |s| s.auto_walk_enabled = enabled)?;
-    Ok(())
-}
-
-/// 切换并持久化当前宠物角色
-#[tauri::command]
-fn set_current_pet(
-    pet_id: String,
-    window: WebviewWindow,
-    app: AppHandle,
-) -> Result<PublicAppSettings, String> {
-    ensure_window_label(&window, &["main", "settings"])?;
-    update_settings_and_apply(&app, |s| {
-        // 人设已按角色隔离保存，切角只需切换指针，不会把 A 的自定义人设带到 B 身上
-        s.pet_id = catalog::resolve_pet_id(&pet_id).to_string();
-    })
-}
-
-/// 获取当前脱敏应用设置及元信息
-#[tauri::command]
-fn get_settings(
-    window: WebviewWindow,
-    app: AppHandle,
-    state: State<'_, PetWindowState>,
-) -> Result<SettingsPayload, String> {
-    ensure_window_label(&window, &["main", "settings", "chat"])?;
-    let (settings, load_warning) = state.snapshot_payload_meta();
-    let config_path = resolve_settings_path(&app)
-        .map(|path| path.display().to_string())
-        .unwrap_or_default();
-
-    Ok(SettingsPayload {
-        settings,
-        app_version: app.package_info().version.to_string(),
-        config_path,
-        load_warning,
-    })
-}
-
-/// 增量更新非 LLM 应用设置并实时生效（仅允许 `settings` 与 `main` 窗口）
-#[tauri::command]
-fn patch_settings(
-    patch: AppSettingsPatch,
-    window: WebviewWindow,
-    app: AppHandle,
-) -> Result<PublicAppSettings, String> {
-    ensure_window_label(&window, &["settings", "main"])?;
-    mutate_and_commit_settings(&app, |prev| Ok(prev.clone().apply_patch(patch)))
-}
-
-/// 提交某个角色专属功能的设置补丁（仅允许 `settings` 窗口）
-///
-/// 归属由 `ownerPetId` 显式给出，并在写锁内校验「角色存在 + 角色声明了该功能 +
-/// 字段与取值合法」。校验失败整单拒绝，不会留下半写的配置。
-#[tauri::command]
-fn patch_pet_feature_settings(
-    update: PetFeatureSettingsUpdate,
-    window: WebviewWindow,
-    app: AppHandle,
-) -> Result<PublicAppSettings, String> {
-    ensure_window_label(&window, &["settings"])?;
-    mutate_and_commit_settings(&app, |prev| {
-        let mut next = prev.clone();
-        next.apply_pet_feature_patch(&update.owner_pet_id, &update.feature_id, &update.patch)?;
-        Ok(next)
-    })
-}
-
-/// 独立保存大模型配置与当前角色人设（仅允许 `settings` 窗口）
-#[tauri::command]
-fn save_llm_settings(
-    update: LlmSettingsUpdate,
-    window: WebviewWindow,
-    app: AppHandle,
-) -> Result<PublicAppSettings, String> {
-    ensure_window_label(&window, &["settings"])?;
-    mutate_and_commit_settings(&app, |prev| {
-        if update.enabled || !update.base_url.trim().is_empty() {
-            llm::normalize_chat_completions_url(&update.base_url)?;
-        }
-        if update.enabled && update.model.trim().is_empty() {
-            return Err("启用 AI 对话前请先填写模型名称（Model）".to_string());
-        }
-
-        let mut next = prev.clone();
-        next.llm.enabled = update.enabled;
-        next.llm.base_url = update.base_url;
-        next.llm.model = update.model;
-        if let Some(screen_view_enabled) = update.screen_view_enabled {
-            next.llm.screen_view_enabled = screen_view_enabled;
-        }
-
-        if let Some(key_update) = update.api_key_update {
-            let trimmed = key_update.trim();
-            next.llm.api_key = if trimmed.is_empty() {
-                String::new()
-            } else {
-                trimmed.to_string()
-            };
-        }
-
-        // 人设按角色隔离：**编辑发起时**的 owner（expectedPetId）才是写入目标。
-        // 若用户在此期间切了角色，补丁仍然落在原来那个角色名下，不会被写到新角色身上。
-        if update.system_prompt_touched {
-            let owner = update
-                .expected_pet_id
-                .as_deref()
-                .unwrap_or(prev.pet_id.as_str())
-                .trim()
-                .to_string();
-            if !catalog::is_valid_pet_id(&owner) {
-                return Err(format!("未知角色 \"{owner}\"，已拒绝保存人设"));
-            }
-            next.set_system_prompt_for(&owner, &update.system_prompt);
-        }
-
-        Ok(next)
-    })
-}
-
-/// 恢复默认设置并实时同步（仅允许 `settings` 窗口）
-#[tauri::command]
-fn reset_settings(window: WebviewWindow, app: AppHandle) -> Result<PublicAppSettings, String> {
-    ensure_window_label(&window, &["settings"])?;
-    let public = mutate_and_commit_settings(&app, |_| Ok(AppSettings::default()))?;
-    let _ = reset_pet_position_inner(&app);
-    Ok(public)
-}
 
 /// 将主窗口位置夹紧到当前显示器工作区内部
 /// 切换主窗口显示或隐藏，并在显示时重新夹紧工作区位置，返回切换后的可见状态
@@ -1299,15 +1079,15 @@ pub fn run() {
             update_interactive_rects,
             update_pet_visual_bounds,
             update_window_content_bounds,
-            set_dragging_state,
+            settings_commands::set_dragging_state,
             menu_panel::set_context_menu_open,
             menu_panel::get_context_menu_placement,
-            set_bubble_chat_open,
-            set_passthrough_locked,
-            set_always_on_top_enabled,
-            set_lock_position,
-            set_auto_walk_enabled,
-            set_current_pet,
+            settings_commands::set_bubble_chat_open,
+            settings_commands::set_passthrough_locked,
+            settings_commands::set_always_on_top_enabled,
+            settings_commands::set_lock_position,
+            settings_commands::set_auto_walk_enabled,
+            settings_commands::set_current_pet,
             window_lifecycle::open_config_dir,
             window_lifecycle::open_settings_window,
             window_lifecycle::consume_pending_settings_section,
@@ -1324,11 +1104,11 @@ pub fn run() {
             shortcuts::get_shortcut_statuses,
             shortcuts::set_shortcuts_paused,
             window_lifecycle::exit_app,
-            get_settings,
-            patch_settings,
-            patch_pet_feature_settings,
-            save_llm_settings,
-            reset_settings,
+            settings_commands::get_settings,
+            settings_commands::patch_settings,
+            settings_commands::patch_pet_feature_settings,
+            settings_commands::save_llm_settings,
+            settings_commands::reset_settings,
             motion::clamp_window_position,
             motion::save_current_pet_position,
             motion::step_pet_walk,
