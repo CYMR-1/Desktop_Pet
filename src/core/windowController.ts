@@ -591,7 +591,7 @@ export async function getSettings(): Promise<SettingsPayload> {
   if (!isTauriRuntime()) {
     return {
       settings: readLocalPreviewSettings(),
-      appVersion: "0.11.1",
+      appVersion: "0.12.0",
       configPath: "浏览器本地预览（localStorage）",
       loadWarning: null,
     };
