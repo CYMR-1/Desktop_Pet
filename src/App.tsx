@@ -12,8 +12,10 @@ import {
   subscribeChatHistory,
 } from "./core/chatHistory";
 import {
-  getPetAsset,
+  getDockEdgeAnchor,
+  getDockSegmentAsset,
   getPetProfile,
+  getPetRenderAsset,
   pickProactiveLine,
   shouldFlipForDock,
   shouldFlipForWalk,
@@ -336,15 +338,34 @@ export function App() {
     return fallback ? { left: fallback.left, width: fallback.width } : null;
   }, []);
 
+  /** 离开贴边后要接着起步的漫步参数（「消失」片段播放期间暂存） */
+  const pendingDockWalkRef = useRef<{ direction: -1 | 1; speak: boolean } | null>(null);
+  /** 立即起步一次漫步的入口，由漫步调度 effect 注入 */
+  const startWalkNowRef = useRef<(direction: -1 | 1, speak: boolean) => void>(() => {});
+  /** 停靠落位用的常驻轮廓加载中标记，避免同一贴图重复发起采样 */
+  const dockStayMaskLoadingRef = useRef<string | null>(null);
+
+  /** 「消失」播完、宠物已缩回边缘：如果这次离场是为了继续漫步，就立即起步 */
+  const handleDockExitComplete = useCallback(() => {
+    const pending = pendingDockWalkRef.current;
+    pendingDockWalkRef.current = null;
+    if (!pending || isDraggingRef.current) {
+      return;
+    }
+    startWalkNowRef.current(pending.direction, pending.speak);
+  }, []);
+
   const {
     petId,
     profile,
     state,
+    dockPhase,
     bubbleText,
     triggerClickInteraction,
     triggerHeadPat,
     dockAtEdge,
     clearDock,
+    beginDockExit,
     dismissBubble,
     setWalking,
     beginDrag,
@@ -361,6 +382,7 @@ export function App() {
     enableAngryReaction,
     // 气泡聊天展开或右键菜单打开时暂停待机微动作，避免交互过程中宠物在背景里变形
     enableMicroActions: !bubbleChatOpen && !menuState.open,
+    onDockExitComplete: handleDockExitComplete,
   });
 
   const petRef = useRef<HTMLDivElement | null>(null);
@@ -991,7 +1013,10 @@ export function App() {
   }, [syncInteractiveRects, bubbleText, bubbleChatOpen, menuState.open, menuState.x, menuState.y, petId, state, scale, walkDirection, flipHorizontal]);
 
   // 当前状态对应的贴图地址（用于跟踪 alpha 遮罩来源）
-  const petAssetSrc = getPetAsset(profile, state).src;
+  // 停靠状态要按当前停靠阶段取素材：出现 / 常驻 / 眨眼 / 消失是四张不同贴图，
+  // 轮廓采样与命中热区必须跟着阶段一起切换。
+  const petAsset = getPetRenderAsset(profile, state, dockPhase);
+  const petAssetSrc = petAsset.src;
   const isPetVideo = petAssetSrc.toLowerCase().endsWith(".webm");
   // rAF 回调里要判断「遮罩是否属于当前贴图」，渲染期同步更新（回调总是晚于本次渲染）
   petAssetSrcRef.current = petAssetSrc;
@@ -1069,6 +1094,29 @@ export function App() {
       stopWatchingMask();
     };
   }, [isPetVideo, petAssetSrc, syncInteractiveRects]);
+
+  // 贴边分段素材预热：出现 / 眨眼 / 消失都是「只播一次」的一次性片段，
+  // 首次撞边时才去下载解析，会出现「角色先消失一下再滑进来」的空档。
+  // 切换到该角色后立即以 crossOrigin 方式预取（与 <img> 同源缓存键），
+  // 之后段落切换与停靠落位用的轮廓采样都能直接命中缓存。
+  useEffect(() => {
+    if (typeof Image === "undefined") {
+      return;
+    }
+    const { dockSegments } = profile;
+    const sources = Array.from(
+      new Set(
+        (["appear", "stay", "blink", "vanish"] as const)
+          .map((phase) => dockSegments[phase]?.src)
+          .filter((src): src is string => Boolean(src))
+      )
+    );
+    sources.forEach((src) => {
+      const image = new Image();
+      image.crossOrigin = "anonymous";
+      image.src = src;
+    });
+  }, [profile.dockSegments]);
 
   useEffect(() => {
     const observer = new ResizeObserver(() => {
@@ -1461,6 +1509,8 @@ export function App() {
       stopActiveWalkRef.current = () => {};
       cancelAllWalkRef.current = () => {};
       ensureWalkScheduledRef.current = () => {};
+      startWalkNowRef.current = () => {};
+      pendingDockWalkRef.current = null;
       if (dockAlignRafRef.current !== null) {
         window.cancelAnimationFrame(dockAlignRafRef.current);
         dockAlignRafRef.current = null;
@@ -1517,6 +1567,64 @@ export function App() {
       clearActiveWalkTimers();
     };
 
+    /** 真正起步：清掉停靠朝向、切到漫步状态，并按当前速度档位持续步进 */
+    const startWalk = (direction: -1 | 1, speak: boolean) => {
+      if (cancelled || isDraggingRef.current) {
+        return;
+      }
+      setDockEdge(null);
+      walkDirectionRef.current = direction;
+      setWalkDirection(direction);
+      setWalking(true, speak);
+
+      const speedCfg = WALK_STEP_CONFIG[walkSpeed];
+      let stepFailures = 0;
+      stepTimer = window.setInterval(() => {
+        if (cancelled || stepping || isDraggingRef.current || stateRef.current !== "walk") {
+          return;
+        }
+        stepping = true;
+        void stepPetWalk(walkDirectionRef.current, speedCfg.stepPx)
+          .then((result) => {
+            stepFailures = 0;
+            if (cancelled || stateRef.current !== "walk") {
+              return;
+            }
+            if (result.hitEdge) {
+              const inwardDir: -1 | 1 = result.direction < 0 ? -1 : 1;
+              if (edgeBehaviorRef.current === "dock") {
+                // 贴边停靠：停在边缘进入 dock 状态，并把下一次起步方向设为向内
+                dockAtEdgeNow(inwardDir);
+                return;
+              }
+              walkDirectionRef.current = inwardDir;
+              lastEdgeBounceDirectionRef.current = inwardDir;
+              setWalkDirection(inwardDir);
+            }
+          })
+          .catch(() => {
+            // 后端不可用（窗口销毁/退出中）时不要每秒刷出一串未处理拒绝，连续失败即中止本轮漫步
+            stepFailures += 1;
+            if (stepFailures >= 3) {
+              stepFailures = 0;
+              stopActiveWalkRef.current();
+            }
+          })
+          .finally(() => {
+            stepping = false;
+          });
+      }, speedCfg.intervalMs);
+
+      const durationMs = 3000 + Math.floor(Math.random() * 2800);
+      walkStopTimer = window.setTimeout(() => {
+        walkStopTimer = null;
+        // persistWalkedPosition 由 stopActiveWalk 统一处理，避免重复落盘
+        stopActiveWalkRef.current();
+      }, durationMs);
+    };
+
+    startWalkNowRef.current = startWalk;
+
     const scheduleNextWalk = () => {
       if (cancelled || idleWaitTimer !== null) {
         return;
@@ -1539,56 +1647,72 @@ export function App() {
         const nextDir: -1 | 1 =
           preferredDir !== null ? preferredDir : Math.random() < 0.5 ? -1 : 1;
         lastEdgeBounceDirectionRef.current = null;
-        setDockEdge(null);
-        walkDirectionRef.current = nextDir;
-        setWalkDirection(nextDir);
-        setWalking(true, Math.random() < 0.35);
+        const speak = Math.random() < 0.35;
 
-        const speedCfg = WALK_STEP_CONFIG[walkSpeed];
-        let stepFailures = 0;
-        stepTimer = window.setInterval(() => {
-          if (cancelled || stepping || isDraggingRef.current || stateRef.current !== "walk") {
+        // 贴边离场先播「消失」：宠物缩回屏幕边缘后再起步，避免「还没缩回去就开始走」。
+        // 没有消失素材的角色（`beginDockExit` 返回 false）直接起步。
+        if (stateRef.current === "dock" && beginDockExit()) {
+          pendingDockWalkRef.current = { direction: nextDir, speak };
+          return;
+        }
+        startWalk(nextDir, speak);
+      }, waitMs);
+    };
+
+    /**
+     * 停靠落位必须用「常驻」姿态的轮廓
+     *
+     * 出现 / 消失是贴着画布边缘滑动的过渡帧，轮廓只有一条细边（实测出现首帧仅 15×90 像素），
+     * 按它落位会把窗口贴到错的位置。四段停靠素材共用同一张画布，因此用常驻段的静态轮廓
+     * 配合当前贴图元素的布局盒就能算出正确落点。
+     * 没有拆分停靠阶段的角色沿用当前可见帧轮廓（与拆分前的行为完全一致）。
+     */
+    const resolveDockAlignMask = (retry: () => void) => {
+      const profile = getPetProfile(currentPetIdRef.current);
+      if (Object.keys(profile.dockSegments).length === 0) {
+        return currentAlphaMask();
+      }
+      const staySrc = getDockSegmentAsset(profile, "stay").src;
+      const cached = petMaskCacheRef.current.get(staySrc);
+      if (cached) {
+        return cached;
+      }
+      // 常驻段还没被渲染过（材质缓存里没有）时，用自建 crossOrigin 图片静态采样一次；
+      // 采样完成后重新给足逐帧重试次数再落位。
+      if (dockStayMaskLoadingRef.current !== staySrc) {
+        dockStayMaskLoadingRef.current = staySrc;
+        void loadPetAlphaMask(staySrc).then((mask) => {
+          dockStayMaskLoadingRef.current = null;
+          if (!mask) {
             return;
           }
-          stepping = true;
-          void stepPetWalk(walkDirectionRef.current, speedCfg.stepPx)
-            .then((result) => {
-              stepFailures = 0;
-              if (cancelled || stateRef.current !== "walk") {
-                return;
-              }
-              if (result.hitEdge) {
-                const inwardDir: -1 | 1 = result.direction < 0 ? -1 : 1;
-                if (edgeBehaviorRef.current === "dock") {
-                  // 贴边停靠：停在边缘进入 dock 状态，并把下一次起步方向设为向内
-                  dockAtEdgeNow(inwardDir);
-                  return;
-                }
-                walkDirectionRef.current = inwardDir;
-                lastEdgeBounceDirectionRef.current = inwardDir;
-                setWalkDirection(inwardDir);
-              }
-            })
-            .catch(() => {
-              // 后端不可用（窗口销毁/退出中）时不要每秒刷出一串未处理拒绝，连续失败即中止本轮漫步
-              stepFailures += 1;
-              if (stepFailures >= 3) {
-                stepFailures = 0;
-                stopActiveWalkRef.current();
-              }
-            })
-            .finally(() => {
-              stepping = false;
-            });
-        }, speedCfg.intervalMs);
+          petMaskCacheRef.current.set(staySrc, mask);
+          retry();
+        });
+      }
+      return null;
+    };
 
-        const durationMs = 3000 + Math.floor(Math.random() * 2800);
-        walkStopTimer = window.setTimeout(() => {
-          walkStopTimer = null;
-          // persistWalkedPosition 由 stopActiveWalk 统一处理，避免重复落盘
-          stopActiveWalkRef.current();
-        }, durationMs);
-      }, waitMs);
+    /**
+     * 当前渲染的贴图是否已经是贴边素材
+     *
+     * 落位要用贴边贴图的布局盒来换算轮廓坐标：状态刚切到 `dock`、React 还没提交
+     * 新贴图时，`img` 仍是漫步贴图（宽高比不同），此时算出的落点会偏。
+     */
+    const isDockSegmentRendered = () => {
+      const renderedSrc = petAssetSrcRef.current;
+      if (!renderedSrc) {
+        return false;
+      }
+      const profile = getPetProfile(currentPetIdRef.current);
+      const segmentSrcs = Object.values(profile.dockSegments)
+        .map((segment) => segment?.src)
+        .filter((src): src is string => Boolean(src));
+      if (segmentSrcs.length > 0) {
+        return segmentSrcs.includes(renderedSrc);
+      }
+      // 没拆分阶段的角色只有一张停靠贴图：确认当前渲染的确实是它
+      return renderedSrc === (profile.assets.dock?.src ?? "");
     };
 
     // 停靠贴边：等停靠贴图的 alpha 轮廓就绪后，把轮廓交给后端一次性算出落位。
@@ -1596,16 +1720,28 @@ export function App() {
     // 覆盖「首帧延迟」而不需要任何固定延时。
     const alignDockToEdge = (side: "left" | "right") => {
       let attempts = 0;
-      const attempt = () => {
+      /** 重新给足重试帧数再排下一帧（贴图加载 / 后端抖动恢复后继续尝试落位） */
+      const scheduleAttempt = () => {
+        if (cancelled || stateRef.current !== "dock" || dockAlignRafRef.current !== null) {
+          return;
+        }
+        dockAlignRafRef.current = window.requestAnimationFrame(attempt);
+      };
+      const retry = () => {
+        attempts = 0;
+        scheduleAttempt();
+      };
+
+      function attempt() {
         dockAlignRafRef.current = null;
         if (cancelled || isDraggingRef.current || stateRef.current !== "dock") {
           return;
         }
         attempts += 1;
-        const mask = currentAlphaMask();
         const imageBox = measureLayoutBox(
           petRef.current?.querySelector<HTMLElement>("img, video") ?? null
         );
+        const mask = isDockSegmentRendered() ? resolveDockAlignMask(retry) : null;
         if (!mask || !imageBox) {
           if (attempts <= DOCK_ALIGN_MAX_ATTEMPTS) {
             dockAlignRafRef.current = window.requestAnimationFrame(attempt);
@@ -1613,14 +1749,6 @@ export function App() {
           return;
         }
         const bounds = maskContentRect(mask, imageBox, petFlippedRef.current);
-        const retry = () => {
-          if (cancelled || stateRef.current !== "dock") {
-            return;
-          }
-          if (attempts <= DOCK_ALIGN_MAX_ATTEMPTS) {
-            dockAlignRafRef.current = window.requestAnimationFrame(attempt);
-          }
-        };
         void dockPetToEdge(side, bounds)
           .then((outcome) => {
             // snapped=false 说明轮廓尺寸不可用（例如贴图尚未布局完成），下一帧再试
@@ -1629,7 +1757,8 @@ export function App() {
             }
           })
           .catch(retry);
-      };
+      }
+
       attempt();
     };
 
@@ -1657,6 +1786,7 @@ export function App() {
     // 封装活跃漫步清理逻辑，供打断或结束漫步时清除活跃步进定时器并继续待机排期
     stopActiveWalkRef.current = () => {
       clearActiveWalkTimers();
+      pendingDockWalkRef.current = null;
       setWalkDirection(null);
       setDockEdge(null);
       setWalking(false);
@@ -1670,6 +1800,7 @@ export function App() {
     // 彻底清理全部漫步计时器（含 idleWaitTimer），供进入睡眠状态时使用
     cancelAllWalkRef.current = () => {
       clearAllWalkTimers();
+      pendingDockWalkRef.current = null;
       setWalkDirection(null);
       setDockEdge(null);
       setWalking(false);
@@ -1703,11 +1834,14 @@ export function App() {
       stopActiveWalkRef.current = () => {};
       cancelAllWalkRef.current = () => {};
       ensureWalkScheduledRef.current = () => {};
+      startWalkNowRef.current = () => {};
+      pendingDockWalkRef.current = null;
       setWalkDirection(null);
       setWalking(false);
     };
   }, [
     autoWalkEnabled,
+    beginDockExit,
     bubbleChatOpen,
     clearDock,
     dockAtEdge,
@@ -2451,7 +2585,7 @@ export function App() {
       : flipHorizontal;
   const effectiveFlipped =
     state === "dock"
-      ? shouldFlipForDock(dockEdge, profile.assets.dock?.edgeAnchor, walkFlip)
+      ? shouldFlipForDock(dockEdge, getDockEdgeAnchor(profile), walkFlip)
       : walkFlip;
 
   // 遮罩坐标需要跟随当前镜像状态：在渲染阶段写入，供 rAF 中的热区上报读取
@@ -2500,6 +2634,7 @@ export function App() {
         ref={petRef}
         profile={profile}
         state={state}
+        dockPhase={dockPhase}
         flipped={effectiveFlipped}
         lockedPosition={lockPosition}
         dockEdge={dockEdge}

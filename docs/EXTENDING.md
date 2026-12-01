@@ -13,11 +13,11 @@
   - **前端**在 `src/core/petRegistry.ts` 中直接导入该 JSON，并与 `src/core/pets/` 下的贴图 URL 映射和台词资源包合并为完整 `PetProfile`；宠物贴图通过 `src/core/assetUrl.ts`（`resolvePetAssetUrl`）在 Tauri 桌面端走 `http://petasset.localhost/` 外置加载，不内联进前端产物与 `.exe`。
   - **Rust 后端**在 `src-tauri/src/catalog.rs` 中通过 `init_catalog_from_app` 于运行期优先读取外置 `resources/petCatalog.json`（开发态回退 `src/core/petCatalog.json`，缺失或损坏时回退编译期内置 JSON），自动驱动配置合法性校验、系统托盘分类子菜单生成与托盘悬浮提示。
 - **前端核心与界面分层**：
-  - `src/core/types.ts`：定义 `PetProfile`、`PetCategory`、`PetAssetBundle`、`PetRendererKind`、`PetState`、`SettingsSection`（含 `"window"`）、`GameCompatBehavior`、`GameCompatChangedEvent`、`ShortcutSettings`、`ShortcutStatusItem`、`PublicLlmSettings`、`AppSettingsPatch`、`LlmSettingsUpdate`、`ChatMessage`、`ChatHistoryChangedEvent`、`ChatDeltaEvent`、`ChatReplyBubbleEvent`、`LlmTestResult` 等共享类型契约，并从 `petCatalog.json` 动态读取默认角色与官方人设作为 `DEFAULT_APP_SETTINGS` 初始值。
+  - `src/core/types.ts`：定义 `PetProfile`、`PetCategory`、`PetAssetBundle`、`PetDockPhase`、`PetDockSegments`、`PetRendererKind`、`PetState`、`SettingsSection`（含 `"window"`）、`GameCompatBehavior`、`GameCompatChangedEvent`、`ShortcutSettings`、`ShortcutStatusItem`、`PublicLlmSettings`、`AppSettingsPatch`、`LlmSettingsUpdate`、`ChatMessage`、`ChatHistoryChangedEvent`、`ChatDeltaEvent`、`ChatReplyBubbleEvent`、`LlmTestResult` 等共享类型契约，并从 `petCatalog.json` 动态读取默认角色与官方人设作为 `DEFAULT_APP_SETTINGS` 初始值。
   - `src/core/assetUrl.ts`：对外提供 `resolvePetAssetUrl`，在桌面端走 `petasset` 协议读取外置 `resources/`，在 Vite 预览阶段走 `/__pet_assets__/`。
   - `src/assets/pets/`：按角色 ID 存放正式美术资源（统一为 **WebP**：静态图与动态图均用 `.webp`；超大循环动画可选用带 alpha 的 `.webm`），已内置 `hutao/`、`odette/`、`aemeath/`，发布时外置到 `resources/pets/`。
   - `src/core/pets/`：按角色拆分贴图路径配置与台词包（已内置 `hutao.ts`、`odette.ts`、`aemeath.ts`），并在 `index.ts` 中汇总导出 `PET_ASSET_BUNDLES`。
-  - `src/core/petRegistry.ts`：对外提供 `PET_CATEGORIES`、`PET_LIST`、`PET_REGISTRY`、`getPetProfile`、`getPetCategory`、`getPetsByCategory`、`getCategoryCounts`、`searchPets` 等查询与校验能力。
+  - `src/core/petRegistry.ts`：对外提供 `PET_CATEGORIES`、`PET_LIST`、`PET_REGISTRY`、`getPetProfile`、`getPetCategory`、`getPetsByCategory`、`getCategoryCounts`、`searchPets` 等查询与校验能力，以及贴边分段素材解析（`getPetRenderAsset`、`getDockSegmentAsset`、`getDockPhaseDurationMs`、`getDockEdgeAnchor`、`hasDockSegment`）。
   - `src/core/features.ts`：集中维护设置窗口一级导航 `SETTINGS_NAV_ITEMS`、平台能力清单 `FEATURE_MODULES` 与 `isValidSettingsSection`。
   - `src/core/usePetStateMachine.ts`：独立于 UI 与渲染层的行为状态机 Hook（提供 `sayLine` 支持外部台词气泡联动；待机微动作可用 `enableMicroActions` 关闭；`sayAmbientLine` 用于空闲主动搭话）。
   - `src/core/petGesture.ts`：点击手势的纯函数判定（单击 / 双击 / 狂点），供主窗口事件处理与单元测试复用。
@@ -66,7 +66,11 @@ src/assets/pets/example_pet/
 ├── surprised.webp # 可选：角色专属彩蛋状态 · 惊讶
 ├── snowman.webp # 可选：角色专属彩蛋状态 · 堆雪人（示例：奥黛塔）
 ├── pat.webp     # 可选：长按摸头（缺省复用 happy）
-└── dock.webp    # 可选：贴边停靠姿态（缺省回退 idle）
+├── dock.webp    # 可选：贴边停靠姿态（缺省回退 idle）
+├── dock-appear.webp # 可选：贴边 · 出现（自屏幕边缘探出，只播一次）
+├── dock-stay.webp   # 可选：贴边 · 常驻（停留期间展示的姿态）
+├── dock-blink.webp  # 可选：贴边 · 常驻眨眼（只播一次，播完回常驻）
+└── dock-vanish.webp # 可选：贴边 · 消失（缩回屏幕边缘，只播一次）
 ```
 
 > `cool` / `surprised` / `snowman` 属于**角色专属彩蛋状态**——不是每个角色都有的状态，只由拥有对应贴图的角色自己声明（例如胡桃有 `cool` + `surprised`，奥黛塔有 `snowman`，爱弥斯两者皆无）。状态机抽待机彩蛋时会用 `resolveMicroActionPool` 按 `profile.assets` 过滤，没有素材的角色绝不会被抽中，不会出现「同一张 idle 换台词」的观感。若为某角色登记了其中任一贴图，就必须同时登记同状态台词（`src/core/petRegistry.test.ts` 会校验这一约束）。
@@ -86,7 +90,32 @@ src/assets/pets/example_pet/
 >
 > 静态图用 `--quality 90`（透明通道默认 100），动图用 `--quality 85` 并保留原帧率与无限循环；转换后删除原 PNG / GIF。帧数极多、体积仍偏大的循环动画可改用带 alpha 通道的 WebM（VP9 + `yuva420p`，由 `<video autoplay loop muted playsinline>` 播放，`PetSprite` 会按 `.webm` 扩展名自动切换渲染分支）。
 
-打哈欠、伸懒腰和张望等长版微动作可在角色资源包的对应条目填写 `durationMs`，让状态机按动画时长返回待机。爱弥斯的这三个动作和贴边探头使用 4 秒、24 FPS 的透明 WebM。贴边素材的原生裁切方向要与停靠时的镜像规则一致。
+打哈欠、伸懒腰和张望等长版微动作可在角色资源包的对应条目填写 `durationMs`，让状态机按动画时长返回待机。爱弥斯的这三个动作使用 4 秒、24 FPS 的透明 WebM。贴边素材的原生裁切方向要与停靠时的镜像规则一致。
+
+#### 贴边停靠的四段动作（可选增强）
+
+`dock` 停靠动作可以拆成四段交替播放（`PetAssetBundle.dockSegments`），爱弥斯已按此接入：
+
+| 阶段 | 素材字段 | 播放时机 | 时长 |
+| --- | --- | --- | --- |
+| `appear` | `dockSegments.appear` | 漫步撞到边缘、刚进入停靠 | `durationMs`（1950 ms） |
+| `stay` | `dockSegments.stay` | 出现播完后的常驻姿态，停留期间一直展示 | 不计时 |
+| `blink` | `dockSegments.blink` | 常驻期间随机 4–9 秒穿插一次眨眼 | `durationMs`（570 ms） |
+| `vanish` | `dockSegments.vanish` | 离开停靠（继续漫步）前缩回屏幕边缘 | `durationMs`（2000 ms） |
+
+实现约定：
+
+- 三段一次性片段必须是**只播一次并停在末帧**的动态 WebP（转换脚本加 `--loop 1`）：`<img>` 无法上报播放结束，状态机按 `durationMs` 计时切换，计时略微滞后也只是停在末帧，不会「播完又从第一帧重播」。末帧要与 `stay` 姿态一致，切换阶段才看不出跳帧。
+- 源素材若没有逐帧时长（ANMF 里 `duration=0` 时浏览器会按 100 ms/帧兜底，动作被拉长近三倍），转换时用 `--fps 30` 按原帧率重排：
+
+  ```powershell
+  .venv\Scripts\python.exe scripts\convert_pet_assets_to_webp.py `
+      "素材/dock出现.webp" src/assets/pets/aemeath/dock-appear.webp --quality 85 --fps 30 --loop 1
+  ```
+
+- 四段必须共用同一张画布尺寸与角色绘制位置（爱弥斯均为 720×826、角色贴左边缘），否则切换阶段时角色会跳位。贴边落位用的是**常驻段**的 alpha 轮廓——出现 / 消失的过渡帧只有贴着边缘的一条细边（实测出现首帧 15×90 像素），拿它贴边会把窗口放到错误位置。
+- 缺省回退顺序为「当前阶段 → 常驻段 → `assets.dock` → `idle`」，并且**没有登记某段就不播该段**：只放一张 `dock.webp` 的胡桃 / 奥黛塔直接进入常驻、离场也不播消失，行为与拆分前完全一致。
+- 镜像是 `edgeAnchor`：四段共用画布，只需在 `stay`（或 `assets.dock`）声明一次，由 `getDockEdgeAnchor` 读取；停左缘不镜像、停右缘镜像。
 
 > 提示：请确认行走素材（`walk`）的**原生朝向**（人物默认面向左还是面向右），后续需在目录的 `walkNaturalFacing` 中准确填写 `"left"` 或 `"right"`，以便自主漫步时由 `shouldFlipForWalk` 自动计算水平镜像翻转。
 
@@ -233,7 +262,7 @@ export const PET_ASSET_BUNDLES: Record<string, PetAssetBundle> = {
   4. 若需样式配合，可在 `src/styles/global.css` 为 `.pet-state-<state>` 补充动画效果。
 - 视线跟随：`src-tauri/src/lib.rs` 的热区轮询（60ms）在光标靠近主窗口时广播 `pet:cursor-look`（`{ x, y, active }`，窗口内逻辑像素坐标，离开范围时补发一次 `active: false`）；`src/App.tsx` 订阅后以宠物头部为锚点归一化到 `-1 ~ 1`，写入 `.pet-hit-area` 的 `--gaze-x` / `--gaze-y`，最终由 `.pet-image` 的 `translate` 属性生效（与镜像翻转的 `transform` 互不覆盖）。浏览器预览模式没有后台轮询，自动退化为窗口内 `pointermove` 监听。
 - 像素级命中与轮廓碰撞：`src/core/petHitMask.ts` 加载当前状态贴图（`crossOrigin="anonymous"`，依赖 `petasset` 响应里的 `Access-Control-Allow-Origin`），读取 alpha 生成归一化网格，输出「命中矩形」与「内容包围盒」；`App.tsx` 通过 `update_interactive_rects` 上报只覆盖角色实体的热区，通过 `update_pet_visual_bounds` 上报轮廓矩形，Rust 端据此执行漫步触边、拖拽夹紧与归位（贴图留白允许越界）。贴图镜像显示时遮罩与包围盒同步水平翻转；WebM 播放时从解码帧读取 alpha 并同步命中区域。图片遮罩读取失败时使用既有布局回退，视频帧尚未就绪时暂不建立宠物热区。
-- 撞边行为：设置项 `edgeBehavior`（`bounce` / `dock`）决定漫步撞边后反弹还是进入 `dock` 贴边停靠；停靠台词通过 `lines.dock` 配置（缺省回退 idle），并有 3 分钟冷却。
+- 撞边行为：设置项 `edgeBehavior`（`bounce` / `dock`）决定漫步撞边后反弹还是进入 `dock` 贴边停靠；停靠台词通过 `lines.dock` 配置（缺省回退 idle），并有 3 分钟冷却。停靠内部按 `dockPhase`（`appear` / `stay` / `blink` / `vanish`）分阶段播放：撞边先播出现段，播完转常驻并随机穿插眨眼，下次漫步到点后先播消失段再起步（`beginDockExit()` 接管离场，播完通过 `onDockExitComplete` 通知 App 继续起步；点击 / 拖拽 / 打开菜单这类交互走 `clearDock()` 立即退出，不播消失）。
 - 右键菜单净空（避免菜单遮挡角色，且位置绝对稳定）：打开菜单分三步，顺序不可调换——
   1. `get_context_menu_placement`（纯查询，不改窗口）按当前显示器工作区可用空间选一个能放下 `MENU_PANEL_WIDTH`（192 逻辑像素）的一侧（右侧优先），同时返回未展开时的窗口宽度 `nominalWidth`；
   2. 前端把让位内边距**同步**写进舞台内联样式：`padding = calc(12px + max(0px, 100vw - var(--pet-region-width)))`。此刻窗口还没变宽，内边距仍为 0，角色不动；等 `set_context_menu_open` 扩窗时，浏览器会在**同一次布局**里按新视口宽度补齐内边距，与窗口位移互相抵消；

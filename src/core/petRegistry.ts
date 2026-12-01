@@ -4,6 +4,8 @@ import type {
   HorizontalFacing,
   PetAssetConfig,
   PetCategory,
+  PetDockPhase,
+  PetDockSegments,
   PetId,
   PetProfile,
   PetProactiveLines,
@@ -87,6 +89,7 @@ export const PET_LIST: PetProfile[] = catalog.pets.map((entry) => {
     theme: { ...entry.theme },
     defaultSystemPrompt: entry.defaultSystemPrompt,
     assets: bundle.assets,
+    dockSegments: bundle.dockSegments ?? {},
     lines: bundle.lines,
     proactiveLines: bundle.proactiveLines ?? EMPTY_PROACTIVE_LINES,
   };
@@ -180,6 +183,64 @@ export function searchPets(query: string, categoryId?: string): PetProfile[] {
 /** 根据状态获取对应贴图，若某角色缺少特定状态则安全回退到 idle */
 export function getPetAsset(profile: PetProfile, state: PetState): PetAssetConfig {
   return profile.assets[state] ?? profile.assets.idle;
+}
+
+/** 贴边停靠单次片段（出现 / 眨眼 / 消失）在素材未声明时长时的兜底时长（毫秒） */
+const DEFAULT_DOCK_PHASE_MS: Record<PetDockPhase, number> = {
+  appear: 1_200,
+  stay: 0,
+  blink: 600,
+  vanish: 1_200,
+};
+
+/**
+ * 判断角色是否登记了某个贴边停靠阶段
+ *
+ * 只有真正登记了该阶段素材的角色才会播放对应片段：其余角色（例如只放了一张
+ * `dock.webp` 的胡桃 / 奥黛塔）保持「一进停靠就一直停靠」的旧行为，不会白白
+ * 等一段没有画面的出现 / 消失时序。
+ */
+export function hasDockSegment(profile: PetProfile, phase: PetDockPhase): boolean {
+  return Boolean(profile.dockSegments[phase]);
+}
+
+/**
+ * 取得贴边停靠某个阶段该用的素材
+ *
+ * 回退顺序：当前阶段 → 常驻段 → `assets.dock` → `idle`。因此把停靠动作拆成
+ * 四段只是「可选增强」，只登记了 `stay` 或只放了一张 `dock` 贴图的角色行为不变。
+ */
+export function getDockSegmentAsset(profile: PetProfile, phase: PetDockPhase): PetAssetConfig {
+  const segments: PetDockSegments = profile.dockSegments;
+  return segments[phase] ?? segments.stay ?? profile.assets.dock ?? profile.assets.idle;
+}
+
+/** 贴边停靠某阶段单次片段的时长（毫秒）；常驻段不参与计时，恒为 0 */
+export function getDockPhaseDurationMs(profile: PetProfile, phase: PetDockPhase): number {
+  if (phase === "stay") {
+    return 0;
+  }
+  const declared = getDockSegmentAsset(profile, phase).durationMs;
+  return Math.max(120, declared ?? DEFAULT_DOCK_PHASE_MS[phase]);
+}
+
+/** 渲染某状态该用的贴图：停靠状态按当前停靠阶段取分段素材，其余状态按状态取值 */
+export function getPetRenderAsset(
+  profile: PetProfile,
+  state: PetState,
+  dockPhase: PetDockPhase
+): PetAssetConfig {
+  return state === "dock" ? getDockSegmentAsset(profile, dockPhase) : getPetAsset(profile, state);
+}
+
+/**
+ * 贴边停靠素材贴着的是画布哪一侧边缘
+ *
+ * 四段停靠素材共用同一张画布，因此取常驻段（缺省回退到 `assets.dock`）的声明即可；
+ * 镜像只由「停在哪一侧屏幕边缘」决定，与漫步方向无关。
+ */
+export function getDockEdgeAnchor(profile: PetProfile): "left" | "right" | undefined {
+  return profile.dockSegments.stay?.edgeAnchor ?? profile.assets.dock?.edgeAnchor;
 }
 
 /** 从指定状态台词列表中随机选取一条 */

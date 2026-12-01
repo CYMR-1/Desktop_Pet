@@ -1,10 +1,12 @@
 import { forwardRef, type ReactNode } from "react";
-import { getPetAsset } from "../core/petRegistry";
-import type { PetProfile, PetState } from "../core/types";
+import { getPetRenderAsset } from "../core/petRegistry";
+import type { PetAssetConfig, PetDockPhase, PetProfile, PetState } from "../core/types";
 
 interface PetSpriteProps {
   profile: PetProfile;
   state: PetState;
+  /** 贴边停靠当前阶段：决定停靠状态该取哪一段素材 */
+  dockPhase?: PetDockPhase;
   flipped?: boolean;
   lockedPosition?: boolean;
   /** 贴边停靠时靠住的一侧，用于播放对应方向的倚靠动画 */
@@ -15,8 +17,7 @@ interface PetSpriteProps {
 }
 
 /** 透明图片 / 视频渲染器（WebP 静态图、动态 WebP 与 WebM 视频共用一个入口） */
-function renderImagePet(profile: PetProfile, state: PetState, flipped: boolean): ReactNode {
-  const asset = getPetAsset(profile, state);
+function renderImagePet(asset: PetAssetConfig, flipped: boolean): ReactNode {
   const flippedClass = flipped ? "is-flipped" : "";
 
   // 约定（AGENTS.md）：超大循环动画使用带 alpha 通道的 WebM（VP9 + yuva420p）时，
@@ -53,17 +54,17 @@ function renderImagePet(profile: PetProfile, state: PetState, flipped: boolean):
 }
 
 /** 按角色声明的 renderer 分发对应渲染实现 */
-function renderPetVisual(profile: PetProfile, state: PetState, flipped: boolean): ReactNode {
+function renderPetVisual(asset: PetAssetConfig, profile: PetProfile, flipped: boolean): ReactNode {
   switch (profile.renderer) {
     case "spritesheet":
       // 预留序列帧精灵图渲染接入点（后续可在此接入 Canvas / CSS steps 帧动画播放器）
-      return renderImagePet(profile, state, flipped);
+      return renderImagePet(asset, flipped);
     case "live2d":
       // 预留 Live2D 模型渲染接入点（后续可在此挂载 WebGL / Live2D Cubism 视图组件）
-      return renderImagePet(profile, state, flipped);
+      return renderImagePet(asset, flipped);
     case "image":
     default:
-      return renderImagePet(profile, state, flipped);
+      return renderImagePet(asset, flipped);
   }
 }
 
@@ -102,6 +103,7 @@ export const PetSprite = forwardRef<HTMLDivElement, PetSpriteProps>(
     {
       profile,
       state,
+      dockPhase = "stay",
       flipped = false,
       lockedPosition = false,
       dockEdge = null,
@@ -118,8 +120,13 @@ export const PetSprite = forwardRef<HTMLDivElement, PetSpriteProps>(
       }
     };
 
+    // 停靠状态按阶段取素材（出现 / 常驻 / 眨眼 / 消失），其余状态按状态取；
+    // 阶段类名供样式区分「常驻的轻微起伏」与三段一次性过渡素材。
+    const asset = getPetRenderAsset(profile, state, dockPhase);
     const dockClass =
-      state === "dock" && dockEdge ? `pet-dock-${dockEdge}` : "";
+      state === "dock"
+        ? `pet-dock-phase-${dockPhase} ${dockEdge ? `pet-dock-${dockEdge}` : ""}`
+        : "";
 
     return (
       <div
@@ -134,7 +141,7 @@ export const PetSprite = forwardRef<HTMLDivElement, PetSpriteProps>(
         tabIndex={0}
         aria-label={`${profile.name}桌面宠物`}
       >
-        {renderPetVisual(profile, state, flipped)}
+        {renderPetVisual(asset, profile, flipped)}
         {state === "pat" && renderHeadPatEffects()}
       </div>
     );

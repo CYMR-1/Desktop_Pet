@@ -180,14 +180,24 @@ export type WalkSpeed = "slow" | "normal" | "fast";
 /** 贴图素材的原生水平朝向 */
 export type HorizontalFacing = "left" | "right";
 
+/**
+ * 贴边停靠的播放阶段
+ *
+ * - `appear`：从屏幕边缘探出（单次播放，播完转常驻）
+ * - `stay`：常驻停靠姿态（静态或循环素材，停留期间一直展示）
+ * - `blink`：常驻期间的偶发眨眼（单次播放，播完回常驻）
+ * - `vanish`：缩回屏幕边缘（单次播放，播完离开停靠状态）
+ */
+export type PetDockPhase = "appear" | "stay" | "blink" | "vanish";
+
 /** 单个状态的贴图资源配置 */
 export interface PetAssetConfig {
   src: string;
   alt: string;
-  /** 待机微动作完整播放一轮所需的时间（毫秒） */
+  /** 待机微动作 / 停靠单次片段完整播放一轮所需的时间（毫秒） */
   durationMs?: number;
   /**
-   * 停靠姿态素材贴的是画布哪一侧边缘（仅 `dock` 使用）
+   * 停靠姿态素材贴的是画布哪一侧边缘（仅贴边停靠相关素材使用）
    *
    * 贴边停靠时角色要「贴住屏幕边缘」，因此镜像与否只取决于停在哪一侧，
    * 与漫步方向无关。素材按左侧边缘绘制时声明 `"left"`，停右侧屏幕边缘就会自动镜像。
@@ -195,6 +205,16 @@ export interface PetAssetConfig {
    */
   edgeAnchor?: "left" | "right";
 }
+
+/**
+ * 贴边停靠分段素材
+ *
+ * 角色可以把停靠动作拆成「出现 / 常驻 / 眨眼 / 消失」四段交替播放：
+ * 进入停靠播出现段，停留时常驻段并随机穿插眨眼段，离开停靠前播消失段。
+ * 缺失的阶段按「常驻 → dock 状态素材 → idle」逐级回退，因此只登记一张
+ * 停靠贴图的角色与旧行为完全一致。
+ */
+export type PetDockSegments = Partial<Record<PetDockPhase, PetAssetConfig>>;
 
 /** 多模态对话消息中的图片负载（base64 PNG，不含 data URI 前缀） */
 export interface ChatImagePayload {
@@ -238,6 +258,8 @@ export interface PetAssetBundle {
   assets: Partial<Record<PetState, PetAssetConfig>> & {
     idle: PetAssetConfig;
   };
+  /** 可选：贴边停靠的分段素材（出现 / 常驻 / 眨眼 / 消失） */
+  dockSegments?: PetDockSegments;
   lines: PetLines;
   /** 可选：按时间段划分的主动搭话台词，未配置时回退到 idle 台词 */
   proactiveLines?: PetProactiveLines;
@@ -256,6 +278,8 @@ export interface PetProfile {
   theme: PetThemeTokens;
   defaultSystemPrompt: string;
   assets: PetAssetBundle["assets"];
+  /** 贴边停靠分段素材（未配置时整段停靠沿用 `assets.dock`） */
+  dockSegments: PetDockSegments;
   lines: PetAssetBundle["lines"];
   /** 按时间段划分的主动搭话台词（可能为空数组，调用方需回退到 idle 台词） */
   proactiveLines: PetProactiveLines;

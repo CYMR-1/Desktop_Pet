@@ -2,6 +2,19 @@
 
 本项目遵循[语义化版本规范 (SemVer)](https://semver.org/lang/zh-CN/)。
 
+## [未发布]
+
+### Added
+- 爱弥斯的贴边停靠动作拆成「出现 → 常驻 → 常驻眨眼 → 消失」四段交替播放：`PetAssetBundle` 新增可选 `dockSegments`（`appear` / `stay` / `blink` / `vanish`），状态机新增 `dockPhase` 与 `beginDockExit()` / `onDockExitComplete`。撞到屏幕边缘时先播出现段，播完转常驻并在 4–9 秒随机间隔穿插一次眨眼；下次漫步到点后先缩回屏幕边缘（消失段）再起步，避免「还没缩回去就已经开始走」。点击 / 拖拽 / 打开菜单等交互仍立即退出停靠，不播消失段。
+- 状态机与渲染层的贴边素材解析统一走 `petRegistry` 的新函数（`getPetRenderAsset`、`getDockSegmentAsset`、`getDockPhaseDurationMs`、`getDockEdgeAnchor`、`hasDockSegment`），缺失阶段按「当前阶段 → 常驻段 → `assets.dock` → `idle`」回退，**没有登记某段就不播该段**——只放一张 `dock.webp` 的胡桃 / 奥黛塔行为完全不变。
+- 素材转换脚本新增 `--loop`（`0` 无限循环 / `1` 只播一次并停在末帧）与 `--fps`（源素材缺逐帧时长时按指定帧率重排）两个参数。
+
+### Changed
+- 爱弥斯贴边素材从单个 4 秒透明 WebM（`dock.webm`，576×660、24 FPS 循环探头）替换为四张 720×826 动态 WebP：`dock-appear.webp`（60 帧 / 1950 ms）、`dock-stay.webp`（静态常驻姿态）、`dock-blink.webp`（17 帧 / 570 ms）、`dock-vanish.webp`（60 帧 / 2000 ms），均为 30 FPS。三段一次性片段按「只播一次并停在末帧」转换，末帧与常驻姿态一致，阶段切换不跳帧。
+- 贴边落位改用**常驻段**的 alpha 轮廓：出现 / 消失是贴着画布边缘滑动的过渡帧（首帧轮廓仅 15×90 像素），按它落位会把窗口贴到错误位置；落位前还会确认渲染中的贴图已是停靠素材，避免用漫步贴图的布局盒换算落点。
+- 贴边常驻的轻微起伏动画只在 `stay` 阶段生效，出现 / 眨眼 / 消失由素材本身承担动作，不再叠加 CSS 形变。
+- 进入角色后预热四段贴边素材（`crossOrigin` 预取），首次撞边不再出现「角色先消失一下再滑进来」的空档。
+
 ## [v0.11.1] - 2026-12-01
 
 ### Fixed

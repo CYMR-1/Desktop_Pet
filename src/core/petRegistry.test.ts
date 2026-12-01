@@ -1,12 +1,17 @@
 import { describe, expect, it } from "vitest";
 import {
   PET_LIST,
+  getDockEdgeAnchor,
+  getDockPhaseDurationMs,
+  getDockSegmentAsset,
   getPetProfile,
+  getPetRenderAsset,
+  hasDockSegment,
   pickProactiveLine,
   resolveProactivePeriod,
   shouldFlipForDock,
 } from "./petRegistry";
-import type { PetState } from "./types";
+import type { PetDockPhase, PetState } from "./types";
 
 /** 状态机当前使用的全部「每个角色都必须具备」的行为状态（新增状态时需同步此清单） */
 const ALL_PET_STATES: PetState[] = [
@@ -83,6 +88,46 @@ describe("shouldFlipForDock", () => {
     expect(shouldFlipForDock("left", undefined, true)).toBe(true);
     expect(shouldFlipForDock("right", undefined, false)).toBe(false);
     expect(shouldFlipForDock(null, "left", true)).toBe(true);
+  });
+});
+
+describe("贴边停靠分段素材", () => {
+  const ALL_DOCK_PHASES: PetDockPhase[] = ["appear", "stay", "blink", "vanish"];
+  const aemeath = getPetProfile("aemeath");
+  const hutao = getPetProfile("hutao");
+
+  it("爱弥斯四段停靠各自取用对应贴图，渲染时不影响其它状态", () => {
+    expect(getDockSegmentAsset(aemeath, "appear").src).toContain("dock-appear.webp");
+    expect(getDockSegmentAsset(aemeath, "stay").src).toContain("dock-stay.webp");
+    expect(getDockSegmentAsset(aemeath, "blink").src).toContain("dock-blink.webp");
+    expect(getDockSegmentAsset(aemeath, "vanish").src).toContain("dock-vanish.webp");
+
+    // 非停靠状态一律走状态贴图，停靠阶段只是停靠态内部的子阶段
+    for (const state of ["idle", "walk", "happy"] as PetState[]) {
+      expect(getPetRenderAsset(aemeath, state, "vanish").src).toBe(aemeath.assets[state]?.src);
+    }
+    expect(getPetRenderAsset(aemeath, "dock", "blink").src).toContain("dock-blink.webp");
+  });
+
+  it("只登记一张停靠贴图的角色保持旧行为：各阶段都回退到 dock 素材且不参与分段时序", () => {
+    for (const phase of ALL_DOCK_PHASES) {
+      expect(getDockSegmentAsset(hutao, phase)).toBe(hutao.assets.dock);
+      expect(hasDockSegment(hutao, phase)).toBe(false);
+    }
+    expect(getDockPhaseDurationMs(hutao, "vanish")).toBeGreaterThan(0);
+  });
+
+  it("单次片段时长取素材声明值，常驻段不参与计时", () => {
+    expect(getDockPhaseDurationMs(aemeath, "appear")).toBe(1_950);
+    expect(getDockPhaseDurationMs(aemeath, "blink")).toBe(570);
+    expect(getDockPhaseDurationMs(aemeath, "vanish")).toBe(2_000);
+    expect(getDockPhaseDurationMs(aemeath, "stay")).toBe(0);
+  });
+
+  it("停靠镜像方向取常驻段声明（四段共用同一张画布）", () => {
+    expect(getDockEdgeAnchor(aemeath)).toBe("left");
+    // 胡桃只登记了 assets.dock，未声明绘制边时沿用漫步方向兜底判定
+    expect(getDockEdgeAnchor(hutao)).toBeUndefined();
   });
 });
 

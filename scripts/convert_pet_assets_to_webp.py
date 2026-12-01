@@ -18,6 +18,8 @@
     --quality   有损质量（0-100，默认 90）
     --lossless  静态图使用无损 WebP（体积更大，适合线条极细的素材）
     --alpha-quality 透明通道质量（0-100，默认 100）
+    --loop      循环次数（0 = 无限循环，默认 0；单次播放后停在末帧用 1）
+    --fps       强制按该帧率重排每帧时长（源素材缺少帧时长时使用，如 30）
 """
 
 from __future__ import annotations
@@ -42,7 +44,15 @@ def load_animation(path: Path) -> tuple[list[Image.Image], list[int]]:
     return frames, durations
 
 
-def convert(source: Path, target: Path, quality: int, lossless: bool, alpha_quality: int) -> dict:
+def convert(
+    source: Path,
+    target: Path,
+    quality: int,
+    lossless: bool,
+    alpha_quality: int,
+    loop: int = 0,
+    fps: int = 0,
+) -> dict:
     """执行转换并返回体积统计"""
     target.parent.mkdir(parents=True, exist_ok=True)
     with Image.open(source) as image:
@@ -50,13 +60,17 @@ def convert(source: Path, target: Path, quality: int, lossless: bool, alpha_qual
 
     if is_animation:
         frames, durations = load_animation(source)
+        if fps > 0:
+            # 源素材若缺少每帧时长（WebP 的 ANMF 里 duration=0），浏览器会按 100ms/帧兜底播放，
+            # 明显慢于原始 30fps 动画；这里按指定帧率统一重排，避免动作被拉长。
+            durations = [max(10, round(1000 / fps))] * len(frames)
         frames[0].save(
             target,
             format="WEBP",
             save_all=True,
             append_images=frames[1:],
             duration=durations,
-            loop=0,
+            loop=loop,
             quality=quality,
             method=6,
             alpha_quality=alpha_quality,
@@ -94,6 +108,18 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--quality", type=int, default=90, help="有损质量 0-100（默认 90）")
     parser.add_argument("--lossless", action="store_true", help="使用无损 WebP（仅建议静态图）")
     parser.add_argument("--alpha-quality", type=int, default=100, help="透明通道质量 0-100")
+    parser.add_argument(
+        "--loop",
+        type=int,
+        default=0,
+        help="循环次数：0 = 无限循环（默认），1 = 只播一次并停在末帧（单次片段用）",
+    )
+    parser.add_argument(
+        "--fps",
+        type=int,
+        default=0,
+        help="强制按该帧率重排每帧时长（源素材缺帧时长时使用，例如 30）",
+    )
     args = parser.parse_args(argv)
 
     if not args.source.is_file():
@@ -109,6 +135,8 @@ def main(argv: list[str]) -> int:
         max(1, min(100, args.quality)),
         args.lossless,
         max(0, min(100, args.alpha_quality)),
+        max(0, min(65535, args.loop)),
+        max(0, min(120, args.fps)),
     )
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0

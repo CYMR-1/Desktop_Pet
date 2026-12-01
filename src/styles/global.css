@@ -447,10 +447,15 @@ html[data-window="pet"] .speech-bubble-capsule-actions {
   animation: pet-head-pat 0.9s ease-in-out infinite alternate;
 }
 
-/* 贴边停靠：靠住一侧轻微下沉起伏，像趴在屏幕边缘休息
-   动画只做位移与纵向缩放（不做旋转），避免命中遮罩与旋转后的包围盒错位 */
+/* 贴边停靠：常驻阶段靠住一侧轻微下沉起伏，像趴在屏幕边缘休息
+   动画只做位移与纵向缩放（不做旋转），避免命中遮罩与旋转后的包围盒错位。
+   出现 / 眨眼 / 消失由素材本身承担动作，不再叠加形变（否则会与滑动位移打架、
+   也会让贴着画布裁剪线的角色被切掉一条边）。 */
 .pet-state-dock {
   --dock-shift: 0px;
+}
+
+.pet-state-dock.pet-dock-phase-stay {
   animation: pet-dock-settle 3.4s ease-in-out infinite;
 }
 
