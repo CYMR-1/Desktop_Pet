@@ -19,7 +19,6 @@ import {
   type AppSettings,
   type AppSettingsPatch,
   type EdgeBehavior,
-  type GameCompatBehavior,
   type PublicLlmSettings,
   type SettingsSection,
   type ShortcutActionId,
@@ -49,6 +48,9 @@ import {
   togglePetVisibility,
 } from "../core/windowController";
 import { AboutPanel } from "./settings/AboutPanel";
+import { AppearancePanel } from "./settings/AppearancePanel";
+import { GeneralPanel } from "./settings/GeneralPanel";
+import { WindowPanel } from "./settings/WindowPanel";
 import { PetFeaturePanel } from "./settings/PetFeaturePanel";
 import { PetsPanel } from "./settings/PetsPanel";
 import { ShortcutRecorder } from "./ShortcutRecorder";
@@ -82,12 +84,6 @@ const WALK_SPEED_OPTIONS: { value: WalkSpeed; label: string }[] = [
 const EDGE_BEHAVIOR_OPTIONS: { value: EdgeBehavior; label: string }[] = [
   { value: "bounce", label: "反弹继续走" },
   { value: "dock", label: "贴边停靠" },
-];
-
-const GAME_COMPAT_BEHAVIOR_OPTIONS: { value: GameCompatBehavior; label: string }[] = [
-  { value: "overlay", label: "游戏上方显示（推荐）" },
-  { value: "passthrough", label: "取消置顶并穿透" },
-  { value: "hide", label: "全屏时自动隐藏" },
 ];
 
 interface ShortcutItemMeta {
@@ -1467,134 +1463,17 @@ export function SettingsWindow() {
         )}
 
         {activeSection === "general" && (
-          <div className="settings-section">
-            <div className="settings-row">
-              <div className="settings-row-info">
-                <div className="settings-label">开机自动启动</div>
-                <div className="settings-desc">
-                  登录 Windows 时自动运行 Desktop Pet（写入当前用户启动项，免管理员权限）
-                </div>
-              </div>
-              <div className="settings-row-control">
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={settings.autoStart}
-                  aria-label="开机自动启动"
-                  className={`settings-switch ${settings.autoStart ? "is-checked" : ""}`}
-                  onClick={() =>
-                    updateNonLlmSettings((prev) => ({
-                      autoStart: !prev.autoStart,
-                    }))
-                  }
-                >
-                  <span className="settings-switch-thumb" />
-                </button>
-              </div>
-            </div>
-
-            <div className="settings-row">
-              <div className="settings-row-info">
-                <div className="settings-label">启动时隐藏到系统托盘</div>
-                <div className="settings-desc">
-                  程序启动后默认隐身驻留右下角系统托盘，点击托盘图标即可召唤宠物
-                </div>
-              </div>
-              <div className="settings-row-control">
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={settings.startMinimized}
-                  aria-label="启动时隐藏到系统托盘"
-                  className={`settings-switch ${settings.startMinimized ? "is-checked" : ""}`}
-                  onClick={() =>
-                    updateNonLlmSettings((prev) => ({
-                      startMinimized: !prev.startMinimized,
-                    }))
-                  }
-                >
-                  <span className="settings-switch-thumb" />
-                </button>
-              </div>
-            </div>
-
-            <div className="settings-row">
-              <div className="settings-row-info">
-                <div className="settings-label">记住上次桌面位置</div>
-                <div className="settings-desc">
-                  自动记录宠物在桌面上的停留坐标，下次启动时恢复原位（关闭则每次回到右下角）
-                </div>
-              </div>
-              <div className="settings-row-control">
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={settings.rememberPosition}
-                  aria-label="记住上次桌面位置"
-                  className={`settings-switch ${settings.rememberPosition ? "is-checked" : ""}`}
-                  onClick={() =>
-                    updateNonLlmSettings((prev) => ({
-                      rememberPosition: !prev.rememberPosition,
-                    }))
-                  }
-                >
-                  <span className="settings-switch-thumb" />
-                </button>
-              </div>
-            </div>
-
-            <div className="settings-row">
-              <div className="settings-row-info">
-                <div className="settings-label">锁定桌面位置</div>
-                <div className="settings-desc">
-                  开启后禁止左键拖拽移动并暂停自主漫步，避免误拖宠物，点击互动与右键菜单仍可用
-                </div>
-              </div>
-              <div className="settings-row-control">
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={settings.lockPosition}
-                  aria-label="锁定桌面位置"
-                  className={`settings-switch ${settings.lockPosition ? "is-checked" : ""}`}
-                  onClick={() =>
-                    updateNonLlmSettings((prev) => ({
-                      lockPosition: !prev.lockPosition,
-                    }))
-                  }
-                >
-                  <span className="settings-switch-thumb" />
-                </button>
-              </div>
-            </div>
-
-            <div className="settings-row">
-              <div className="settings-row-info">
-                <div className="settings-label">快捷控制</div>
-                <div className="settings-desc">快速隐藏/显示桌面上的宠物，或将宠物归位至右下角</div>
-              </div>
-              <div className="settings-row-control">
-                <button
-                  type="button"
-                  className="settings-btn"
-                  onClick={() => {
-                    void handleTogglePetVisibility();
-                  }}
-                >
-                  {petVisible ? "隐藏宠物" : "显示宠物"}
-                </button>
-                <button
-                  type="button"
-                  className="settings-btn"
-                  onClick={() => {
-                    void handleResetPetPosition();
-                  }}
-                >
-                  重置到右下角
-                </button>
-              </div>
-            </div>
-          </div>
+          <GeneralPanel
+            settings={settings}
+            updateNonLlmSettings={updateNonLlmSettings}
+            petVisible={petVisible}
+            onTogglePetVisibility={() => {
+              void handleTogglePetVisibility();
+            }}
+            onResetPetPosition={() => {
+              void handleResetPetPosition();
+            }}
+          />
         )}
 
         {activeSection === "pets" && (
@@ -1611,213 +1490,19 @@ export function SettingsWindow() {
         )}
 
         {activeSection === "appearance" && (
-          <div className="settings-section">
-            <div className="settings-row">
-              <div className="settings-row-info">
-                <label className="settings-label" htmlFor="pet-scale-slider">
-                  宠物大小
-                </label>
-                <div className="settings-desc">按比例缩放宠物与窗口尺寸，范围 20% 至 180%</div>
-              </div>
-              <div className="settings-row-control settings-slider-control">
-                <input
-                  id="pet-scale-slider"
-                  type="range"
-                  className="settings-range"
-                  min={20}
-                  max={180}
-                  step={5}
-                  value={scalePercent}
-                  onChange={(event) => {
-                    const nextScale = Number(event.target.value) / 100;
-                    updateNonLlmSettings({ scale: nextScale });
-                  }}
-                />
-                <span className="settings-metric">{scalePercent}%</span>
-                <button
-                  type="button"
-                  className="settings-btn settings-btn-ghost"
-                  disabled={scalePercent === 100}
-                  onClick={() => updateNonLlmSettings({ scale: 1 })}
-                >
-                  恢复 100%
-                </button>
-              </div>
-            </div>
-
-            <div className="settings-row">
-              <div className="settings-row-info">
-                <label className="settings-label" htmlFor="pet-opacity-slider">
-                  宠物透明度
-                </label>
-                <div className="settings-desc">仅作用于宠物本体，右键控制菜单始终保持清晰可读</div>
-              </div>
-              <div className="settings-row-control settings-slider-control">
-                <input
-                  id="pet-opacity-slider"
-                  type="range"
-                  className="settings-range"
-                  min={40}
-                  max={100}
-                  step={5}
-                  value={opacityPercent}
-                  onChange={(event) => {
-                    const nextOpacity = Number(event.target.value) / 100;
-                    updateNonLlmSettings({ opacity: nextOpacity });
-                  }}
-                />
-                <span className="settings-metric">{opacityPercent}%</span>
-                <button
-                  type="button"
-                  className="settings-btn settings-btn-ghost"
-                  disabled={opacityPercent === 100}
-                  onClick={() => updateNonLlmSettings({ opacity: 1 })}
-                >
-                  恢复 100%
-                </button>
-              </div>
-            </div>
-
-            <div className="settings-row">
-              <div className="settings-row-info">
-                <div className="settings-label">默认水平镜像翻转</div>
-                <div className="settings-desc">在待机、开心与交互状态时左右翻转宠物朝向</div>
-              </div>
-              <div className="settings-row-control">
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={settings.flipHorizontal}
-                  aria-label="默认水平镜像翻转"
-                  className={`settings-switch ${settings.flipHorizontal ? "is-checked" : ""}`}
-                  onClick={() =>
-                    updateNonLlmSettings((prev) => ({
-                      flipHorizontal: !prev.flipHorizontal,
-                    }))
-                  }
-                >
-                  <span className="settings-switch-thumb" />
-                </button>
-              </div>
-            </div>
-          </div>
+          <AppearancePanel
+            settings={settings}
+            updateNonLlmSettings={updateNonLlmSettings}
+            scalePercent={scalePercent}
+            opacityPercent={opacityPercent}
+          />
         )}
 
         {activeSection === "window" && (
-          <div className="settings-section">
-            <div className="settings-row">
-              <div className="settings-row-info">
-                <div className="settings-label">窗口置顶</div>
-                <div className="settings-desc">始终保持宠物显示在其他常规桌面窗口之上</div>
-              </div>
-              <div className="settings-row-control">
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={settings.alwaysOnTop}
-                  aria-label="窗口置顶"
-                  className={`settings-switch ${settings.alwaysOnTop ? "is-checked" : ""}`}
-                  onClick={() =>
-                    updateNonLlmSettings((prev) => ({
-                      alwaysOnTop: !prev.alwaysOnTop,
-                    }))
-                  }
-                >
-                  <span className="settings-switch-thumb" />
-                </button>
-              </div>
-            </div>
-
-            <div className="settings-row">
-              <div className="settings-row-info">
-                <div className="settings-label">锁定鼠标穿透</div>
-                <div className="settings-desc">
-                  开启后鼠标点击将直接穿透宠物本体，需通过右下角系统托盘菜单或快捷键关闭锁定
-                </div>
-              </div>
-              <div className="settings-row-control">
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={settings.passthroughLocked}
-                  aria-label="锁定鼠标穿透"
-                  className={`settings-switch ${settings.passthroughLocked ? "is-checked" : ""}`}
-                  onClick={() =>
-                    updateNonLlmSettings((prev) => ({
-                      passthroughLocked: !prev.passthroughLocked,
-                    }))
-                  }
-                >
-                  <span className="settings-switch-thumb" />
-                </button>
-              </div>
-            </div>
-
-            <div className="settings-row">
-              <div className="settings-row-info">
-                <div className="settings-label">游戏兼容模式</div>
-                <div className="settings-desc">
-                  启用后桌面宠物启用防抢焦点机制（WS_EX_NOACTIVATE），可在无边框全屏或窗口化游戏上方保持置顶显示、自动穿透且暂停漫步，避免压屏或误触；若旧版游戏为真独占全屏，请在游戏内设为「无边框全屏」
-                </div>
-              </div>
-              <div className="settings-row-control">
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={settings.gameCompatMode}
-                  aria-label="游戏兼容模式"
-                  className={`settings-switch ${settings.gameCompatMode ? "is-checked" : ""}`}
-                  onClick={() =>
-                    updateNonLlmSettings((prev) => ({
-                      gameCompatMode: !prev.gameCompatMode,
-                    }))
-                  }
-                >
-                  <span className="settings-switch-thumb" />
-                </button>
-              </div>
-            </div>
-
-            <div className="settings-row">
-              <div className="settings-row-info">
-                <div className="settings-label">全屏游戏触发策略</div>
-                <div className="settings-desc">
-                  {settings.gameCompatMode
-                    ? "检测到无边框全屏游戏处于前台时：「游戏上方显示」将持续保活置顶并自动全穿透点击；「取消置顶并穿透」让出前景；「全屏时自动隐藏」则在退出后恢复"
-                    : "需先开启上方「游戏兼容模式」才会生效；若需边玩游戏边显示桌宠，开启后默认使用「游戏上方显示（推荐）」"}
-                </div>
-              </div>
-              <div className="settings-row-control">
-                <div
-                  className={`settings-segmented ${!settings.gameCompatMode ? "is-disabled" : ""}`}
-                  role="radiogroup"
-                  aria-label="全屏游戏触发策略"
-                >
-                  {GAME_COMPAT_BEHAVIOR_OPTIONS.map((option) => {
-                    const active = settings.gameCompatBehavior === option.value;
-                    return (
-                      <button
-                        key={option.value}
-                        type="button"
-                        role="radio"
-                        aria-checked={active}
-                        className={`settings-segment-btn ${active ? "is-active" : ""}`}
-                        disabled={!settings.gameCompatMode}
-                        onClick={() => {
-                          if (active) {
-                            return;
-                          }
-                          updateNonLlmSettings({ gameCompatBehavior: option.value });
-                        }}
-                      >
-                        {option.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            </div>
-          </div>
+          <WindowPanel
+            settings={settings}
+            updateNonLlmSettings={updateNonLlmSettings}
+          />
         )}
 
         {activeSection === "behavior" && (
