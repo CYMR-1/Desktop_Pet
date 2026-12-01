@@ -793,6 +793,7 @@ name = "desktop-pet"
 version = "0.12.0"
 dependencies = [
  "image",
+ "regex",
  "reqwest",
  "serde",
  "serde_json",

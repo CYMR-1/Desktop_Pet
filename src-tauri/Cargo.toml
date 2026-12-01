@@ -31,6 +31,8 @@ tokio = { version = "1", features = ["sync", "time"] }
 url = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# 「查看屏幕」授权判定需要在后端复刻前端的文本规则，避免只靠前端把关敏感能力
+regex = "1"
 # 仅启用 PNG 编解码，用于「查看屏幕」截图编码（复用 tauri 已依赖的同版本 crate，不新增编译单元）
 image = { version = "0.25", default-features = false, features = ["png"] }
 

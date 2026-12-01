@@ -5,6 +5,7 @@ pub mod game_compat;
 pub mod llm;
 pub mod pet_features;
 pub mod screen_capture;
+pub mod screen_view;
 pub mod secret;
 pub mod settings;
 pub mod shortcuts;
