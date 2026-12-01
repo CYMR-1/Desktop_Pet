@@ -774,7 +774,7 @@ mod tests {
     use super::{
         load_settings_from_disk_path, resolve_persisted_position, save_settings_to_disk_path,
         AppSettings, AppSettingsPatch, LlmSettings, ShortcutBindings, ShortcutSettings,
-        CORRUPT_SETTINGS_FILE_NAME, CURRENT_SCHEMA_VERSION,
+        CORRUPT_SETTINGS_FILE_NAME, CURRENT_SCHEMA_VERSION, SETTINGS_FILE_NAME,
     };
     use crate::catalog;
 
@@ -1201,6 +1201,53 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn real_user_settings_file_migrates_in_memory_without_data_loss() {
+        // 用本机真实的 v2 配置做只读迁移回归：只解析、不写回，绝不改动用户文件。
+        // 合成的测试 JSON 未必覆盖真实配置的形状（字段顺序、可选字段、DPAPI 密文等），
+        // 这一条能发现「合成样本能过、真实文件过不去」的迁移问题。
+        let Ok(appdata) = std::env::var("APPDATA") else {
+            return; // 非 Windows 或没有用户目录：静默跳过
+        };
+        let path = std::path::Path::new(&appdata)
+            .join("com.cymr.desktop-pet")
+            .join(SETTINGS_FILE_NAME);
+        let Ok(raw) = fs::read_to_string(&path) else {
+            return; // 本机还没有配置：静默跳过（CI 环境属于这种情况）
+        };
+        let Ok(launch_parsed) = serde_json::from_str::<AppSettings>(&raw) else {
+            return; // 用户配置已损坏时不在这里重复 fail，交给加载路径统一处理
+        };
+        // 只有确实是旧版本才做迁移断言，避免这条用例在 v3 之后变成无意义的老黄历
+        if launch_parsed.schema_version >= CURRENT_SCHEMA_VERSION {
+            return;
+        }
+
+        let original_pet_id = launch_parsed.pet_id.clone();
+        let original_scale = launch_parsed.scale;
+        let original_last_x = launch_parsed.last_x;
+        let original_last_y = launch_parsed.last_y;
+        let migrated = launch_parsed.sanitized();
+
+        assert_eq!(migrated.schema_version, CURRENT_SCHEMA_VERSION);
+        // 角色、缩放与窗口位置不能因为迁移而丢
+        assert_eq!(migrated.pet_id, original_pet_id);
+        assert_eq!(migrated.scale, original_scale);
+        assert_eq!((migrated.last_x, migrated.last_y), (original_last_x, original_last_y));
+        // 人设必须始终能解析出非空内容（自定义或官方默认）
+        assert!(!migrated.system_prompt_for(&migrated.pet_id).trim().is_empty());
+        // 迁移后旧全局字段被清空，不再参与解析
+        assert!(migrated.llm.system_prompt.trim().is_empty());
+        // 全新的按角色设置域应为空，迁移不应凭空造数据
+        assert!(migrated.pet_features.is_empty());
+        // 扁平化的未知字段容器不能把已知字段吞进去
+        assert!(
+            migrated.unknown_fields.is_empty(),
+            "已知字段被误判为未知字段: {:?}",
+            migrated.unknown_fields.keys().collect::<Vec<_>>()
+        );
     }
 
     #[test]
