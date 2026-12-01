@@ -110,41 +110,23 @@ import {
   updateWindowContentBounds,
 } from "./core/windowController";
 
-const DRAG_THRESHOLD_PX = 5;
-const DRAG_SETTLE_DEBOUNCE_MS = 180;
-/** 自主漫步落点记忆的最小间隔，避免每次漫步结束都原子写一次配置 */
-const WALK_POSITION_PERSIST_INTERVAL_MS = 30_000;
-/** 停靠贴边时等待停靠贴图轮廓就绪的最大帧数（约 0.5 秒，覆盖首帧延迟，不做固定延时） */
-const DOCK_ALIGN_MAX_ATTEMPTS = 30;
-const DOUBLE_CLICK_SETTLE_MS = 220;
-/** 长按摸头的按住时长 */
-const LONG_PRESS_DURATION_MS = 500;
-/** 系统双击时限的兜底值与合法区间（系统默认约 500ms，允许用户在系统中调高） */
-const DEFAULT_DOUBLE_CLICK_MS = 500;
-const MIN_DOUBLE_CLICK_MS = 300;
-const MAX_DOUBLE_CLICK_MS = 900;
-/** 气泡聊天刚打开后的点击保护窗口：避免双击后的连点立刻把聊天关掉 */
-const CHAT_OPEN_GUARD_MS = 300;
-
-const WALK_STEP_CONFIG: Record<WalkSpeed, { stepPx: number; intervalMs: number }> = {
-  slow: { stepPx: 1.4, intervalMs: 70 },
-  normal: { stepPx: 2.4, intervalMs: 60 },
-  fast: { stepPx: 3.8, intervalMs: 55 },
-};
-
-/**
- * 临时人工测试开关
- *
- * 打开时右键菜单会多出「切换为像素形态 / 恢复人形 / 开始飞行 / 停止飞行」四项，
- * 便于人工验收；宠物自身的随机形态切换与自主飞行**不依赖**这个开关。
- * 人工测试完成后把它改成 `false`（或直接删除这几项菜单）即可。
- */
-const TEMP_PIXEL_MANUAL_CONTROLS = true;
-/** 像素形态飞行的控制节拍（毫秒）：约 25Hz，给 Rust 单步位移留出 IPC 余量 */
-const FLIGHT_TICK_MS = 40;
-/** 单次自主飞行会话时长（毫秒）：到点自行降落回像素待机 */
-const FLIGHT_SESSION_MIN_MS = 15_000;
-const FLIGHT_SESSION_MAX_MS = 32_000;
+import {
+  CHAT_OPEN_GUARD_MS,
+  DEFAULT_DOUBLE_CLICK_MS,
+  DOCK_ALIGN_MAX_ATTEMPTS,
+  DOUBLE_CLICK_SETTLE_MS,
+  DRAG_SETTLE_DEBOUNCE_MS,
+  DRAG_THRESHOLD_PX,
+  FLIGHT_SESSION_MAX_MS,
+  FLIGHT_SESSION_MIN_MS,
+  FLIGHT_TICK_MS,
+  LONG_PRESS_DURATION_MS,
+  MAX_DOUBLE_CLICK_MS,
+  MIN_DOUBLE_CLICK_MS,
+  TEMP_PIXEL_MANUAL_CONTROLS,
+  WALK_POSITION_PERSIST_INTERVAL_MS,
+  WALK_STEP_CONFIG,
+} from "./core/petTiming";
 
 
 interface ActiveBubbleChatRequest {
