@@ -10,6 +10,7 @@ pub mod settings;
 pub mod shortcuts;
 mod hit_test;
 mod menu_panel;
+mod motion;
 mod tray;
 pub mod window_math;
 
@@ -20,6 +21,8 @@ use std::sync::{Arc, Mutex};
 use serde::Serialize;
 use hit_test::{start_cursor_hit_test_loop, win32_input};
 use menu_panel::collapse_menu_panel;
+// 运动命令已迁到 motion 模块，托盘与本文件仍通过 crate 根复用落位重置
+pub(crate) use motion::reset_pet_position_inner;
 use tray::{setup_tray, TrayMenuState};
 use tauri::{
     AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, Position, Size, State,
@@ -33,11 +36,9 @@ use settings::{
     SettingsPayload,
 };
 use window_math::{
-    clamp_position_to_work_area, compute_content_center_range, compute_dock_snap,
-    compute_menu_resize_position, compute_move_step, compute_walk_step,
-    compute_walk_step_by_window, is_correction_sane,
-    should_apply_position_change, visual_correction_to_work_area, visual_rect_physical, DockSide,
-    InteractiveRect, MenuPanelSide, PhysicalBounds,
+    compute_menu_resize_position, is_correction_sane, should_apply_position_change,
+    visual_correction_to_work_area, visual_rect_physical, InteractiveRect, MenuPanelSide,
+    PhysicalBounds,
 };
 
 const BASE_WINDOW_WIDTH: f64 = 260.0;
@@ -83,7 +84,7 @@ pub struct WalkStepResult {
 /// 客户区物理尺寸 **或** 显示器缩放因子任一变化，窗口内逻辑坐标都会整体错位，
 /// 因此两者必须一起参与「这批坐标是否仍然有效」的判定（只比尺寸会漏掉跨屏 DPI 变化）。
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct LayoutKey {
+pub(crate) struct LayoutKey {
     width: u32,
     height: u32,
     scale_factor: f64,
@@ -557,7 +558,7 @@ fn commit_autostart_then_save(
 ///
 /// 用于排查「角色自行漂移」这类只在真机上复现的问题：每次窗口夹紧、漫步、落盘与
 /// 恢复都会记录完整的坐标输入输出。未设置环境变量时只做一次读取，零副作用。
-fn pos_trace(tag: &str, message: &str) {
+pub(crate) fn pos_trace(tag: &str, message: &str) {
     let Ok(path) = std::env::var("PET_POS_TRACE") else {
         return;
     };
@@ -581,7 +582,7 @@ struct VisualMapping {
 }
 
 /// 根据窗口当前位置与前端上报的逻辑轮廓，计算物理可视矩形
-fn resolve_visual_mapping(
+pub(crate) fn resolve_visual_mapping(
     window: &WebviewWindow,
     scale: f64,
     bounds: InteractiveRect,
@@ -598,7 +599,7 @@ fn resolve_visual_mapping(
 }
 
 /// 由目标可视矩形位置反推窗口外框位置
-fn mapping_window_position(mapping: &VisualMapping, visual_x: i32, visual_y: i32) -> (i32, i32) {
+pub(crate) fn mapping_window_position(mapping: &VisualMapping, visual_x: i32, visual_y: i32) -> (i32, i32) {
     let inner_x = visual_x - (mapping.visual.x - mapping.inner_x);
     let inner_y = visual_y - (mapping.visual.y - mapping.inner_y);
     (inner_x - mapping.offset_x, inner_y - mapping.offset_y)
@@ -612,7 +613,7 @@ fn mapping_window_position(mapping: &VisualMapping, visual_x: i32, visual_y: i32
 /// 2. 内容完全在工作区内时修正量为 0，函数严格无操作；
 /// 3. 上报的轮廓若与当前客户区尺寸不匹配（窗口刚缩放 / 刚恢复），直接放弃本次夹紧；
 /// 4. 修正量超过半个窗口时判定为脏数据（旧布局坐标），同样放弃，防止角色被瞬移。
-fn clamp_window_position_inner(window: &WebviewWindow) -> Result<(), String> {
+pub(crate) fn clamp_window_position_inner(window: &WebviewWindow) -> Result<(), String> {
     let monitor = match window.current_monitor().map_err(|err| err.to_string())? {
         Some(m) => Some(m),
         None => window.primary_monitor().map_err(|err| err.to_string())?,
@@ -1112,7 +1113,7 @@ fn is_restorable_position(window: &WebviewWindow, x: i32, y: i32) -> bool {
 /// 只记录「真实可见且落在工作区内」的坐标：窗口最小化时 Windows 会把窗口挪到
 /// (-32000, -32000) 这类占位坐标，若照单全收，下次启动就会把宠物恢复到屏幕外、
 /// 再被夹紧逻辑拽到左上角——这正是「重启后角色跑到左上角」的典型成因。
-fn persist_main_window_position(app: &AppHandle, window: &WebviewWindow) {
+pub(crate) fn persist_main_window_position(app: &AppHandle, window: &WebviewWindow) {
     let Ok(pos) = window.outer_position() else {
         return;
     };
@@ -1763,610 +1764,6 @@ fn reset_settings(window: WebviewWindow, app: AppHandle) -> Result<PublicAppSett
 }
 
 /// 将主窗口位置夹紧到当前显示器工作区内部
-#[tauri::command]
-fn clamp_window_position(window: WebviewWindow) -> Result<(), String> {
-    ensure_window_label(&window, &["main"])?;
-    clamp_window_position_inner(&window)
-}
-
-/// 保存主宠物窗口当前坐标
-#[tauri::command]
-fn save_current_pet_position(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
-    ensure_window_label(&window, &["main"])?;
-    if let Some(main_win) = app.get_webview_window("main") {
-        persist_main_window_position(&app, &main_win);
-    }
-    Ok(())
-}
-
-/// 执行桌面自主漫步单步移动并处理工作区左右边界反弹
-#[tauri::command]
-fn step_pet_walk(
-    direction: i32,
-    step_logical_px: f64,
-    window: WebviewWindow,
-    app: AppHandle,
-) -> Result<WalkStepResult, String> {
-    ensure_window_label(&window, &["main"])?;
-    let dir = if direction < 0 { -1 } else { 1 };
-    if APP_EXITING.load(Ordering::SeqCst) {
-        return Ok(WalkStepResult {
-            moved: false,
-            hit_edge: false,
-            direction: dir,
-        });
-    }
-
-    let Some(main_win) = app.get_webview_window("main") else {
-        return Ok(WalkStepResult {
-            moved: false,
-            hit_edge: false,
-            direction: dir,
-        });
-    };
-
-    if !main_win.is_visible().unwrap_or(false) {
-        return Ok(WalkStepResult {
-            moved: false,
-            hit_edge: false,
-            direction: dir,
-        });
-    }
-
-    // 菜单 / 气泡聊天展开、或用户锁定桌面位置时，一律不得自动挪动窗口：
-    // 这些状态下窗口尺寸与内容并集是临时布局，漫步会把展开的菜单/聊天界面推出工作区。
-    {
-        let pet_state = app.state::<PetWindowState>();
-        let guard = match pet_state.inner.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        if guard.menu_open || guard.bubble_chat_open || guard.settings.lock_position {
-            return Ok(WalkStepResult {
-                moved: false,
-                hit_edge: false,
-                direction: dir,
-            });
-        }
-    }
-
-    let monitor = match main_win.current_monitor().map_err(|err| err.to_string())? {
-        Some(m) => Some(m),
-        None => main_win.primary_monitor().map_err(|err| err.to_string())?,
-    };
-
-    let Some(monitor) = monitor else {
-        return Ok(WalkStepResult {
-            moved: false,
-            hit_edge: false,
-            direction: dir,
-        });
-    };
-
-    // 全程只用一组几何读数，避免外框 / 客户区两个坐标系混用
-    let pos = main_win.outer_position().map_err(|err| err.to_string())?;
-    let outer_size = main_win.outer_size().map_err(|err| err.to_string())?;
-    let inner_size = main_win.inner_size().map_err(|err| err.to_string())?;
-    let area = monitor.work_area();
-    let scale = monitor.scale_factor();
-    let safe_scale = if scale > 0.0 { scale } else { 1.0 };
-    let step_px = (step_logical_px.clamp(0.5, 40.0) * safe_scale)
-        .round()
-        .clamp(1.0, 200.0) as i32;
-
-    // 以角色实际轮廓（而非透明窗口边缘）判定是否触边，贴边看得见才停
-    let logical_bounds = app
-        .state::<PetWindowState>()
-        .snapshot_visual_bounds(LayoutKey {
-            width: inner_size.width,
-            height: inner_size.height,
-            scale_factor: safe_scale,
-        });
-    let area_bounds = PhysicalBounds {
-        x: area.position.x,
-        y: area.position.y,
-        width: area.size.width,
-        height: area.size.height,
-    };
-
-    let (next_x, next_y, hit_edge) = if let Some(ref bounds) = logical_bounds {
-        let mapping = resolve_visual_mapping(&main_win, safe_scale, bounds.clone())?;
-        let (visual_x, visual_y, hit) = compute_walk_step(mapping.visual, area_bounds, dir, step_px);
-        let (window_x, window_y) = mapping_window_position(&mapping, visual_x, visual_y);
-        (window_x, window_y, hit)
-    } else {
-        // 轮廓缺失（贴图刚切换 / 遮罩临时解码失败）：**继续移动**，但跳过轮廓级的撞边与停靠判定，
-        // 只用整窗外框夹紧工作区。这样既不会原地踏步（此前直接暂停会让角色永远不动），
-        // 也不会把角色走出屏幕；依赖轮廓的命中与边界动作仍然暂停（`hit_edge` 恒为 false）。
-        pos_trace("walk", "缺少角色轮廓：跳过轮廓撞边判定，按整窗外框夹紧后继续步进");
-        let (fallback_x, fallback_y) = compute_walk_step_by_window(
-            (pos.x, pos.y),
-            (outer_size.width, outer_size.height),
-            area_bounds,
-            dir,
-            step_px,
-        );
-        (fallback_x, fallback_y, false)
-    };
-
-    let moved = next_x != pos.x || next_y != pos.y;
-    pos_trace(
-        "walk",
-        &format!(
-            "dir={} step={} outer=({},{}) size={}x{} bounds={:?} area=({},{} {}x{}) -> ({},{}) hit={}",
-            dir,
-            step_px,
-            pos.x,
-            pos.y,
-            outer_size.width,
-            outer_size.height,
-            logical_bounds,
-            area_bounds.x,
-            area_bounds.y,
-            area_bounds.width,
-            area_bounds.height,
-            next_x,
-            next_y,
-            hit_edge
-        ),
-    );
-    if moved {
-        main_win
-            .set_position(Position::Physical(PhysicalPosition::new(next_x, next_y)))
-            .map_err(|err| err.to_string())?;
-    }
-
-    Ok(WalkStepResult {
-        moved,
-        hit_edge,
-        direction: if hit_edge { -dir } else { dir },
-    })
-}
-
-/// 二维步进：像素形态自主飞行时按 (dx, dy) 移动真实窗口
-///
-/// 与 `step_pet_walk` 共用同一套几何基准：
-/// 1. 位置、尺寸、DPI 与工作区都取自当前显示器，**只在物理像素空间**计算；
-/// 2. 夹紧基准是前端上报的**角色轮廓**（alpha 本体包围盒），因此水平、垂直与斜向
-///    飞行都不会把角色本体送进任务栏或飞出工作区；
-/// 3. 逐轴返回是否撞边，前端据此在撞边后立刻改选目标点；
-/// 4. 同时返回轮廓中心与「轮廓中心可用范围」，前端据此选取航点，不需要自己算工作区。
-#[tauri::command]
-fn step_pet_move(
-    dx_logical: f64,
-    dy_logical: f64,
-    window: WebviewWindow,
-    app: AppHandle,
-) -> Result<MoveStepOutcome, String> {
-    ensure_window_label(&window, &["main"])?;
-    if APP_EXITING.load(Ordering::SeqCst) {
-        return Ok(MoveStepOutcome::blocked());
-    }
-
-    let Some(main_win) = app.get_webview_window("main") else {
-        return Ok(MoveStepOutcome::blocked());
-    };
-
-    if !main_win.is_visible().unwrap_or(false) {
-        return Ok(MoveStepOutcome::blocked());
-    }
-
-    // 菜单 / 气泡聊天展开、拖拽进行中、或用户锁定桌面位置时一律不得自动挪动窗口：
-    // 这些状态下窗口尺寸与内容并集是临时布局，飞行会把展开的界面推出工作区。
-    {
-        let pet_state = app.state::<PetWindowState>();
-        let guard = match pet_state.inner.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        if guard.menu_open
-            || guard.bubble_chat_open
-            || guard.dragging
-            || guard.settings.lock_position
-        {
-            return Ok(MoveStepOutcome::blocked());
-        }
-    }
-
-    let monitor = match main_win.current_monitor().map_err(|err| err.to_string())? {
-        Some(monitor) => Some(monitor),
-        None => main_win.primary_monitor().map_err(|err| err.to_string())?,
-    };
-    let Some(monitor) = monitor else {
-        return Ok(MoveStepOutcome::blocked());
-    };
-
-    // 全程只用一组几何读数，避免外框 / 客户区两个坐标系混用
-    let pos = main_win.outer_position().map_err(|err| err.to_string())?;
-    let outer_size = main_win.outer_size().map_err(|err| err.to_string())?;
-    let inner_size = main_win.inner_size().map_err(|err| err.to_string())?;
-    let area = monitor.work_area();
-    let scale = monitor.scale_factor();
-    let safe_scale = if scale > 0.0 { scale } else { 1.0 };
-
-    // 单步位移限制在 ±40 逻辑像素内：控制器每帧只推进很小的量，异常值不应造成瞬移
-    let step_x = (dx_logical.clamp(-40.0, 40.0) * safe_scale).round() as i32;
-    let step_y = (dy_logical.clamp(-40.0, 40.0) * safe_scale).round() as i32;
-
-    let area_bounds = PhysicalBounds {
-        x: area.position.x,
-        y: area.position.y,
-        width: area.size.width,
-        height: area.size.height,
-    };
-    let logical_bounds = app
-        .state::<PetWindowState>()
-        .snapshot_visual_bounds(LayoutKey {
-            width: inner_size.width,
-            height: inner_size.height,
-            scale_factor: safe_scale,
-        });
-
-    // 轮廓就绪时以角色本体为准；缺失（贴图刚切换 / 遮罩解码中）时退回整窗外框，
-    // 保证飞行不会因为暂时没有轮廓而卡住不动，也不会飞出屏幕。
-    let (visual, mapping) = match logical_bounds {
-        Some(bounds) => {
-            let mapping = resolve_visual_mapping(&main_win, safe_scale, bounds)?;
-            (mapping.visual, Some(mapping))
-        }
-        None => (
-            PhysicalBounds {
-                x: pos.x,
-                y: pos.y,
-                width: outer_size.width,
-                height: outer_size.height,
-            },
-            None,
-        ),
-    };
-
-    let step = compute_move_step(visual, area_bounds, step_x, step_y);
-    let (next_x, next_y) = match mapping.as_ref() {
-        Some(mapping) => mapping_window_position(mapping, step.x, step.y),
-        None => (pos.x + (step.x - visual.x), pos.y + (step.y - visual.y)),
-    };
-    let moved = next_x != pos.x || next_y != pos.y;
-
-    pos_trace(
-        "flight",
-        &format!(
-            "step=({},{}) outer=({},{}) size={}x{} visual=({},{} {}x{}) area=({},{} {}x{}) -> ({},{}) hit=({},{})",
-            step_x,
-            step_y,
-            pos.x,
-            pos.y,
-            outer_size.width,
-            outer_size.height,
-            visual.x,
-            visual.y,
-            visual.width,
-            visual.height,
-            area_bounds.x,
-            area_bounds.y,
-            area_bounds.width,
-            area_bounds.height,
-            next_x,
-            next_y,
-            step.hit_x,
-            step.hit_y
-        ),
-    );
-
-    if moved {
-        main_win
-            .set_position(Position::Physical(PhysicalPosition::new(next_x, next_y)))
-            .map_err(|err| err.to_string())?;
-    }
-
-    let (min_x, min_y, max_x, max_y) =
-        compute_content_center_range((visual.width, visual.height), area_bounds);
-
-    Ok(MoveStepOutcome {
-        moved,
-        hit_x: step.hit_x,
-        hit_y: step.hit_y,
-        blocked: false,
-        center_x: (f64::from(step.x) + f64::from(visual.width) / 2.0) / safe_scale,
-        center_y: (f64::from(step.y) + f64::from(visual.height) / 2.0) / safe_scale,
-        min_x: min_x / safe_scale,
-        min_y: min_y / safe_scale,
-        max_x: max_x / safe_scale,
-        max_y: max_y / safe_scale,
-    })
-}
-
-/// 二维步进结果（`step_pet_move` 返回值）
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct MoveStepOutcome {
-    /// 是否真的移动了窗口
-    moved: bool,
-    /// 横向是否被工作区边界挡住
-    hit_x: bool,
-    /// 纵向是否被工作区边界挡住
-    hit_y: bool,
-    /// 是否被临时状态（菜单 / 气泡聊天 / 锁定位置 / 拖拽 / 隐藏）挡住而没有移动
-    blocked: bool,
-    /// 角色轮廓中心（逻辑像素，屏幕坐标）
-    center_x: f64,
-    center_y: f64,
-    /// 轮廓中心可用的取值范围（逻辑像素，已按轮廓尺寸内缩工作区）
-    min_x: f64,
-    min_y: f64,
-    max_x: f64,
-    max_y: f64,
-}
-
-impl MoveStepOutcome {
-    /// 被临时状态挡住时的返回值：前端据此暂停飞行并保留几何信息
-    fn blocked() -> Self {
-        Self {
-            moved: false,
-            hit_x: false,
-            hit_y: false,
-            blocked: true,
-            center_x: 0.0,
-            center_y: 0.0,
-            min_x: 0.0,
-            min_y: 0.0,
-            max_x: 0.0,
-            max_y: 0.0,
-        }
-    }
-}
-
-/// 停靠落位结果（`dock_pet_to_edge` 返回值）
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct DockSnapOutcome {
-    /// 是否真的移动了窗口
-    moved: bool,
-    /// 目标侧是否已贴住工作区边缘
-    snapped: bool,
-    /// 落位后的窗口外框左上角（物理像素）
-    x: i32,
-    y: i32,
-}
-
-/// 按当前（停靠态）角色轮廓一次性贴到工作区左/右边缘，并把对齐后的位置落盘
-///
-/// 旧实现是「切到停靠态后固定等 220 ms 再向边缘走 1 像素」，靠步进之后的夹紧兜底；
-/// 但步进只移动 1 像素，对左右各有 12 像素余量的输入仍差 11 像素且 `hit_edge=false`，
-/// 所以角色根本贴不住边缘。这里改为由前端上报**停靠贴图**的 alpha 轮廓，
-/// 后端按该轮廓与目标工作区直接算出唯一落位，不再依赖步进与固定等待。
-#[tauri::command]
-fn dock_pet_to_edge(
-    side: String,
-    bounds: InteractiveRect,
-    window: WebviewWindow,
-    app: AppHandle,
-) -> Result<DockSnapOutcome, String> {
-    ensure_window_label(&window, &["main"])?;
-    let dock_side = match side.trim() {
-        "left" => DockSide::Left,
-        "right" => DockSide::Right,
-        other => return Err(format!("停靠方向无效：{other}")),
-    };
-    let Some(main_win) = app.get_webview_window("main") else {
-        return Err("主窗口不存在".to_string());
-    };
-    if APP_EXITING.load(Ordering::SeqCst) || !main_win.is_visible().unwrap_or(false) {
-        return Ok(DockSnapOutcome {
-            moved: false,
-            snapped: false,
-            x: 0,
-            y: 0,
-        });
-    }
-
-    // 菜单 / 气泡聊天展开时窗口处于临时布局，此时的轮廓与工作区都不代表角色真实落点
-    {
-        let pet_state = app.state::<PetWindowState>();
-        let guard = match pet_state.inner.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        if guard.menu_open || guard.bubble_chat_open || guard.settings.lock_position {
-            return Ok(DockSnapOutcome {
-                moved: false,
-                snapped: false,
-                x: 0,
-                y: 0,
-            });
-        }
-    }
-
-    let monitor = match main_win.current_monitor().map_err(|err| err.to_string())? {
-        Some(monitor) => monitor,
-        None => match main_win.primary_monitor().map_err(|err| err.to_string())? {
-            Some(monitor) => monitor,
-            None => return Err("无法获取宠物所在显示器的工作区".to_string()),
-        },
-    };
-    let scale = monitor.scale_factor();
-    let safe_scale = if scale > 0.0 { scale } else { 1.0 };
-    let pos = main_win.outer_position().map_err(|err| err.to_string())?;
-    let inner_size = main_win.inner_size().map_err(|err| err.to_string())?;
-
-    // 停靠贴图的轮廓与漫步贴图不同：把这份轮廓存为当前碰撞基准，
-    // 否则随后的撞边 / 夹紧仍会用漫步态轮廓。
-    {
-        let pet_state = app.state::<PetWindowState>();
-        let mut guard = match pet_state.inner.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        guard.visual_bounds_key = Some(LayoutKey {
-            width: inner_size.width,
-            height: inner_size.height,
-            scale_factor: safe_scale,
-        });
-        guard.visual_bounds = Some(bounds.clone());
-    }
-
-    let mapping = resolve_visual_mapping(&main_win, safe_scale, bounds)?;
-    let area = monitor.work_area();
-    let area_bounds = PhysicalBounds {
-        x: area.position.x,
-        y: area.position.y,
-        width: area.size.width,
-        height: area.size.height,
-    };
-    // 轮廓相对窗口外框的偏移与尺寸（物理像素），可直接交给纯几何函数
-    let content_offset = (mapping.visual.x - pos.x, mapping.visual.y - pos.y);
-    let content_size = (mapping.visual.width, mapping.visual.height);
-    let snap = compute_dock_snap(
-        (pos.x, pos.y),
-        content_offset,
-        content_size,
-        area_bounds,
-        dock_side,
-    );
-    pos_trace(
-        "dock",
-        &format!(
-            "side={:?} outer=({},{}) offset={:?} size={:?} area=({},{} {}x{}) -> ({},{}) snapped={} already={}",
-            dock_side,
-            pos.x,
-            pos.y,
-            content_offset,
-            content_size,
-            area_bounds.x,
-            area_bounds.y,
-            area_bounds.width,
-            area_bounds.height,
-            snap.position.0,
-            snap.position.1,
-            snap.snapped,
-            snap.already_snapped
-        ),
-    );
-
-    // 轮廓不可用（尺寸为 0 或宽于工作区）时不动窗口，交由前端在下一帧重试
-    if !snap.snapped {
-        return Ok(DockSnapOutcome {
-            moved: false,
-            snapped: false,
-            x: pos.x,
-            y: pos.y,
-        });
-    }
-    if snap.already_snapped || snap.position == (pos.x, pos.y) {
-        return Ok(DockSnapOutcome {
-            moved: false,
-            snapped: true,
-            x: pos.x,
-            y: pos.y,
-        });
-    }
-
-    main_win
-        .set_position(Position::Physical(PhysicalPosition::new(
-            snap.position.0,
-            snap.position.1,
-        )))
-        .map_err(|err| err.to_string())?;
-    // 写后回读：系统缩放 / 磁吸可能微调落点，回读结果更可信
-    let (applied_x, applied_y) = main_win
-        .outer_position()
-        .map(|applied| (applied.x, applied.y))
-        .unwrap_or(snap.position);
-    // 对齐后的位置必须立刻落盘，否则下次启动会回到未贴边的旧坐标
-    persist_main_window_position(&app, &main_win);
-    Ok(DockSnapOutcome {
-        moved: true,
-        snapped: true,
-        x: applied_x,
-        y: applied_y,
-    })
-}
-
-pub(crate) fn reset_pet_position_inner(app: &AppHandle) -> Result<(), String> {
-    let Some(window) = app.get_webview_window("main") else {
-        return Ok(());
-    };
-
-    let monitor = match window.current_monitor().map_err(|err| err.to_string())? {
-        Some(m) => Some(m),
-        None => window.primary_monitor().map_err(|err| err.to_string())?,
-    };
-
-    let Some(monitor) = monitor else {
-        return Ok(());
-    };
-
-    let area = monitor.work_area();
-    let scale = monitor.scale_factor();
-    let safe_scale = if scale > 0.0 { scale } else { 1.0 };
-    let margin = i64::from((24.0 * safe_scale).round() as i32);
-    let area_bounds = PhysicalBounds {
-        x: area.position.x,
-        y: area.position.y,
-        width: area.size.width,
-        height: area.size.height,
-    };
-    let inner_size = window.inner_size().map_err(|err| err.to_string())?;
-    let visual_bounds = app.state::<PetWindowState>().snapshot_visual_bounds(LayoutKey {
-        width: inner_size.width,
-        height: inner_size.height,
-        scale_factor: safe_scale,
-    });
-
-    // 有角色轮廓时按轮廓归位（右下角留 24 逻辑像素），否则回退整窗可见内容尺寸
-    let (target_x, target_y) = if let Some(bounds) = visual_bounds {
-        let mapping = resolve_visual_mapping(&window, safe_scale, bounds)?;
-        let raw_x = i64::from(area.position.x) + i64::from(area.size.width)
-            - i64::from(mapping.visual.width)
-            - margin;
-        let raw_y = i64::from(area.position.y) + i64::from(area.size.height)
-            - i64::from(mapping.visual.height)
-            - margin;
-        let (visual_x, visual_y) = clamp_position_to_work_area(
-            PhysicalBounds {
-                x: i32::try_from(raw_x).unwrap_or(area.position.x),
-                y: i32::try_from(raw_y).unwrap_or(area.position.y),
-                width: mapping.visual.width,
-                height: mapping.visual.height,
-            },
-            area_bounds,
-        );
-        mapping_window_position(&mapping, visual_x, visual_y)
-    } else {
-        // 轮廓尺寸与当前窗口不一致时退到客户区（客户区即真实可见边界，没有不可见留白）
-        let raw_x = i64::from(area.position.x) + i64::from(area.size.width)
-            - i64::from(inner_size.width)
-            - margin;
-        let raw_y = i64::from(area.position.y) + i64::from(area.size.height)
-            - i64::from(inner_size.height)
-            - margin;
-        clamp_position_to_work_area(
-            PhysicalBounds {
-                x: i32::try_from(raw_x).unwrap_or(area.position.x),
-                y: i32::try_from(raw_y).unwrap_or(area.position.y),
-                width: inner_size.width,
-                height: inner_size.height,
-            },
-            area_bounds,
-        )
-    };
-
-    window
-        .set_position(Position::Physical(PhysicalPosition::new(
-            target_x, target_y,
-        )))
-        .map_err(|err| err.to_string())?;
-
-    persist_main_window_position(app, &window);
-    Ok(())
-}
-
-/// 将主宠物窗口重置到当前显示器工作区右下角安全位置
-#[tauri::command]
-fn reset_pet_position(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
-    ensure_window_label(&window, &["main", "settings"])?;
-    reset_pet_position_inner(&app)
-}
-
 /// 切换主窗口显示或隐藏，并在显示时重新夹紧工作区位置，返回切换后的可见状态
 pub(crate) fn toggle_main_window_visibility(app: &AppHandle) -> bool {
     let Some(window) = app.get_webview_window("main") else {
@@ -2688,12 +2085,12 @@ pub fn run() {
             patch_pet_feature_settings,
             save_llm_settings,
             reset_settings,
-            clamp_window_position,
-            save_current_pet_position,
-            step_pet_walk,
-            step_pet_move,
-            dock_pet_to_edge,
-            reset_pet_position,
+            motion::clamp_window_position,
+            motion::save_current_pet_position,
+            motion::step_pet_walk,
+            motion::step_pet_move,
+            motion::dock_pet_to_edge,
+            motion::reset_pet_position,
             toggle_pet_visibility,
             get_pet_visibility,
             is_primary_mouse_button_down,
