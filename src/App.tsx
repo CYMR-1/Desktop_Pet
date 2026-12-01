@@ -21,6 +21,7 @@ import {
   shouldFlipForWalk,
 } from "./core/petRegistry";
 import { getPetFeatureBoolean } from "./core/petFeatures";
+import { useCursorLook } from "./core/useCursorLook";
 import {
   extractLatestTurnPreview,
   layoutBoxToInteractiveRect,
@@ -101,7 +102,6 @@ import {
   subscribeChatBubbleStream,
   subscribeChatDelta,
   subscribeChatReplyBubble,
-  subscribeCursorLook,
   subscribeGameCompatChanged,
   subscribeMainWindowResized,
   subscribePetVisibilityChanged,
@@ -423,15 +423,11 @@ export function App() {
   /** 停靠贴边对齐的逐帧重试句柄（停靠贴图轮廓未就绪时按帧重试，不用固定延时） */
   const dockAlignRafRef = useRef<number | null>(null);
   const stateRef = useRef(state);
-  /** 视线跟随：(x, y) 归一化偏移在 rAF 中合并写入宠物热区的 CSS 变量 */
-  const gazeRafRef = useRef<number | null>(null);
-  const pendingGazeRef = useRef<{ x: number; y: number } | null>(null);
   /** 上一次用户操作时间戳，用于「空闲定时主动搭话」 */
   const lastInteractionAtRef = useRef<number>(Date.now());
   /** 右键菜单开合镜像，供定时器回调读取最新值 */
   const menuOpenRef = useRef<boolean>(menuState.open);
   /** 最新的窗口内光标坐标（用于拖拽结束/醒来后立即恢复视线） */
-  const lastCursorLocalRef = useRef<{ x: number; y: number } | null>(null);
   /** 系统双击时限（启动时读取，失败回退 500ms） */
   const doubleClickMsRef = useRef<number>(DEFAULT_DOUBLE_CLICK_MS);
   /** 点击手势滚动状态（单击 / 双击 / 狂点判定） */
@@ -488,120 +484,7 @@ export function App() {
       });
   }, []);
 
-  /** 将归一化视线偏移写入宠物热区的 CSS 变量（rAF 合并，避免高频重渲染） */
-  const applyGazeOffset = useCallback((targetX: number, targetY: number) => {
-    pendingGazeRef.current = { x: targetX, y: targetY };
-    if (gazeRafRef.current !== null) {
-      return;
-    }
-    gazeRafRef.current = window.requestAnimationFrame(() => {
-      gazeRafRef.current = null;
-      const node = petRef.current;
-      const pending = pendingGazeRef.current;
-      if (!node || !pending) {
-        return;
-      }
-      node.style.setProperty("--gaze-x", pending.x.toFixed(3));
-      node.style.setProperty("--gaze-y", pending.y.toFixed(3));
-    });
-  }, []);
-
-  /**
-   * 依据窗口内光标坐标计算宠物视线偏移
-   * 以头部区域为锚点归一化到 -1 ~ 1，由 CSS 换算为几像素的 translate 微动
-   */
-  const syncGazeFromCursor = useCallback(
-    (localX: number, localY: number) => {
-      const node = petRef.current;
-      if (!node) {
-        return;
-      }
-      const rect = node.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) {
-        return;
-      }
-      const anchorX = rect.left + rect.width * 0.5;
-      const anchorY = rect.top + rect.height * 0.32;
-      const clampAxis = (value: number) => Math.max(-1, Math.min(1, value));
-      applyGazeOffset(
-        clampAxis((localX - anchorX) / (rect.width * 0.62)),
-        clampAxis((localY - anchorY) / (rect.height * 0.5))
-      );
-    },
-    [applyGazeOffset]
-  );
-
-  // 视线跟随：桌面端由 Rust 热区轮询推送全局光标位置（全屏范围内都能看向光标），
-  // 浏览器预览模式没有后台轮询，退化为窗口内 pointermove 监听。
-  useEffect(() => {
-    let disposed = false;
-    let unlistenLook: () => void = () => {};
-
-    if (isTauriRuntime()) {
-      void subscribeCursorLook((event) => {
-        if (disposed) {
-          return;
-        }
-        if (!event.active) {
-          lastCursorLocalRef.current = null;
-          applyGazeOffset(0, 0);
-          return;
-        }
-        // 始终记录最新坐标：拖拽 / 睡眠期间不应用，但结束后可立即恢复视线
-        lastCursorLocalRef.current = { x: event.x, y: event.y };
-        if (stateRef.current === "drag" || stateRef.current === "sleep") {
-          return;
-        }
-        syncGazeFromCursor(event.x, event.y);
-      }).then((unlisten) => {
-        if (disposed) {
-          unlisten();
-        } else {
-          unlistenLook = unlisten;
-        }
-      });
-
-      const handleWindowBlur = () => applyGazeOffset(0, 0);
-      window.addEventListener("blur", handleWindowBlur);
-      return () => {
-        disposed = true;
-        unlistenLook();
-        window.removeEventListener("blur", handleWindowBlur);
-      };
-    }
-
-    const handlePointerMove = (event: PointerEvent) => {
-      lastCursorLocalRef.current = { x: event.clientX, y: event.clientY };
-      if (stateRef.current === "drag" || stateRef.current === "sleep") {
-        return;
-      }
-      syncGazeFromCursor(event.clientX, event.clientY);
-    };
-    const handlePointerLeave = () => {
-      lastCursorLocalRef.current = null;
-      applyGazeOffset(0, 0);
-    };
-    window.addEventListener("pointermove", handlePointerMove);
-    window.addEventListener("pointerleave", handlePointerLeave);
-    return () => {
-      disposed = true;
-      window.removeEventListener("pointermove", handlePointerMove);
-      window.removeEventListener("pointerleave", handlePointerLeave);
-    };
-  }, [applyGazeOffset, syncGazeFromCursor]);
-
-  // 拖拽与睡眠时视线回到正中；离开这些状态后按最近一次光标位置立即恢复，
-  // 避免拖拽结束或醒来后宠物一直直视前方直到用户再次移动鼠标
-  useEffect(() => {
-    if (state === "drag" || state === "sleep") {
-      applyGazeOffset(0, 0);
-      return;
-    }
-    const lastCursor = lastCursorLocalRef.current;
-    if (lastCursor) {
-      syncGazeFromCursor(lastCursor.x, lastCursor.y);
-    }
-  }, [applyGazeOffset, state, syncGazeFromCursor]);
+  useCursorLook({ petRef, petState: state });
 
   // 记录用户最近一次真实操作，作为「空闲定时主动搭话」的计时起点
   useEffect(() => {
@@ -1451,10 +1334,6 @@ export function App() {
       if (doubleClickSettleTimerRef.current !== null) {
         window.clearTimeout(doubleClickSettleTimerRef.current);
         doubleClickSettleTimerRef.current = null;
-      }
-      if (gazeRafRef.current !== null) {
-        window.cancelAnimationFrame(gazeRafRef.current);
-        gazeRafRef.current = null;
       }
     };
   }, [
