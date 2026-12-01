@@ -8,15 +8,16 @@ pub mod screen_capture;
 pub mod secret;
 pub mod settings;
 pub mod shortcuts;
+mod hit_test;
 mod tray;
 pub mod window_math;
 
 use std::fs;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use serde::Serialize;
+use hit_test::{start_cursor_hit_test_loop, win32_input};
 use tray::{setup_tray, TrayMenuState};
 use tauri::{
     AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, Position, Size, State,
@@ -32,7 +33,7 @@ use settings::{
 use window_math::{
     clamp_position_to_work_area, compute_content_center_range, compute_dock_snap,
     compute_menu_resize_position, compute_move_step, compute_walk_step,
-    compute_walk_step_by_window, is_correction_sane, is_point_in_rects,
+    compute_walk_step_by_window, is_correction_sane,
     should_apply_position_change, visual_correction_to_work_area, visual_rect_physical, DockSide,
     InteractiveRect, MenuPanelSide, PhysicalBounds,
 };
@@ -51,11 +52,11 @@ const MENU_PANEL_MIN_HEIGHT: f64 = 392.0;
 const MENU_PANEL_EDGE_MARGIN: f64 = 10.0;
 
 /// 全局退出标志：置位后立刻中止后台热区轮询并放行窗口关闭销毁
-static APP_EXITING: AtomicBool = AtomicBool::new(false);
+pub(crate) static APP_EXITING: AtomicBool = AtomicBool::new(false);
 /// 全局设置窗口创建互斥标志：防止并发重复创建多个设置窗口
-static SETTINGS_WINDOW_OPENING: AtomicBool = AtomicBool::new(false);
+pub(crate) static SETTINGS_WINDOW_OPENING: AtomicBool = AtomicBool::new(false);
 /// 全局 AI 对话窗口创建互斥标志：防止并发重复创建多个对话窗口
-static CHAT_WINDOW_OPENING: AtomicBool = AtomicBool::new(false);
+pub(crate) static CHAT_WINDOW_OPENING: AtomicBool = AtomicBool::new(false);
 
 /// RAII 原子标志复位守卫，确保异常返回时也能释放创建锁
 struct FlagResetGuard(&'static AtomicBool);
@@ -104,43 +105,43 @@ impl LayoutKey {
 }
 
 #[derive(Default)]
-struct PetWindowInner {
+pub(crate) struct PetWindowInner {
     /// 以 `Arc` 持有，热区轮询线程每 tick 只做一次引用计数克隆，避免 60ms 频率下的堆分配
-    rects: Arc<Vec<InteractiveRect>>,
+    pub(crate) rects: Arc<Vec<InteractiveRect>>,
     /// 角色实际轮廓在窗口内的逻辑区域（由前端按 alpha 包围盒上报），用于碰撞与贴边
-    visual_bounds: Option<InteractiveRect>,
+    pub(crate) visual_bounds: Option<InteractiveRect>,
     /// 上报 `visual_bounds` 时的布局基准；布局变了旧轮廓立即失效
-    visual_bounds_key: Option<LayoutKey>,
+    pub(crate) visual_bounds_key: Option<LayoutKey>,
     /// 当前可见内容（角色 + 气泡聊天界面 / 右键菜单）的并集区域，用于窗口夹紧
-    content_bounds: Option<InteractiveRect>,
+    pub(crate) content_bounds: Option<InteractiveRect>,
     /// 上报 `content_bounds` 时的布局基准；布局变了旧并集立即失效
-    content_bounds_key: Option<LayoutKey>,
-    passthrough_locked: bool,
-    dragging: bool,
-    menu_open: bool,
+    pub(crate) content_bounds_key: Option<LayoutKey>,
+    pub(crate) passthrough_locked: bool,
+    pub(crate) dragging: bool,
+    pub(crate) menu_open: bool,
     /// 右键菜单面板当前所在的侧向（未展开时为 `None`）
-    menu_panel_side: MenuPanelSide,
+    pub(crate) menu_panel_side: MenuPanelSide,
     /// 为右键菜单额外展开的横向净空（逻辑像素，未展开时为 0）
-    menu_panel_width: f64,
+    pub(crate) menu_panel_width: f64,
     /// 菜单展开时的窗口高度下限（逻辑像素，按屏幕上方可用空间上限收窄；未展开时为 0）
-    menu_panel_min_height: f64,
-    bubble_chat_open: bool,
-    last_cursor_ignored: Option<bool>,
-    game_fullscreen_active: bool,
-    hidden_by_game_compat: bool,
-    settings: AppSettings,
-    revision: u64,
-    llm_revision: u64,
-    load_warning: Option<String>,
+    pub(crate) menu_panel_min_height: f64,
+    pub(crate) bubble_chat_open: bool,
+    pub(crate) last_cursor_ignored: Option<bool>,
+    pub(crate) game_fullscreen_active: bool,
+    pub(crate) hidden_by_game_compat: bool,
+    pub(crate) settings: AppSettings,
+    pub(crate) revision: u64,
+    pub(crate) llm_revision: u64,
+    pub(crate) load_warning: Option<String>,
     /// 设置窗口创建 / 聚焦期间缓冲的目标分区（含按角色动态生成的 `feature:<id>`）
-    pending_settings_section: Option<String>,
+    pub(crate) pending_settings_section: Option<String>,
 }
 
 /// 桌面宠物窗口共享状态（含单一写锁与修订号追踪）
 #[derive(Default)]
 pub struct PetWindowState {
-    write_lock: Mutex<()>,
-    inner: Mutex<PetWindowInner>,
+    pub(crate) write_lock: Mutex<()>,
+    pub(crate) inner: Mutex<PetWindowInner>,
 }
 
 impl PetWindowState {
@@ -327,7 +328,7 @@ fn refresh_main_window_no_activate(app: &AppHandle) {
 }
 
 /// 协调游戏兼容模式状态机：全屏进入/退出、自动隐藏或穿透降层及广播状态事件
-fn reconcile_game_compat_state(
+pub(crate) fn reconcile_game_compat_state(
     app: &AppHandle,
     window: &WebviewWindow,
     fullscreen_detected: bool,
@@ -2714,19 +2715,6 @@ fn system_double_click_ms() -> u32 {
     }
 }
 
-#[cfg(windows)]
-mod win32_input {
-    /// 鼠标左键虚拟键码
-    pub const VK_LBUTTON: i32 = 0x01;
-
-    #[link(name = "user32")]
-    extern "system" {
-        pub fn GetAsyncKeyState(v_key: i32) -> i16;
-        /// 返回系统设置的双击时限（毫秒）
-        pub fn GetDoubleClickTime() -> u32;
-    }
-}
-
 /// 采集宠物所在显示器的当前画面并返回 base64 PNG（允许 `main` 与 `chat` 窗口，且必须在设置中开启「查看屏幕」）
 #[tauri::command]
 async fn capture_pet_screen(
@@ -2782,195 +2770,6 @@ async fn get_pet_display_id(
 
     let target = app.get_webview_window("main").unwrap_or(window);
     screen_capture::current_display_id(&target).map_err(|err| err.to_message())
-}
-
-/// 光标视线跟随事件载荷（`pet:cursor-look`，窗口内逻辑像素坐标）
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct CursorLookPayload {
-    x: f64,
-    y: f64,
-    active: bool,
-}
-
-/// 启动后台鼠标热区与游戏兼容轮询，解决 Windows WebView2 开启穿透后无法收到 mouseenter 的问题
-fn start_cursor_hit_test_loop(app: AppHandle) {
-    std::thread::spawn(move || {
-        let mut loop_tick: u32 = 0;
-        // 视线跟随推送节流：记录上次推送的光标坐标与是否处于窗口附近
-        let mut last_look: Option<(f64, f64)> = None;
-        let mut last_look_active = false;
-        // 窗口尺寸与缩放因子变化很少：按周期缓存，避免每次轮询都重复查询
-        let mut cached_scale: f64 = 1.0;
-        let mut cached_logical_size: Option<(f64, f64)> = None;
-
-        loop {
-            std::thread::sleep(Duration::from_millis(60));
-
-            if APP_EXITING.load(Ordering::SeqCst) {
-                break;
-            }
-            if SETTINGS_WINDOW_OPENING.load(Ordering::SeqCst)
-                || CHAT_WINDOW_OPENING.load(Ordering::SeqCst)
-            {
-                continue;
-            }
-
-            let Some(window) = app.get_webview_window("main") else {
-                break;
-            };
-
-            let state = app.state::<PetWindowState>();
-
-            // 约每 900ms 检测一次全屏游戏兼容状态（含隐藏状态恢复，必须在 is_visible 检查前执行）
-            if loop_tick.is_multiple_of(15) {
-                let (compat_mode, game_fullscreen_active, hidden_by_game_compat) = {
-                    let guard = match state.inner.lock() {
-                        Ok(guard) => guard,
-                        Err(poisoned) => poisoned.into_inner(),
-                    };
-                    (
-                        guard.settings.game_compat_mode,
-                        guard.game_fullscreen_active,
-                        guard.hidden_by_game_compat,
-                    )
-                };
-                if compat_mode || game_fullscreen_active || hidden_by_game_compat {
-                    let detected = if compat_mode {
-                        game_compat::detect_fullscreen_game()
-                    } else {
-                        false
-                    };
-                    reconcile_game_compat_state(&app, &window, detected);
-                }
-            } else if loop_tick.is_multiple_of(8) {
-                // 约每 480ms 在 overlay 模式下动态保活置顶层，防止无边框/窗口化游戏切回时压过桌宠
-                let keep_overlay_top = {
-                    let guard = match state.inner.lock() {
-                        Ok(guard) => guard,
-                        Err(poisoned) => poisoned.into_inner(),
-                    };
-                    guard.settings.game_compat_mode
-                        && guard.settings.game_compat_behavior == "overlay"
-                        && !guard.menu_open
-                        && !guard.bubble_chat_open
-                        && (guard.settings.always_on_top || guard.game_fullscreen_active)
-                };
-                if keep_overlay_top && window.is_visible().unwrap_or(false) {
-                    game_compat::ensure_window_above_foreground(&window);
-                }
-            }
-            loop_tick = loop_tick.wrapping_add(1);
-
-            if !window.is_visible().unwrap_or(false) {
-                continue;
-            }
-
-            let (rects, passthrough_locked, dragging, last_ignored, game_compat_passthrough) = {
-                let guard = match state.inner.lock() {
-                    Ok(guard) => guard,
-                    Err(poisoned) => poisoned.into_inner(),
-                };
-                let compat_passthrough = guard.game_fullscreen_active
-                    && guard.settings.game_compat_mode
-                    && (guard.settings.game_compat_behavior == "passthrough"
-                        || guard.settings.game_compat_behavior == "overlay");
-                (
-                    Arc::clone(&guard.rects),
-                    guard.passthrough_locked,
-                    guard.dragging,
-                    guard.last_cursor_ignored,
-                    compat_passthrough,
-                )
-            };
-
-            // 光标位置每轮只取一次：既用于命中检测，也用于向前端推送视线跟随坐标。
-            // 缩放因子与窗口逻辑尺寸每 5 个周期（约 300ms）刷新一次，其余周期复用缓存，
-            // 兼顾气泡聊天展开 / 缩放切换后的准确性，又避免 16 次/秒的重复窗口查询。
-            if cached_logical_size.is_none() || loop_tick.is_multiple_of(5) {
-                if let (Ok(scale), Ok(size)) = (window.scale_factor(), window.inner_size()) {
-                    cached_scale = if scale > 0.0 { scale } else { 1.0 };
-                    cached_logical_size = Some((
-                        f64::from(size.width) / cached_scale,
-                        f64::from(size.height) / cached_scale,
-                    ));
-                }
-            }
-
-            let cursor_local: Option<(f64, f64, f64, f64)> =
-                match (window.cursor_position(), window.inner_position(), cached_logical_size) {
-                    (Ok(cursor), Ok(win_pos), Some((window_w, window_h))) => Some((
-                        (cursor.x - f64::from(win_pos.x)) / cached_scale,
-                        (cursor.y - f64::from(win_pos.y)) / cached_scale,
-                        window_w,
-                        window_h,
-                    )),
-                    _ => None,
-                };
-
-            // 视线跟随：仅当光标处于窗口附近时推送，离开范围时补发一次 active=false 让前端复位
-            if let Some((local_x, local_y, window_w, window_h)) = cursor_local {
-                let margin = 48.0;
-                let active = local_x >= -margin
-                    && local_y >= -margin
-                    && local_x <= window_w + margin
-                    && local_y <= window_h + margin;
-                if active {
-                    let moved = last_look
-                        .map(|(prev_x, prev_y)| {
-                            (prev_x - local_x).abs() >= 1.5 || (prev_y - local_y).abs() >= 1.5
-                        })
-                        .unwrap_or(true);
-                    // 进入范围或位置有变化时才推送，避免光标在屏幕别处移动时产生无意义 IPC
-                    if !last_look_active || moved {
-                        last_look_active = true;
-                        last_look = Some((local_x, local_y));
-                        let _ = window.emit(
-                            "pet:cursor-look",
-                            CursorLookPayload {
-                                x: local_x,
-                                y: local_y,
-                                active: true,
-                            },
-                        );
-                    }
-                } else if last_look_active {
-                    last_look_active = false;
-                    last_look = None;
-                    let _ = window.emit(
-                        "pet:cursor-look",
-                        CursorLookPayload {
-                            x: local_x,
-                            y: local_y,
-                            active: false,
-                        },
-                    );
-                }
-            }
-
-            let should_ignore = if game_compat_passthrough {
-                true
-            } else if dragging {
-                false
-            } else if passthrough_locked {
-                true
-            } else if rects.is_empty() {
-                // 启动初期或窗口尺寸刚变更尚未收到新热区时，保持可交互避免点击丢失
-                false
-            } else if let Some((local_x, local_y, _, _)) = cursor_local {
-                // 前端热区以视口逻辑像素上报，这里与窗口位置同基准换算后判定命中
-                !is_point_in_rects(local_x, local_y, rects.as_slice())
-            } else {
-                false
-            };
-
-            if last_ignored != Some(should_ignore)
-                && window.set_ignore_cursor_events(should_ignore).is_ok()
-            {
-                state.set_last_cursor_ignored(Some(should_ignore));
-            }
-        }
-    });
 }
 
 
