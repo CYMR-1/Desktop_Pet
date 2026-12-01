@@ -11,6 +11,7 @@ pub mod shortcuts;
 mod hit_test;
 mod menu_panel;
 mod motion;
+mod settings_commit;
 mod window_size;
 mod tray;
 pub mod window_math;
@@ -27,7 +28,12 @@ pub(crate) use motion::reset_pet_position_inner;
 // 尺寸计算与缩放应用迁到 window_size，测试与 menu_panel 仍从 crate 根引用
 pub(crate) use window_size::apply_main_window_scale;
 pub use window_size::compute_main_window_logical_size;
-use tray::{setup_tray, TrayMenuState};
+// 设置提交通道迁到 settings_commit，命令层与托盘仍从 crate 根调用
+pub(crate) use settings_commit::{
+    is_restorable_position, mutate_and_commit_settings, persist_main_window_position,
+    update_settings_and_apply,
+};
+use tray::setup_tray;
 use tauri::{
     AppHandle, Emitter, Manager, PhysicalPosition, Position, State,
     WebviewUrl, WebviewWindow, WebviewWindowBuilder,
@@ -35,7 +41,7 @@ use tauri::{
 use tauri_plugin_autostart::ManagerExt;
 
 use settings::{
-    load_settings_from_disk, resolve_settings_path, save_settings_to_disk, AppSettings,
+    load_settings_from_disk, resolve_settings_path, AppSettings,
     AppSettingsPatch, LlmSettingsUpdate, PetFeatureSettingsUpdate, PublicAppSettings,
     SettingsPayload,
 };
@@ -498,68 +504,6 @@ pub(crate) fn reconcile_game_compat_state(
 }
 
 /// 切换 Windows 系统自启项（仅执行系统副作用，不落盘配置）
-fn set_autostart_enabled(app: &AppHandle, enabled: bool) -> Result<(), String> {
-    let autolaunch = app.autolaunch();
-    if enabled {
-        autolaunch
-            .enable()
-            .map_err(|err| format!("启用开机自启失败: {err}"))
-    } else {
-        autolaunch
-            .disable()
-            .map_err(|err| format!("关闭开机自启失败: {err}"))
-    }
-}
-
-/// 把「Windows 实际自启状态」转成可读文案（读取失败时如实说明未知）
-fn describe_autostart_state(state: Option<bool>) -> &'static str {
-    match state {
-        Some(true) => "已启用",
-        Some(false) => "已关闭",
-        None => "未知（读取失败）",
-    }
-}
-
-/// 先切换系统开机自启、再落盘配置；落盘失败时把系统自启补偿回原状态
-///
-/// 顺序问题：反过来的话「配置写失败 + 自启已切换」会让内存/磁盘停在旧值，
-/// 而 Windows 自启已经变了，开关与实际状态永久不一致。
-/// 抽成闭包参数便于用模拟的写入失败验证启用与禁用两个方向。
-fn commit_autostart_then_save(
-    prev_enabled: bool,
-    next_enabled: bool,
-    apply_autostart: &mut dyn FnMut(bool) -> Result<(), String>,
-    save_settings: &mut dyn FnMut() -> Result<(), String>,
-    read_actual: &dyn Fn() -> Option<bool>,
-) -> Result<bool, String> {
-    let autostart_changed = prev_enabled != next_enabled;
-    if autostart_changed {
-        // 自启本身失败时配置一律不落盘，保持三者一致
-        apply_autostart(next_enabled)?;
-    }
-
-    if let Err(save_err) = save_settings() {
-        if !autostart_changed {
-            return Err(save_err);
-        }
-        return match apply_autostart(prev_enabled) {
-            Ok(()) => Err(format!(
-                "保存设置失败：{save_err}；已把开机自启恢复为原来的「{}」",
-                describe_autostart_state(Some(prev_enabled))
-            )),
-            Err(revert_err) => Err(format!(
-                "保存设置失败：{save_err}；开机自启已切换为「{}」，但恢复原状态失败（{revert_err}）。Windows 当前实际状态：{}，请重新设置该开关后重试",
-                describe_autostart_state(Some(next_enabled)),
-                describe_autostart_state(read_actual())
-            )),
-        };
-    }
-
-    Ok(autostart_changed)
-}
-
-/// 位置追踪日志：仅在设置 `PET_POS_TRACE` 环境变量（指向日志文件）时写盘
-///
 /// 用于排查「角色自行漂移」这类只在真机上复现的问题：每次窗口夹紧、漫步、落盘与
 /// 恢复都会记录完整的坐标输入输出。未设置环境变量时只做一次读取，零副作用。
 pub(crate) fn pos_trace(tag: &str, message: &str) {
@@ -749,243 +693,6 @@ pub(crate) fn clamp_window_position_inner(window: &WebviewWindow) -> Result<(), 
     }
 
     Ok(())
-}
-
-
-/// 在单一写入互斥锁保护下更新配置、原子落盘、同步托盘/快捷键并广播脱敏配置
-fn mutate_and_commit_settings<F>(
-    app: &AppHandle,
-    mutator: F,
-) -> Result<PublicAppSettings, String>
-where
-    F: FnOnce(&AppSettings) -> Result<AppSettings, String>,
-{
-    let state = app.state::<PetWindowState>();
-    let _write_guard = match state.write_lock.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-
-    let prev_settings = {
-        let guard = match state.inner.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        guard.settings.clone()
-    };
-
-    let candidate = mutator(&prev_settings)?;
-    let sanitized = candidate.sanitized();
-
-    // 先做可回滚的系统副作用（开机自启），再原子落盘；落盘失败会把自启补偿回原状态，
-    // 绝不能出现「前端提示保存失败，但 Windows 自启已经切换」的不一致。
-    commit_autostart_then_save(
-        prev_settings.auto_start,
-        sanitized.auto_start,
-        &mut |enabled| set_autostart_enabled(app, enabled),
-        &mut || save_settings_to_disk(app, &sanitized),
-        &|| app.autolaunch().is_enabled().ok(),
-    )?;
-
-    let llm_changed = sanitized.llm != prev_settings.llm;
-    let shortcuts_changed = sanitized.shortcuts != prev_settings.shortcuts;
-    let game_compat_changed = sanitized.game_compat_mode != prev_settings.game_compat_mode
-        || sanitized.game_compat_behavior != prev_settings.game_compat_behavior;
-    let prev_scale = prev_settings.scale;
-
-    let (bubble_chat_open, game_fullscreen_active, public_settings) = {
-        let mut guard = match state.inner.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        guard.revision = guard.revision.saturating_add(1);
-        if llm_changed {
-            guard.llm_revision = guard.revision;
-        }
-        guard.settings = sanitized.clone();
-        guard.passthrough_locked = sanitized.passthrough_locked;
-        (
-            guard.bubble_chat_open,
-            guard.game_fullscreen_active,
-            sanitized.to_public(guard.revision),
-        )
-    };
-
-    if let Some(tray_state) = app.try_state::<TrayMenuState>() {
-        let _ = tray_state
-            .always_on_top_item
-            .set_checked(sanitized.always_on_top);
-        let _ = tray_state
-            .passthrough_item
-            .set_checked(sanitized.passthrough_locked);
-        let _ = tray_state
-            .lock_position_item
-            .set_checked(sanitized.lock_position);
-        let _ = tray_state
-            .auto_walk_item
-            .set_checked(sanitized.auto_walk_enabled);
-        for (id, item) in &tray_state.pet_items {
-            let _ = item.set_checked(id == &sanitized.pet_id);
-        }
-    }
-
-    if let Some(tray) = app.tray_by_id("main-tray") {
-        let tooltip = catalog::tray_tooltip_for_pet(&sanitized.pet_id);
-        let _ = tray.set_tooltip(Some(tooltip));
-    }
-
-    if let Some(window) = app.get_webview_window("main") {
-        let compat_passthrough_active = game_fullscreen_active
-            && sanitized.game_compat_mode
-            && sanitized.game_compat_behavior == "passthrough";
-        let compat_overlay_active = game_fullscreen_active
-            && sanitized.game_compat_mode
-            && sanitized.game_compat_behavior == "overlay";
-        if !compat_passthrough_active {
-            let _ = window.set_always_on_top(compat_overlay_active || sanitized.always_on_top);
-        }
-        if (prev_scale - sanitized.scale).abs() > f64::EPSILON {
-            apply_main_window_scale(&window, sanitized.scale, bubble_chat_open);
-        }
-        if game_compat_changed {
-            let detected = if sanitized.game_compat_mode {
-                game_compat::detect_fullscreen_game()
-            } else {
-                false
-            };
-            reconcile_game_compat_state(app, &window, detected);
-        } else {
-            refresh_main_window_no_activate(app);
-        }
-    }
-
-    if shortcuts_changed {
-        shortcuts::sync_shortcuts(app, &sanitized.shortcuts);
-    }
-
-    let _ = app.emit("pet:settings-changed", &public_settings);
-    Ok(public_settings)
-}
-
-/// 基于当前内存配置更新指定字段、持久化到磁盘并应用到运行期
-pub(crate) fn update_settings_and_apply<F>(
-    app: &AppHandle,
-    mutator: F,
-) -> Result<PublicAppSettings, String>
-where
-    F: FnOnce(&mut AppSettings),
-{
-    mutate_and_commit_settings(app, |prev| {
-        let mut next = prev.clone();
-        mutator(&mut next);
-        Ok(next)
-    })
-}
-
-/// 判断某物理坐标是否值得持久化 / 恢复
-///
-/// 两条硬性条件：
-/// 1. 排除 Windows 最小化窗口的 (-32000, -32000) 占位坐标；
-/// 2. 窗口必须与某个显示器工作区有至少 32×32 的可见交集，
-///    避免把「已经跑到屏幕外」的坐标存下来、下次启动再被夹紧到左上角。
-fn is_restorable_position(window: &WebviewWindow, x: i32, y: i32) -> bool {
-    const MINIMIZED_PLACEHOLDER: i32 = -30_000;
-    const MIN_VISIBLE_OVERLAP: i64 = 32;
-
-    if x <= MINIMIZED_PLACEHOLDER || y <= MINIMIZED_PLACEHOLDER {
-        return false;
-    }
-
-    let (window_w, window_h) = window
-        .outer_size()
-        .map(|size| (size.width.max(1), size.height.max(1)))
-        .unwrap_or((1, 1));
-    let Ok(monitors) = window.available_monitors() else {
-        return false;
-    };
-
-    monitors.iter().any(|monitor| {
-        let area = monitor.work_area();
-        let area_left = i64::from(area.position.x);
-        let area_top = i64::from(area.position.y);
-        let area_right = area_left + i64::from(area.size.width);
-        let area_bottom = area_top + i64::from(area.size.height);
-
-        let left = i64::from(x).max(area_left);
-        let top = i64::from(y).max(area_top);
-        let right = (i64::from(x) + i64::from(window_w)).min(area_right);
-        let bottom = (i64::from(y) + i64::from(window_h)).min(area_bottom);
-
-        right - left >= MIN_VISIBLE_OVERLAP && bottom - top >= MIN_VISIBLE_OVERLAP
-    })
-}
-
-/// 记录主窗口当前物理位置到配置（在 remember_position 开启时调用，串行加锁防止覆盖并发保存）
-///
-/// 只记录「真实可见且落在工作区内」的坐标：窗口最小化时 Windows 会把窗口挪到
-/// (-32000, -32000) 这类占位坐标，若照单全收，下次启动就会把宠物恢复到屏幕外、
-/// 再被夹紧逻辑拽到左上角——这正是「重启后角色跑到左上角」的典型成因。
-pub(crate) fn persist_main_window_position(app: &AppHandle, window: &WebviewWindow) {
-    let Ok(pos) = window.outer_position() else {
-        return;
-    };
-    if !is_restorable_position(window, pos.x, pos.y) {
-        pos_trace(
-            "persist-skipped",
-            &format!("rejected pos=({},{})", pos.x, pos.y),
-        );
-        return;
-    }
-
-    let state = app.state::<PetWindowState>();
-    // 用 try_lock 而不是 lock：设置保存路径（mutate_and_commit_settings）持有写锁期间
-    // 可能间接走到这里（夹紧 → 归位 → 落盘），std 的 Mutex 不可重入，同线程二次加锁会永久卡死。
-    // 坐标落盘本身是尽力而为，拿不到锁就跳过，下一次拖拽 / 漫步结束会再落一次。
-    let _write_guard = match state.write_lock.try_lock() {
-        Ok(guard) => guard,
-        Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-        Err(std::sync::TryLockError::WouldBlock) => {
-            pos_trace(
-                "persist-skipped",
-                "write lock busy (可能是设置保存路径持有的写锁)",
-            );
-            return;
-        }
-    };
-
-    let candidate = {
-        let guard = match state.inner.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        // 气泡聊天与右键菜单展开期间窗口会临时延展，跳过坐标落盘以免污染常态位置
-        if !guard.settings.remember_position
-            || guard.bubble_chat_open
-            || guard.menu_panel_width > 0.0
-        {
-            return;
-        }
-        if guard.settings.last_x == Some(pos.x) && guard.settings.last_y == Some(pos.y) {
-            return;
-        }
-        let mut next = guard.settings.clone();
-        next.last_x = Some(pos.x);
-        next.last_y = Some(pos.y);
-        next
-    };
-
-    if save_settings_to_disk(app, &candidate).is_ok() {
-        let public = {
-            let mut guard = match state.inner.lock() {
-                Ok(guard) => guard,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            guard.revision = guard.revision.saturating_add(1);
-            guard.settings = candidate.clone();
-            candidate.to_public(guard.revision)
-        };
-        let _ = app.emit("pet:settings-changed", &public);
-    }
 }
 
 /// 统一安全退出整个应用：停止后台轮询线程、销毁所有窗口并退出进程
@@ -1922,6 +1629,7 @@ mod tests {
     };
     use crate::catalog;
     use crate::settings::AppSettings;
+    use crate::settings_commit::commit_autostart_then_save;
     use crate::window_math::InteractiveRect;
     use std::sync::Arc;
 
@@ -2118,7 +1826,7 @@ mod tests {
     fn autostart_save_failure_reverts_both_directions() {
         // 启用方向：自启先打开，落盘失败后必须再关回原状态
         let mut applied: Vec<bool> = Vec::new();
-        let err = super::commit_autostart_then_save(
+        let err = commit_autostart_then_save(
             false,
             true,
             &mut |enabled| {
@@ -2135,7 +1843,7 @@ mod tests {
 
         // 禁用方向：自启先关闭，落盘失败后必须再打开
         let mut applied: Vec<bool> = Vec::new();
-        let err = super::commit_autostart_then_save(
+        let err = commit_autostart_then_save(
             true,
             false,
             &mut |enabled| {
@@ -2153,7 +1861,7 @@ mod tests {
     #[test]
     fn autostart_compensation_failure_reports_actual_windows_state() {
         let mut call = 0;
-        let err = super::commit_autostart_then_save(
+        let err = commit_autostart_then_save(
             false,
             true,
             &mut |_enabled| {
@@ -2178,7 +1886,7 @@ mod tests {
     fn autostart_unchanged_skips_system_and_save_failure_is_plain() {
         // 自启没有变化：不调用系统接口，落盘失败原样返回
         let mut applied: Vec<bool> = Vec::new();
-        let err = super::commit_autostart_then_save(
+        let err = commit_autostart_then_save(
             true,
             true,
             &mut |enabled| {
@@ -2194,7 +1902,7 @@ mod tests {
 
         // 正常路径：先应用自启、再落盘
         let mut applied: Vec<bool> = Vec::new();
-        let changed = super::commit_autostart_then_save(
+        let changed = commit_autostart_then_save(
             false,
             true,
             &mut |enabled| {
@@ -2210,7 +1918,7 @@ mod tests {
 
         // 应用自启失败时绝不落盘
         let mut saved = false;
-        let err = super::commit_autostart_then_save(
+        let err = commit_autostart_then_save(
             false,
             true,
             &mut |_enabled| Err("启用开机自启失败: 拒绝访问".to_string()),
