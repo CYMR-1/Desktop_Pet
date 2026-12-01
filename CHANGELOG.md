@@ -4,8 +4,13 @@
 
 ## [Unreleased]
 
+（暂无）
+
+## [v0.13.0] - 2026-12-01
+
 ### Added
-- **端到端验证脚本**：新增 `scripts/verify/cdp-e2e.mjs`（零依赖 CDP 客户端，仅用 Node 内置 WebSocket）。无头浏览器场景验证设置页九个分区渲染、专属分区显隐与开关落盘；`feature-isolation` 场景验证完整隔离闭环（改 → 切角色分区消失 → 切回恢复）；`real-runtime` 场景连真实 WebView2 验证 IPC 契约。新增 `DESKTOP_PET_WEBVIEW_ARGS` 环境变量，让设置/对话窗口与主窗口使用一致的 WebView2 参数（默认关闭，不影响正常使用）。- **「查看屏幕」授权收回后端**：新增 `src-tauri/src/screen_view.rs`，把「本轮是否为明确的查看屏幕请求」的判定规则（屏幕指代 + 查看动作 + 否定词 / 引用块 / 过去时 / 粘贴内容 / 配置意图）在后端复刻一份，并与 `src/core/screenView.test.ts` 逐条对齐（新增 5 个 Rust 单测）。`capture_pet_screen` 与 `get_pet_display_id` 必须携带本轮用户消息原文（`requestText`）由后端复核——只靠前端把关不足以保护敏感能力。
+- **端到端验证脚本**：新增 `scripts/verify/cdp-e2e.mjs`（零依赖 CDP 客户端，仅用 Node 内置 WebSocket）。无头浏览器场景验证设置页九个分区渲染、专属分区显隐与开关落盘；`feature-isolation` 场景验证完整隔离闭环（改 → 切角色分区消失 → 切回恢复）；`real-runtime` 场景连真实 WebView2 验证 IPC 契约。新增 `DESKTOP_PET_WEBVIEW_ARGS` 环境变量，让设置/对话窗口与主窗口使用一致的 WebView2 参数（默认关闭，不影响正常使用）。
+- **「查看屏幕」授权收回后端**：新增 `src-tauri/src/screen_view.rs`，把「本轮是否为明确的查看屏幕请求」的判定规则（屏幕指代 + 查看动作 + 否定词 / 引用块 / 过去时 / 粘贴内容 / 配置意图）在后端复刻一份，并与 `src/core/screenView.test.ts` 逐条对齐（新增 5 个 Rust 单测）。`capture_pet_screen` 与 `get_pet_display_id` 必须携带本轮用户消息原文（`requestText`）由后端复核——只靠前端把关不足以保护敏感能力。
 - **发送边界三重校验**：`enforce_screen_view_authorization` 扩展为①开关仍开启；②末条用户消息本身是明确的查看请求；③图片只能挂在末条用户消息上。
 - **角色目录单源校验**：新增命令 `get_pet_catalog_version`，启动时比对后端生效目录版本与编译进包的 `CATALOG_VERSION`，不一致即停用角色专属功能并给出提示。
 - **角色专属功能与专属设置域**：新增 `petSettings` 式的按角色隔离配置，存储结构为 `petFeatures.<petId>.<featureId>.<字段>`。归属由 `petCatalog.json` 里每个角色新声明的 `features` 数组决定，字段契约由新增模块 `src-tauri/src/pet_features.rs` 的静态注册表（`FieldKind` / `FeatureFieldSpec` / `PET_FEATURE_SPECS`）描述，界面由新增模块 `src/core/petFeatures.ts`（`PET_FEATURE_DESCRIPTORS`）描述。三者任一缺失，功能都不会出现在设置页，也不会被写入。
@@ -15,7 +20,7 @@
 - 像素形态的自动变身与自动起飞从「无用户设置、只由运行期状态硬推」改为可配置；用户偏好（`autoTransformEnabled` / `autoFlyEnabled`）与运行期时机约束（`enableFormAutonomy`：菜单 / 气泡聊天 / 游戏兼容期间不抢跑）刻意分开建模，互不覆盖。
 
 ### Changed
-- **人设提示词改为按角色隔离**（`schemaVersion` 2 → 3）：原全局 `llm.systemPrompt` 迁移为 `petSystemPrompts.<petId>`，缺省回落到目录里的官方人设；只有「与当前角色官方人设不同」的自定义内容会被迁移到该角色名下。切换角色时不再搬运提示词，也不会把 A 的自定义人设带到 B 身上。保存人设时按 `expectedPetId` 写入编辑发起时的那个角色。
+- **结构性重构（行为零变化）**：`src-tauri/src/lib.rs` 3653 → 1003 行，按域拆成 `motion` / `position` / `window_size` / `settings_commit` / `settings_commands` / `window_lifecycle` / `hit_test` / `menu_panel` / `rects` / `interaction_commands` / `tray` / `pet_features` 共 12 个模块；`SettingsWindow.tsx` 2546 → 1510 行，八个公共分区 + 专属功能分区拆成独立面板组件；`App.tsx` 抽出 `overlayLayout` / `petTiming` / `useCursorLook` / `useProactiveChat` / `useBubbleChatMirror`。- **人设提示词改为按角色隔离**（`schemaVersion` 2 → 3）：原全局 `llm.systemPrompt` 迁移为 `petSystemPrompts.<petId>`，缺省回落到目录里的官方人设；只有「与当前角色官方人设不同」的自定义内容会被迁移到该角色名下。切换角色时不再搬运提示词，也不会把 A 的自定义人设带到 B 身上。保存人设时按 `expectedPetId` 写入编辑发起时的那个角色。
 - 配置结构加入兼容保护：`AppSettings` 通过 `#[serde(flatten)]` 保留本版本不认识的持久化字段，降级安装不再静默丢失配置；按角色隔离的设置域对已知字段夹紧、对未知功能与未知字段原样保留。
 - `normalize_settings_section` 返回值由 `Option<&'static str>` 改为 `Option<String>`，以容纳动态生成的 `feature:<id>` 分区；`pending_settings_section` 同步改为 `String`。
 - 删除已随人设按角色隔离而不必要的 `resolve_system_prompt_on_pet_change`（含其单测），切角路径不再搬运提示词。
@@ -24,6 +29,9 @@
 - 移除「全局只有一份系统提示词」的隐式契约：它曾让「角色专属人设」实际表现为「角色默认值 + 全局自定义覆盖」，是把角色专属设置塞进全局结构时会踩的同一个坑。
 
 ### Fixed
+- **浏览器预览的角色专属设置形状错位**：预览持久化拆成两层——`petFeaturesByPet` 按角色嵌套存、`petFeatures` 只放当前角色投影（与后端 `to_public` 形状一致）；通用设置写入不再触碰功能存储，切角后按新角色重新投影。修复「切换开关后回读不生效」与「切角时把 A 的设置写到 B 名下」。
+- **重置人设写错角色**：人设「重置」原先取**当前选中角色**的官方文案，而保存按**草稿归属角色**写入，导致「编辑 A → 托盘切 B → 点重置」会把 B 的人设写成 A 的自定义人设；现改为取草稿归属角色的官方文案。
+- **查看屏幕授权只靠前端把关**：`capture_pet_screen` / `get_pet_display_id` 现要求携带本轮用户消息原文，由 Rust 复核；发送边界增加「末条用户消息必须是明确请求」「图片只能挂在末条用户消息上」两条规则。
 - **切角被防抖覆盖**：设置窗口的角色切换原先走 120ms 合并队列，期间若从托盘切角，队列里的旧 `petId` 会把新值覆盖回去；现在 `petId` 补丁立即提交（`schedulePatchSave` 的 `immediate` 分支）。
 
 ## [v0.12.0] - 2026-12-01
@@ -302,4 +310,3 @@
 
 ### Changed
 - 更新胡桃与奥黛塔 12 张高清透明 PNG 贴图，并同步刷新 `src-tauri/icons/` 跨平台应用图标。
-

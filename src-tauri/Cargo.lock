@@ -790,7 +790,7 @@ dependencies = [
 
 [[package]]
 name = "desktop-pet"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "image",
  "regex",
