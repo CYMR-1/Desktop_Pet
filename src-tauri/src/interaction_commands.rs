@@ -6,6 +6,7 @@
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 
 use crate::game_compat;
+use crate::catalog;
 use crate::screen_capture;
 use crate::screen_view;
 use crate::hit_test::win32_input;
@@ -133,6 +134,17 @@ fn ensure_screen_view_allowed(state: &PetWindowState, request_text: &str) -> Res
         return Err("当前这条消息不是在明确要求查看屏幕，已拒绝采集".to_string());
     }
     Ok(())
+}
+
+/// 返回后端当前生效的角色目录版本号
+///
+/// 前端用它与编译进包的目录版本比对：不一致说明安装目录里的
+/// `resources/petCatalog.json` 被替换或混入了别的版本，此时两端对角色的认知会分叉，
+/// 依赖目录的能力（角色专属功能、官方人设）应停用而不是继续猜测。
+#[tauri::command]
+pub(crate) fn get_pet_catalog_version(window: WebviewWindow) -> Result<u32, String> {
+    ensure_window_label(&window, &["main", "settings", "chat"])?;
+    Ok(catalog::catalog_version())
 }
 
 /// 采集宠物所在显示器的当前画面并返回 base64 PNG

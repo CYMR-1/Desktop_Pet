@@ -684,7 +684,8 @@ pub fn run() {
             interaction_commands::is_primary_mouse_button_down,
             interaction_commands::get_double_click_time,
             interaction_commands::capture_pet_screen,
-            interaction_commands::get_pet_display_id
+            interaction_commands::get_pet_display_id,
+            interaction_commands::get_pet_catalog_version
         ])
         .run(tauri::generate_context!())
         .expect("运行 Desktop Pet 时发生错误");

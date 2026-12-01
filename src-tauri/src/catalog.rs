@@ -125,6 +125,15 @@ pub fn default_pet_id() -> &'static str {
         .unwrap_or(catalog.default_pet_id.as_str())
 }
 
+/// 返回当前生效目录的版本号
+///
+/// 前端把同一份目录编译进包里，运行期后端可能读到被替换过的外置目录。
+/// 两端版本不一致时说明「界面认识的目录」和「后端实际用的目录」不是同一份，
+/// 前端据此禁用依赖目录的功能并给出提示，而不是各说各话。
+pub fn catalog_version() -> u32 {
+    pet_catalog().catalog_version
+}
+
 /// 判断给定宠物 ID 是否存在于目录中
 pub fn is_valid_pet_id(pet_id: &str) -> bool {
     pet_catalog().pets.iter().any(|pet| pet.id == pet_id)

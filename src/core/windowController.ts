@@ -310,6 +310,19 @@ export async function togglePetVisibility(): Promise<boolean> {
   return invoke<boolean>("toggle_pet_visibility");
 }
 
+/** 查询后端当前生效的角色目录版本号（失败返回 null，调用方据此跳过一致性校验） */
+export async function getPetCatalogVersion(): Promise<number | null> {
+  if (!isTauriRuntime()) {
+    return null;
+  }
+  try {
+    const version = await invoke<number>("get_pet_catalog_version");
+    return typeof version === "number" && Number.isFinite(version) ? version : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * 采集宠物当前所在显示器画面（主窗口与独立对话窗口均可调用）
  * 返回 base64 编码的 PNG 与画面尺寸，用于驱动 AI「查看屏幕」多模态问答

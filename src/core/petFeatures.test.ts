@@ -8,8 +8,10 @@ import {
   getPetFeatureDescriptors,
   getPetFeatureValues,
   getVisibleSettingsNavItems,
+  setCatalogConsistent,
   isPetFeatureSection,
   isSettingsSectionVisible,
+  isCatalogConsistent,
   isValidSettingsSection,
   resolveVisibleSettingsSection,
 } from "./petFeatures";
@@ -126,5 +128,27 @@ describe("角色专属设置取值", () => {
 
     // 未登记的功能直接给兜底值
     expect(getPetFeatureBoolean({ petFeatures: {} }, "unknown", "autoFly", true)).toBe(true);
+  });
+});
+
+describe("角色目录一致性闸门", () => {
+  it("目录版本不一致时停用角色专属功能，并在恢复一致后重新可用", () => {
+    const aemeath = getPetProfile("aemeath");
+    expect(isCatalogConsistent()).toBe(true);
+    expect(getPetFeatureDescriptors(aemeath)).toHaveLength(1);
+
+    // 后端外置目录与编译进包的版本不一致：宁可停用，也不让界面与后端各说各话
+    setCatalogConsistent(false);
+    try {
+      expect(isCatalogConsistent()).toBe(false);
+      expect(getPetFeatureDescriptors(aemeath)).toHaveLength(0);
+      expect(isSettingsSectionVisible("feature:pixel-form", aemeath)).toBe(false);
+      const navIds = getVisibleSettingsNavItems(aemeath).map((item) => item.id);
+      expect(navIds).not.toContain("feature:pixel-form");
+    } finally {
+      setCatalogConsistent(true);
+    }
+
+    expect(getPetFeatureDescriptors(aemeath)).toHaveLength(1);
   });
 });

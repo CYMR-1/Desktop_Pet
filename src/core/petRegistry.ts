@@ -40,6 +40,9 @@ interface RawPetCatalog {
 
 const catalog = rawCatalog as RawPetCatalog;
 
+/** 编译进包的角色目录版本号（与后端运行期目录比对用） */
+export const CATALOG_VERSION: number = catalog.catalogVersion;
+
 /** 按 order 升序排列的宠物分类列表 */
 export const PET_CATEGORIES: PetCategory[] = [...catalog.categories].sort(
   (a, b) => a.order - b.order

@@ -17,8 +17,9 @@ import {
   resolveRenderAsset,
   shouldFlipForDock,
   shouldFlipForWalk,
+  CATALOG_VERSION,
 } from "./core/petRegistry";
-import { getPetFeatureBoolean } from "./core/petFeatures";
+import { getPetFeatureBoolean, setCatalogConsistent } from "./core/petFeatures";
 import { useCursorLook } from "./core/useCursorLook";
 import { useProactiveChat } from "./core/useProactiveChat";
 import { useBubbleChatMirror, type ActiveBubbleChatRequest } from "./core/useBubbleChatMirror";
@@ -68,6 +69,7 @@ import {
 } from "./core/types";
 import { usePetStateMachine } from "./core/usePetStateMachine";
 import {
+  getPetCatalogVersion,
   cancelLlmChat,
   clampWindowPosition,
   exitApp,
@@ -470,6 +472,25 @@ export function App() {
   }, []);
 
   useCursorLook({ petRef, petState: state });
+
+  // 目录单源校验：后端外置目录与编译进包的目录版本不一致时，停用依赖目录的能力
+  // （角色专属功能、官方人设），避免「界面能点、后端拒绝」的错配。
+  useEffect(() => {
+    let cancelled = false;
+    void getPetCatalogVersion().then((version) => {
+      if (cancelled || version === null || version === CATALOG_VERSION) {
+        return;
+      }
+      setCatalogConsistent(false);
+      setBubbleErrorText(
+        `本机角色目录版本 v${version} 与应用内置版本 v${CATALOG_VERSION} 不一致，` +
+          "角色专属功能已停用；请重新安装应用或同步 resources/petCatalog.json"
+      );
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // 从托盘隐藏后重新显示时刷新空闲计时：避免一显示就立刻冒泡
   useEffect(() => {

@@ -79,6 +79,25 @@ export const PET_FEATURE_DEFAULT_VALUES: Record<string, Record<string, unknown>>
   },
 };
 
+/**
+ * 角色目录一致性
+ *
+ * 前端把目录编译进包，后端运行期可能读到被替换过的外置目录。两端版本不一致时，
+ * 「界面认识的角色」与「后端校验的角色」不是同一份，角色专属功能会出现
+ * 「界面能点、后端拒绝写入」的错配。此时统一停用这些功能并给出可诊断提示。
+ */
+let catalogConsistent = true;
+
+/** 由启动校验写入目录一致性结果 */
+export function setCatalogConsistent(consistent: boolean): void {
+  catalogConsistent = consistent;
+}
+
+/** 当前目录是否与后端生效目录一致 */
+export function isCatalogConsistent(): boolean {
+  return catalogConsistent;
+}
+
 /** 判断分区标识是否为角色专属功能分区 */
 export function isPetFeatureSection(
   section: SettingsSection | string
@@ -121,6 +140,10 @@ export function isValidSettingsSection(
  * 三重过滤：目录声明 + 前端已登记 + 运行时素材齐备。
  */
 export function getPetFeatureDescriptors(profile: PetProfile): PetFeatureDescriptor[] {
+  // 目录版本不一致时一律不暴露专属功能：这时前端与后端对「谁拥有哪个功能」的认知可能不同
+  if (!catalogConsistent) {
+    return [];
+  }
   const declared = new Set(profile.featureIds ?? []);
   return PET_FEATURE_DESCRIPTORS.filter(
     (descriptor) =>
