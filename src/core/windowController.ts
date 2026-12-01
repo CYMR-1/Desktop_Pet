@@ -89,6 +89,66 @@ function sanitizePreviewGameCompatBehavior(raw: unknown): GameCompatBehavior {
   return "overlay";
 }
 
+/**
+ * 浏览器预览的「按角色嵌套」存储：`petId → featureId → 字段表`
+ *
+ * 真机的角色专属设置由后端持久化，`to_public` 只投影**当前角色**的扁平切片。
+ * 预览要同时做到两件事：①界面读到的形状与真机一致（扁平切片）；②切换角色时
+ * 各自的设置不互相覆盖（必须按角色分开存）。因此持久化用嵌套结构，读的时候再投影。
+ */
+type PreviewPetFeaturesByPet = Record<string, Record<string, Record<string, unknown>>>;
+
+/** 预览存储里嵌套结构所在键（与 AppSettings 契约分开，避免污染设置形状） */
+const PREVIEW_PET_FEATURES_KEY = "petFeaturesByPet";
+
+function readPreviewPetFeaturesByPet(): PreviewPetFeaturesByPet {
+  if (typeof window === "undefined") {
+    return {};
+  }
+  try {
+    const raw = window.localStorage.getItem(LOCAL_PREVIEW_STORAGE_KEY);
+    if (!raw) {
+      return {};
+    }
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const stored = parsed[PREVIEW_PET_FEATURES_KEY];
+    if (stored && typeof stored === "object" && !Array.isArray(stored)) {
+      return stored as PreviewPetFeaturesByPet;
+    }
+    return {};
+  } catch {
+    return {};
+  }
+}
+
+/** 把嵌套存储投影成后端 `to_public` 的形状：只给当前角色那一片 */
+function projectPreviewPetFeatures(
+  byPet: PreviewPetFeaturesByPet,
+  petId: string | undefined
+): Record<string, Record<string, unknown>> {
+  if (!petId) {
+    return {};
+  }
+  const slice = byPet[petId];
+  if (!slice || typeof slice !== "object") {
+    return {};
+  }
+  return slice;
+}
+
+/** 把某个角色的功能设置写进嵌套存储（返回新对象，不改原对象） */
+function withPreviewPetFeature(
+  byPet: PreviewPetFeaturesByPet,
+  petId: string,
+  featureId: string,
+  patch: Record<string, unknown>
+): PreviewPetFeaturesByPet {
+  const next: PreviewPetFeaturesByPet = { ...byPet };
+  const petSlice = { ...(next[petId] ?? {}) };
+  petSlice[featureId] = { ...(petSlice[featureId] ?? {}), ...patch };
+  next[petId] = petSlice;
+  return next;
+}
 function readLocalPreviewSettings(): AppSettings {
   if (typeof window === "undefined") {
     return DEFAULT_APP_SETTINGS;
@@ -102,6 +162,8 @@ function readLocalPreviewSettings(): AppSettings {
     return {
       ...DEFAULT_APP_SETTINGS,
       ...parsed,
+      // 嵌套存储负责「按角色分开存」，投影负责「让界面看到与真机一致的扁平切片」
+      petFeatures: projectPreviewPetFeatures(readPreviewPetFeaturesByPet(), parsed.petId),
       revision:
         typeof parsed.revision === "number" && Number.isFinite(parsed.revision)
           ? Math.max(0, Math.floor(parsed.revision))
@@ -125,23 +187,34 @@ function readLocalPreviewSettings(): AppSettings {
   }
 }
 
-function writeLocalPreviewSettings(settings: AppSettings): void {
+function persistPreviewSettings(settings: AppSettings, byPet: PreviewPetFeaturesByPet): void {
   if (typeof window === "undefined") {
     return;
   }
   try {
     const sanitized: AppSettings = {
       ...settings,
+      // 界面上承载的永远是当前角色的扁平切片，嵌套结构单独存
+      petFeatures: projectPreviewPetFeatures(byPet, settings.petId),
       gameCompatMode: Boolean(settings.gameCompatMode),
       gameCompatBehavior: sanitizePreviewGameCompatBehavior(settings.gameCompatBehavior),
       llm: sanitizePreviewLlmSettings(settings.llm),
     };
-    window.localStorage.setItem(LOCAL_PREVIEW_STORAGE_KEY, JSON.stringify(sanitized));
+    window.localStorage.setItem(
+      LOCAL_PREVIEW_STORAGE_KEY,
+      JSON.stringify({ ...sanitized, [PREVIEW_PET_FEATURES_KEY]: byPet })
+    );
   } catch {
     // 浏览器预览环境忽略存储受限错误
   }
 }
 
+function writeLocalPreviewSettings(settings: AppSettings): void {
+  // 注意：这里**不写**功能存储。通用设置写入（含切换角色）时，`settings.petFeatures`
+  // 仍是上一个角色的投影，若按新的 `petId` 归属就会把 A 的设置写到 B 名下。
+  // 角色专属设置只允许经 `patchPetFeatureSettings` 按显式 owner 写入。
+  persistPreviewSettings(settings, readPreviewPetFeaturesByPet());
+}
 /** 启动原生无边框窗口拖拽 */
 export async function startWindowDragging(): Promise<void> {
   if (!isTauriRuntime()) {
@@ -620,9 +693,16 @@ export async function getSettings(): Promise<SettingsPayload> {
 export async function patchSettings(patch: AppSettingsPatch): Promise<AppSettings> {
   if (!isTauriRuntime()) {
     const current = readLocalPreviewSettings();
+    const nextPetId = patch.petId ?? current.petId;
     const next: AppSettings = {
       ...current,
       ...patch,
+      // 切角后必须按新角色重新投影：`current.petFeatures` 仍是上一个角色的切片，
+      // 直接沿用会让界面显示成「别人的设置」（真机由后端投影，不会出现这个问题）
+      petFeatures:
+        patch.petId === undefined
+          ? current.petFeatures
+          : projectPreviewPetFeatures(readPreviewPetFeaturesByPet(), nextPetId),
       shortcuts: patch.shortcuts
         ? {
             enabled: patch.shortcuts.enabled,
@@ -648,20 +728,19 @@ export async function patchPetFeatureSettings(
 ): Promise<AppSettings> {
   if (!isTauriRuntime()) {
     const current = readLocalPreviewSettings();
-    const ownerValues = current.petFeatures?.[update.ownerPetId] ?? {};
-    const featureValues = ownerValues[update.featureId] ?? {};
+    // 归属由 ownerPetId 明确指定（与后端一致）：写进嵌套存储，再投影当前角色的切片
+    const byPet = withPreviewPetFeature(
+      readPreviewPetFeaturesByPet(),
+      update.ownerPetId,
+      update.featureId,
+      update.patch
+    );
     const next: AppSettings = {
       ...current,
-      petFeatures: {
-        ...current.petFeatures,
-        [update.ownerPetId]: {
-          ...ownerValues,
-          [update.featureId]: { ...featureValues, ...update.patch },
-        },
-      },
+      petFeatures: projectPreviewPetFeatures(byPet, current.petId),
       revision: current.revision + 1,
     };
-    writeLocalPreviewSettings(next);
+    persistPreviewSettings(next, byPet);
     return next;
   }
   return invoke<AppSettings>("patch_pet_feature_settings", { update });
