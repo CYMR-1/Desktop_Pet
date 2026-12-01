@@ -2,13 +2,14 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   DEFAULT_PET_ID,
   getDockPhaseDurationMs,
+  getFormTransitionAsset,
   getPetAsset,
   getPetProfile,
   hasDockSegment,
   pickPetLine,
   resolvePetId,
 } from "./petRegistry";
-import type { PetDockPhase, PetId, PetState } from "./types";
+import type { PetDockPhase, PetForm, PetFormPhase, PetId, PetState } from "./types";
 
 const DEFAULT_IDLE_SLEEP_SECONDS = 45;
 const DEFAULT_BUBBLE_DURATION_SECONDS = 3;
@@ -36,6 +37,17 @@ const DOCK_BLINK_MAX_DELAY_MS = 9_000;
  * 因此计时略晚一点也不会看出跳帧；留余量是为了让最后一帧真正绘制出来。
  */
 const DOCK_PHASE_TAIL_MS = 160;
+/** 形态过渡片段的兜底余量：`ended` 事件没按时到达时，最多再等这么久就按成功推进 */
+const FORM_TRANSITION_TAIL_MS = 800;
+/** 人形待机随机多久后自己变成像素形态（毫秒） */
+const PIXEL_SWITCH_MIN_DELAY_MS = 45_000;
+const PIXEL_SWITCH_MAX_DELAY_MS = 110_000;
+/** 像素待机随机多久后自行起飞（毫秒） */
+const PIXEL_TAKEOFF_MIN_DELAY_MS = 8_000;
+const PIXEL_TAKEOFF_MAX_DELAY_MS = 20_000;
+/** 一次像素形态会话持续多久后自动恢复人形（毫秒）：期间可以起飞、落地多次 */
+const PIXEL_SESSION_MIN_MS = 70_000;
+const PIXEL_SESSION_MAX_MS = 150_000;
 
 /** 所有角色共享的待机微动作（每个角色都登记了对应贴图） */
 const SHARED_MICRO_ACTION_STATES: PetState[] = ["yawn", "stretch", "look"];
@@ -68,6 +80,15 @@ export interface PetStateMachineOptions {
    * 避免出现「还没缩回去就已经开始走」的割裂画面。
    */
   onDockExitComplete?: () => void;
+  /**
+   * 请求切换形态（人形 ↔ 像素）时的回调
+   *
+   * 状态机只判断「该不该切」，真正动手前必须先让 App 停掉所有会移动窗口的控制器
+   * （漫步 / 贴边 / 飞行），再由 App 调回 `beginFormTransition` 开始单次播放过渡片段。
+   */
+  onFormSwitchRequest?: (target: PetForm) => void;
+  /** 是否允许宠物随机自主切换形态（人形待机时会自己变成像素形态，反之亦然） */
+  enableFormAutonomy?: boolean;
 }
 
 /** 宠物行为状态机 Hook（完全独立于 UI 与渲染实现） */
@@ -80,11 +101,17 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
     enableAngryReaction = true,
     enableMicroActions = true,
     onDockExitComplete,
+    onFormSwitchRequest,
+    enableFormAutonomy = false,
   } = options;
 
   const resolvedInitialPetId = resolvePetId(initialPetId);
   const [petId, setPetId] = useState<PetId>(resolvedInitialPetId);
   const [state, setState] = useState<PetState>("idle");
+  /** 当前形态（人形 / 像素形态）：与具体动作状态分开建模 */
+  const [form, setForm] = useState<PetForm>("human");
+  /** 形态切换过渡阶段（非 none 时渲染层播放过渡片段） */
+  const [formPhase, setFormPhase] = useState<PetFormPhase>("none");
   /** 贴边停靠的播放阶段（仅在 state === "dock" 时有效） */
   const [dockPhase, setDockPhase] = useState<PetDockPhase>("stay");
   const [bubbleText, setBubbleText] = useState<string | null>(null);
@@ -104,6 +131,32 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
   const dockBlinkTimerRef = useRef<number | null>(null);
   /** 「消失」播完后回待机的回调，实时引用避免闭包过期 */
   const onDockExitCompleteRef = useRef<(() => void) | undefined>(onDockExitComplete);
+  /** 请求切换形态的回调，实时引用避免闭包过期 */
+  const onFormSwitchRequestRef = useRef<((target: PetForm) => void) | undefined>(
+    onFormSwitchRequest
+  );
+  /** 形态与过渡阶段的实时镜像，供定时器与视频回调读取最新值 */
+  const formRef = useRef<PetForm>("human");
+  const formPhaseRef = useRef<PetFormPhase>("none");
+  /**
+   * 过渡片段令牌：每次开始切换 / 换角色 / 中断都会自增，
+   * 旧的视频回调带着旧令牌回来时直接丢弃，绝不会把状态改回去。
+   */
+  const formTokenRef = useRef<number>(0);
+  /** 过渡片段的兜底定时器（`ended` 事件没有按时到达时推进） */
+  const formTimerRef = useRef<number | null>(null);
+  /** 过渡目标形态：`ended` 与兜底定时器共用 */
+  const formTargetRef = useRef<PetForm>("pixel");
+  /** 某个角色的过渡片段加载失败后，本次运行不再反复尝试像素形态 */
+  const pixelFormUnavailableRef = useRef<Set<PetId>>(new Set());
+  /** 随机自主切换形态的排期定时器 */
+  const autoFormTimerRef = useRef<number | null>(null);
+  /** 人形 → 像素形态的截止时间（毫秒时间戳）：漫步穿插不会重置倒计时 */
+  const pixelSwitchDeadlineRef = useRef<number | null>(null);
+  /** 像素待机 → 起飞的截止时间（毫秒时间戳） */
+  const takeoffDeadlineRef = useRef<number | null>(null);
+  /** 一次像素形态会话的截止定时器（到点无论是否在飞都恢复人形） */
+  const pixelSessionTimerRef = useRef<number | null>(null);
   const isDraggingRef = useRef(false);
   const petIdRef = useRef<PetId>(resolvedInitialPetId);
   /** 当前行为状态的实时镜像，供定时器回调读取最新值（避免闭包过期） */
@@ -120,6 +173,9 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
   stateRef.current = state;
   dockPhaseRef.current = dockPhase;
   onDockExitCompleteRef.current = onDockExitComplete;
+  onFormSwitchRequestRef.current = onFormSwitchRequest;
+  formRef.current = form;
+  formPhaseRef.current = formPhase;
   bubbleTextRef.current = bubbleText;
   showBubbleEnabledRef.current = showSpeechBubble;
   bubbleDurationMsRef.current = Math.max(1000, bubbleDurationSeconds * 1000);
@@ -171,6 +227,11 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
         scheduleSleep();
         return;
       }
+      // 像素形态没有打盹素材，也不该在飞行时突然「睡着」：重新排期等回到人形再说
+      if (formRef.current === "pixel" || formPhaseRef.current !== "none") {
+        scheduleSleep();
+        return;
+      }
       // 进入睡眠前清理残留的临时表情复位定时器，避免后续被切回待机
       clearTimer(stateResetTimerRef);
       clearTimer(microActionTimerRef);
@@ -187,6 +248,10 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
   const scheduleMicroAction = useCallback(() => {
     clearTimer(microActionTimerRef);
     if (!enableMicroActionsRef.current) {
+      return;
+    }
+    // 微动作素材都是人形的，像素形态或形态过渡期间不排期
+    if (formRef.current !== "human" || formPhaseRef.current !== "none") {
       return;
     }
     const pool = resolveMicroActionPool(petIdRef.current);
@@ -228,9 +293,9 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
     }, delay);
   }, [showBubble]);
 
-  // 仅在待机态排期微动作：进入其它状态（漫步 / 拖拽 / 睡眠 / 互动）立即停表
+  // 仅在待机态排期微动作：进入其它状态（漫步 / 拖拽 / 睡眠 / 互动 / 形态过渡）立即停表
   useEffect(() => {
-    if (state !== "idle") {
+    if (state !== "idle" || form !== "human" || formPhase !== "none") {
       clearTimer(microActionTimerRef);
       return;
     }
@@ -238,7 +303,7 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
     return () => {
       clearTimer(microActionTimerRef);
     };
-  }, [state, scheduleMicroAction, enableMicroActions]);
+  }, [state, form, formPhase, scheduleMicroAction, enableMicroActions]);
 
   // 配置变更时即时响应：关闭气泡立即清除，调整打盹时间重新调度
   useEffect(() => {
@@ -276,11 +341,18 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
     recent.push(now);
     clickTimestampsRef.current = recent;
 
+    const profile = getPetProfile(petIdRef.current);
+    clearTimer(stateResetTimerRef);
+
+    // 像素形态没有人形表情素材：点一下只说句话，不切换成 happy / angry 表情，
+    // 否则会突然冒出人形贴图，破坏两种形态的分离。
+    if (formRef.current === "pixel" || formPhaseRef.current !== "none") {
+      showBubble(pickPetLine(profile, "pixelIdle"));
+      return;
+    }
+
     const nextState: PetState =
       enableAngryRef.current && recent.length >= CLICK_BURST_THRESHOLD ? "angry" : "happy";
-    const profile = getPetProfile(petIdRef.current);
-
-    clearTimer(stateResetTimerRef);
     setState(nextState);
     showBubble(pickPetLine(profile, nextState));
 
@@ -302,6 +374,12 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
     const profile = getPetProfile(petIdRef.current);
     clearTimer(stateResetTimerRef);
     clearTimer(microActionTimerRef);
+
+    if (formRef.current === "pixel" || formPhaseRef.current !== "none") {
+      showBubble(pickPetLine(profile, "pat"));
+      return;
+    }
+
     setState("pat");
     showBubble(pickPetLine(profile, "pat"));
 
@@ -326,6 +404,235 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
     clearTimer(dockPhaseTimerRef);
     clearTimer(dockBlinkTimerRef);
   }, []);
+
+  /** 当前形态下的「待机」状态：像素形态用 `pixelIdle`，人形用 `idle` */
+  const idleState = useCallback(
+    (): PetState => (formRef.current === "pixel" ? "pixelIdle" : "idle"),
+    []
+  );
+
+  /** 清理所有形态相关定时器（过渡兜底 / 截止排期 / 会话截止） */
+  const clearFormTimers = useCallback(() => {
+    clearTimer(formTimerRef);
+    clearTimer(autoFormTimerRef);
+    clearTimer(pixelSessionTimerRef);
+    pixelSwitchDeadlineRef.current = null;
+    takeoffDeadlineRef.current = null;
+  }, []);
+
+  /**
+   * 立刻中止形态过渡并回到人形
+   *
+   * 令牌自增让旧片段迟到的 `ended` / `error` 回调失效——拖拽、换角色、用户点击
+   * 打断过渡时都必须走这里，否则旧视频回调会把状态改回过渡目标。
+   */
+  const abortFormTransition = useCallback(() => {
+    formTokenRef.current += 1;
+    clearTimer(formTimerRef);
+    formPhaseRef.current = "none";
+    setFormPhase("none");
+    formRef.current = "human";
+    setForm("human");
+  }, []);
+
+  /**
+   * 过渡片段结束（`ended` 事件 / 兜底超时 / 加载失败）后落定形态
+   *
+   * 成功则进入目标形态的待机；失败一律退回人形并标记该角色本次运行不再尝试像素形态，
+   * 避免反复播放一段加载不出来的视频。
+   */
+  const finishFormTransition = useCallback(
+    (token: number, ok: boolean) => {
+      if (token !== formTokenRef.current) {
+        // 旧片段的回调：当前已是另一次切换 / 已换角色 / 已被打断，直接丢弃
+        return;
+      }
+      clearTimer(formTimerRef);
+      const target: PetForm = ok ? formTargetRef.current : "human";
+      if (!ok) {
+        pixelFormUnavailableRef.current.add(petIdRef.current);
+      }
+      formPhaseRef.current = "none";
+      setFormPhase("none");
+      formRef.current = target;
+      setForm(target);
+      setState(target === "pixel" ? "pixelIdle" : "idle");
+
+      clearTimer(pixelSessionTimerRef);
+      if (target === "pixel") {
+        const profile = getPetProfile(petIdRef.current);
+        showBubble(pickPetLine(profile, "pixelIdle"));
+        // 像素形态是一次「会话」：到点不管在不在飞都要恢复人形
+        const sessionMs =
+          PIXEL_SESSION_MIN_MS +
+          Math.floor(Math.random() * (PIXEL_SESSION_MAX_MS - PIXEL_SESSION_MIN_MS));
+        pixelSessionTimerRef.current = window.setTimeout(() => {
+          pixelSessionTimerRef.current = null;
+          if (formRef.current !== "pixel" || formPhaseRef.current !== "none") {
+            return;
+          }
+          setState((prev) => (prev === "pixelFly" ? "pixelIdle" : prev));
+          onFormSwitchRequestRef.current?.("human");
+        }, sessionMs);
+      }
+      scheduleSleep();
+    },
+    [scheduleSleep, showBubble]
+  );
+
+  /**
+   * 开始一次形态过渡（由 App 在所有移动控制器停掉之后调用）
+   *
+   * 过渡期间把状态置为待机、清空所有动作定时器，保证窗口不会被漫步 / 飞行继续推动。
+   */
+  const beginFormTransition = useCallback(
+    (target: PetForm): boolean => {
+      const profile = getPetProfile(petIdRef.current);
+      if (!profile.supportsPixelForm) {
+        return false;
+      }
+      if (formRef.current === target || formPhaseRef.current !== "none") {
+        return false;
+      }
+      if (target === "pixel" && pixelFormUnavailableRef.current.has(petIdRef.current)) {
+        return false;
+      }
+      const phase: PetFormPhase = target === "pixel" ? "toPixel" : "toHuman";
+      const segment = getFormTransitionAsset(profile, phase);
+      if (!segment) {
+        return false;
+      }
+
+      clearFormTimers();
+      clearTimer(stateResetTimerRef);
+      clearTimer(microActionTimerRef);
+      clearTimer(sleepTimerRef);
+      clearDockTimers();
+
+      formTokenRef.current += 1;
+      const token = formTokenRef.current;
+      formTargetRef.current = target;
+      formPhaseRef.current = phase;
+      setFormPhase(phase);
+      setState(idleState());
+      setDockPhase("stay");
+      dockPhaseRef.current = "stay";
+
+      // 兜底：`ended` 没来（视频解码卡住等）也要能推进，不让宠物卡在过渡里
+      formTimerRef.current = window.setTimeout(() => {
+        finishFormTransition(token, true);
+      }, Math.max(600, segment.durationMs ?? 2_400) + FORM_TRANSITION_TAIL_MS);
+      return true;
+    },
+    [clearDockTimers, finishFormTransition, idleState]
+  );
+
+  /**
+   * 请求切换形态
+   *
+   * 状态机只判断「该不该切」；真正动手前必须由 App 停掉漫步 / 贴边 / 飞行，
+   * 因此这里只发请求，等 App 调 `beginFormTransition` 才真正开始播放。
+   */
+  const requestFormSwitch = useCallback((target: PetForm): boolean => {
+    const profile = getPetProfile(petIdRef.current);
+    if (!profile.supportsPixelForm) {
+      return false;
+    }
+    if (formRef.current === target || formPhaseRef.current !== "none") {
+      return false;
+    }
+    if (target === "pixel" && pixelFormUnavailableRef.current.has(petIdRef.current)) {
+      return false;
+    }
+    onFormSwitchRequestRef.current?.(target);
+    return true;
+  }, []);
+
+  /** 开始飞行（仅像素形态、且当前在像素待机时有效） */
+  const startFlying = useCallback((): boolean => {
+    if (formRef.current !== "pixel" || formPhaseRef.current !== "none") {
+      return false;
+    }
+    if (stateRef.current !== "pixelIdle" || isDraggingRef.current) {
+      return false;
+    }
+    takeoffDeadlineRef.current = null;
+    clearTimer(stateResetTimerRef);
+    setState("pixelFly");
+    return true;
+  }, []);
+
+  /** 停止飞行，回到像素待机 */
+  const stopFlying = useCallback(() => {
+    takeoffDeadlineRef.current = null;
+    setState((prev) => (prev === "pixelFly" ? "pixelIdle" : prev));
+  }, []);
+
+  /**
+   * 随机自主行为：人形待机久了变成像素形态，像素待机久了起飞
+   *
+   * 用「截止时间 + 轮询」而不是一次性定时器：人形待机被打断（自主漫步、用户交互、
+   * 打盹）时倒计时**不重置**，等下次真正待机且已到点才切换；否则每次漫步都会清掉
+   * 计时器，宠物永远等不到安静 45 秒，形态根本切不过去。
+   * 恢复人形由像素形态会话的截止定时器负责。
+   */
+  useEffect(() => {
+    if (!enableFormAutonomy) {
+      return;
+    }
+    const randomDelay = (min: number, max: number) =>
+      min + Math.floor(Math.random() * (max - min));
+
+    const tick = () => {
+      const profile = getPetProfile(petIdRef.current);
+      if (!profile.supportsPixelForm || pixelFormUnavailableRef.current.has(petIdRef.current)) {
+        return;
+      }
+      if (formPhaseRef.current !== "none" || isDraggingRef.current) {
+        return;
+      }
+      const now = Date.now();
+
+      if (formRef.current === "human") {
+        takeoffDeadlineRef.current = null;
+        if (pixelSwitchDeadlineRef.current === null) {
+          pixelSwitchDeadlineRef.current =
+            now + randomDelay(PIXEL_SWITCH_MIN_DELAY_MS, PIXEL_SWITCH_MAX_DELAY_MS);
+          return;
+        }
+        // 只有真正安静时（待机或打盹）才切：漫步 / 拖拽期间继续等，但倒计时不再重置。
+        // 打盹也算：否则「打盹时间 < 切换倒计时」的配置下人形永远等不到安静 45 秒，
+        // 形态根本切不过去（宠物会先睡着）。
+        const quiet = stateRef.current === "idle" || stateRef.current === "sleep";
+        if (now >= pixelSwitchDeadlineRef.current && quiet) {
+          pixelSwitchDeadlineRef.current = null;
+          requestFormSwitch("pixel");
+        }
+        return;
+      }
+
+      pixelSwitchDeadlineRef.current = null;
+      if (stateRef.current !== "pixelIdle") {
+        takeoffDeadlineRef.current = null;
+        return;
+      }
+      if (takeoffDeadlineRef.current === null) {
+        takeoffDeadlineRef.current =
+          now + randomDelay(PIXEL_TAKEOFF_MIN_DELAY_MS, PIXEL_TAKEOFF_MAX_DELAY_MS);
+        return;
+      }
+      if (now >= takeoffDeadlineRef.current) {
+        takeoffDeadlineRef.current = null;
+        startFlying();
+      }
+    };
+
+    const timer = window.setInterval(tick, 2_000);
+    return () => {
+      window.clearInterval(timer);
+      clearTimer(autoFormTimerRef);
+    };
+  }, [enableFormAutonomy, petId, requestFormSwitch, startFlying]);
 
   /**
    * 常驻期间随机穿插眨眼
@@ -374,6 +681,10 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
     if (isDraggingRef.current) {
       return;
     }
+    // 贴边停靠是人形漫步的行为：像素形态与形态过渡期间不允许进入
+    if (formRef.current !== "human" || formPhaseRef.current !== "none") {
+      return;
+    }
     const profile = getPetProfile(petIdRef.current);
     clearTimer(stateResetTimerRef);
     clearTimer(microActionTimerRef);
@@ -406,8 +717,8 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
   const clearDock = useCallback(() => {
     clearDockTimers();
     applyDockPhase("stay");
-    setState((prev) => (prev === "dock" ? "idle" : prev));
-  }, [applyDockPhase, clearDockTimers]);
+    setState((prev) => (prev === "dock" ? idleState() : prev));
+  }, [applyDockPhase, clearDockTimers, idleState]);
 
   /**
    * 播放「消失」片段后再离开停靠（回到待机）
@@ -424,7 +735,7 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
     clearDockTimers();
     if (!hasDockSegment(profile, "vanish")) {
       applyDockPhase("stay");
-      setState("idle");
+      setState(idleState());
       return false;
     }
     applyDockPhase("vanish");
@@ -434,11 +745,11 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
         return;
       }
       applyDockPhase("stay");
-      setState("idle");
+      setState(idleState());
       onDockExitCompleteRef.current?.();
     }, getDockPhaseDurationMs(profile, "vanish") + DOCK_PHASE_TAIL_MS);
     return true;
-  }, [applyDockPhase, clearDockTimers]);
+  }, [applyDockPhase, clearDockTimers, idleState]);
 
   // 任何原因离开停靠（拖拽 / 入睡 / 互动 / 切换角色 / 立即退出）都要作废停靠时序，
   // 否则残留的眨眼或消失定时器会把已经离开停靠的宠物又拉回停靠阶段。
@@ -459,6 +770,10 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
         return;
       }
       if (walking) {
+        // 漫步是人形行为：像素形态与形态过渡期间一律拒绝，避免两种形态的控制器打架
+        if (formRef.current !== "human" || formPhaseRef.current !== "none") {
+          return;
+        }
         clearTimer(stateResetTimerRef);
         setState("walk");
         if (speak) {
@@ -466,23 +781,28 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
           showBubble(pickPetLine(profile, "walk"));
         }
       } else {
-        setState((prev) => (prev === "walk" ? "idle" : prev));
+        setState((prev) => (prev === "walk" ? idleState() : prev));
       }
     },
-    [showBubble]
+    [idleState, showBubble]
   );
 
-  /** 进入拖拽状态 */
+  /** 进入拖拽状态（拖拽打断形态过渡：立刻回到人形，旧视频回调随之失效） */
   const beginDrag = useCallback(() => {
+    if (formPhaseRef.current !== "none") {
+      abortFormTransition();
+    }
     isDraggingRef.current = true;
     clearTimer(stateResetTimerRef);
     clearTimer(sleepTimerRef);
     clearTimer(microActionTimerRef);
+    pixelSwitchDeadlineRef.current = null;
+    takeoffDeadlineRef.current = null;
 
     const profile = getPetProfile(petIdRef.current);
     setState("drag");
     showBubble(pickPetLine(profile, "drag"));
-  }, [showBubble]);
+  }, [abortFormTransition, showBubble]);
 
   /** 结束拖拽并回到待机状态 */
   const endDrag = useCallback(() => {
@@ -490,9 +810,9 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
       return;
     }
     isDraggingRef.current = false;
-    setState("idle");
+    setState(idleState());
     scheduleSleep();
-  }, [scheduleSleep]);
+  }, [idleState, scheduleSleep]);
 
   /** 切换当前展示的宠物角色（silent=true 时不重复播报欢迎台词） */
   const switchPet = useCallback(
@@ -503,6 +823,11 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
       }
       clickTimestampsRef.current = [];
       clearTimer(stateResetTimerRef);
+      // 换角色必须彻底重置形态：令牌自增让旧过渡片段的回调失效，
+      // 否则上一个角色的视频播完会把新角色拉成像素形态。
+      abortFormTransition();
+      clearFormTimers();
+      clearDockTimers();
       petIdRef.current = resolvedNextPetId;
       setPetId(resolvedNextPetId);
 
@@ -525,7 +850,7 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
 
       scheduleSleep();
     },
-    [scheduleSleep, showBubble]
+    [abortFormTransition, clearDockTimers, clearFormTimers, scheduleSleep, showBubble]
   );
 
   /** 从睡眠/漫步/停靠等状态唤醒并重置闲置计时（用户交互触发的即时退出，不播消失） */
@@ -533,10 +858,10 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
     clearDockTimers();
     applyDockPhase("stay");
     setState((prev) =>
-      prev === "sleep" || prev === "walk" || prev === "dock" ? "idle" : prev
+      prev === "sleep" || prev === "walk" || prev === "dock" ? idleState() : prev
     );
     scheduleSleep();
-  }, [applyDockPhase, clearDockTimers, scheduleSleep]);
+  }, [applyDockPhase, clearDockTimers, idleState, scheduleSleep]);
 
   /** 让宠物主动说出指定台词并短暂切入对应表情状态 */
   const sayLine = useCallback(
@@ -547,10 +872,17 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
       }
       clearTimer(stateResetTimerRef);
       if (!isDraggingRef.current) {
+        // 像素形态没有对应表情素材：只说话，不切人形表情
+        const pixelMood = formRef.current === "pixel" || formPhaseRef.current !== "none";
         // 睡眠态只能由打盹计时器进入、由用户交互唤醒：若允许按 sleep 台词切换，
         // 这里不会挂复位定时器，宠物会永久卡在睡眠贴图上。
-        setState(mood === "sleep" ? "idle" : mood);
-        if (mood !== "idle" && mood !== "sleep") {
+        const appliedMood: PetState = pixelMood
+          ? idleState()
+          : mood === "sleep"
+            ? "idle"
+            : mood;
+        setState(appliedMood);
+        if (!pixelMood && mood !== "idle" && mood !== "sleep") {
           stateResetTimerRef.current = window.setTimeout(() => {
             if (!isDraggingRef.current) {
               setState((prev) => (prev === mood ? "idle" : prev));
@@ -562,7 +894,7 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
       showBubble(normalized);
       scheduleSleep();
     },
-    [scheduleSleep, showBubble]
+    [idleState, scheduleSleep, showBubble]
   );
 
   /**
@@ -577,18 +909,27 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
         return;
       }
       if (stateRef.current === "sleep") {
-        setState("idle");
+        setState(idleState());
         scheduleSleep();
       }
       showBubble(normalized, durationMs);
     },
-    [scheduleSleep, showBubble]
+    [idleState, scheduleSleep, showBubble]
   );
 
   return {
     petId,
     profile: getPetProfile(petId),
     state,
+    /** 当前形态（人形 / 像素形态） */
+    form,
+    /** 形态过渡阶段（非 none 时渲染层播放过渡片段） */
+    formPhase,
+    /**
+     * 当前过渡片段的令牌：渲染层把它带回 `finishFormTransition`，
+     * 旧片段迟到的 `ended` / `error` 会因令牌不匹配被丢弃。
+     */
+    formToken: formTokenRef.current,
     /** 贴边停靠当前所处阶段（出现 / 常驻 / 眨眼 / 消失） */
     dockPhase,
     bubbleText: showSpeechBubble ? bubbleText : null,
@@ -605,5 +946,12 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
     wakeUp,
     sayLine,
     sayAmbientLine,
+    /** 形态：请求切换 / 开始过渡 / 过渡结束 / 中断 / 起飞 / 降落 */
+    requestFormSwitch,
+    beginFormTransition,
+    finishFormTransition,
+    abortFormTransition,
+    startFlying,
+    stopFlying,
   };
 }

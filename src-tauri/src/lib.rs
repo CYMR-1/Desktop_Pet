@@ -30,8 +30,9 @@ use settings::{
     AppSettingsPatch, LlmSettingsUpdate, PublicAppSettings, SettingsPayload,
 };
 use window_math::{
-    clamp_position_to_work_area, compute_dock_snap, compute_menu_resize_position,
-    compute_walk_step, compute_walk_step_by_window, is_correction_sane, is_point_in_rects,
+    clamp_position_to_work_area, compute_content_center_range, compute_dock_snap,
+    compute_menu_resize_position, compute_move_step, compute_walk_step,
+    compute_walk_step_by_window, is_correction_sane, is_point_in_rects,
     should_apply_position_change, visual_correction_to_work_area, visual_rect_physical, DockSide,
     InteractiveRect, MenuPanelSide, PhysicalBounds,
 };
@@ -2163,6 +2164,198 @@ fn step_pet_walk(
     })
 }
 
+/// 二维步进：像素形态自主飞行时按 (dx, dy) 移动真实窗口
+///
+/// 与 `step_pet_walk` 共用同一套几何基准：
+/// 1. 位置、尺寸、DPI 与工作区都取自当前显示器，**只在物理像素空间**计算；
+/// 2. 夹紧基准是前端上报的**角色轮廓**（alpha 本体包围盒），因此水平、垂直与斜向
+///    飞行都不会把角色本体送进任务栏或飞出工作区；
+/// 3. 逐轴返回是否撞边，前端据此在撞边后立刻改选目标点；
+/// 4. 同时返回轮廓中心与「轮廓中心可用范围」，前端据此选取航点，不需要自己算工作区。
+#[tauri::command]
+fn step_pet_move(
+    dx_logical: f64,
+    dy_logical: f64,
+    window: WebviewWindow,
+    app: AppHandle,
+) -> Result<MoveStepOutcome, String> {
+    ensure_window_label(&window, &["main"])?;
+    if APP_EXITING.load(Ordering::SeqCst) {
+        return Ok(MoveStepOutcome::blocked());
+    }
+
+    let Some(main_win) = app.get_webview_window("main") else {
+        return Ok(MoveStepOutcome::blocked());
+    };
+
+    if !main_win.is_visible().unwrap_or(false) {
+        return Ok(MoveStepOutcome::blocked());
+    }
+
+    // 菜单 / 气泡聊天展开、拖拽进行中、或用户锁定桌面位置时一律不得自动挪动窗口：
+    // 这些状态下窗口尺寸与内容并集是临时布局，飞行会把展开的界面推出工作区。
+    {
+        let pet_state = app.state::<PetWindowState>();
+        let guard = match pet_state.inner.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if guard.menu_open
+            || guard.bubble_chat_open
+            || guard.dragging
+            || guard.settings.lock_position
+        {
+            return Ok(MoveStepOutcome::blocked());
+        }
+    }
+
+    let monitor = match main_win.current_monitor().map_err(|err| err.to_string())? {
+        Some(monitor) => Some(monitor),
+        None => main_win.primary_monitor().map_err(|err| err.to_string())?,
+    };
+    let Some(monitor) = monitor else {
+        return Ok(MoveStepOutcome::blocked());
+    };
+
+    // 全程只用一组几何读数，避免外框 / 客户区两个坐标系混用
+    let pos = main_win.outer_position().map_err(|err| err.to_string())?;
+    let outer_size = main_win.outer_size().map_err(|err| err.to_string())?;
+    let inner_size = main_win.inner_size().map_err(|err| err.to_string())?;
+    let area = monitor.work_area();
+    let scale = monitor.scale_factor();
+    let safe_scale = if scale > 0.0 { scale } else { 1.0 };
+
+    // 单步位移限制在 ±40 逻辑像素内：控制器每帧只推进很小的量，异常值不应造成瞬移
+    let step_x = (dx_logical.clamp(-40.0, 40.0) * safe_scale).round() as i32;
+    let step_y = (dy_logical.clamp(-40.0, 40.0) * safe_scale).round() as i32;
+
+    let area_bounds = PhysicalBounds {
+        x: area.position.x,
+        y: area.position.y,
+        width: area.size.width,
+        height: area.size.height,
+    };
+    let logical_bounds = app
+        .state::<PetWindowState>()
+        .snapshot_visual_bounds(LayoutKey {
+            width: inner_size.width,
+            height: inner_size.height,
+            scale_factor: safe_scale,
+        });
+
+    // 轮廓就绪时以角色本体为准；缺失（贴图刚切换 / 遮罩解码中）时退回整窗外框，
+    // 保证飞行不会因为暂时没有轮廓而卡住不动，也不会飞出屏幕。
+    let (visual, mapping) = match logical_bounds {
+        Some(bounds) => {
+            let mapping = resolve_visual_mapping(&main_win, safe_scale, bounds)?;
+            (mapping.visual, Some(mapping))
+        }
+        None => (
+            PhysicalBounds {
+                x: pos.x,
+                y: pos.y,
+                width: outer_size.width,
+                height: outer_size.height,
+            },
+            None,
+        ),
+    };
+
+    let step = compute_move_step(visual, area_bounds, step_x, step_y);
+    let (next_x, next_y) = match mapping.as_ref() {
+        Some(mapping) => mapping_window_position(mapping, step.x, step.y),
+        None => (pos.x + (step.x - visual.x), pos.y + (step.y - visual.y)),
+    };
+    let moved = next_x != pos.x || next_y != pos.y;
+
+    pos_trace(
+        "flight",
+        &format!(
+            "step=({},{}) outer=({},{}) size={}x{} visual=({},{} {}x{}) area=({},{} {}x{}) -> ({},{}) hit=({},{})",
+            step_x,
+            step_y,
+            pos.x,
+            pos.y,
+            outer_size.width,
+            outer_size.height,
+            visual.x,
+            visual.y,
+            visual.width,
+            visual.height,
+            area_bounds.x,
+            area_bounds.y,
+            area_bounds.width,
+            area_bounds.height,
+            next_x,
+            next_y,
+            step.hit_x,
+            step.hit_y
+        ),
+    );
+
+    if moved {
+        main_win
+            .set_position(Position::Physical(PhysicalPosition::new(next_x, next_y)))
+            .map_err(|err| err.to_string())?;
+    }
+
+    let (min_x, min_y, max_x, max_y) =
+        compute_content_center_range((visual.width, visual.height), area_bounds);
+
+    Ok(MoveStepOutcome {
+        moved,
+        hit_x: step.hit_x,
+        hit_y: step.hit_y,
+        blocked: false,
+        center_x: (f64::from(step.x) + f64::from(visual.width) / 2.0) / safe_scale,
+        center_y: (f64::from(step.y) + f64::from(visual.height) / 2.0) / safe_scale,
+        min_x: min_x / safe_scale,
+        min_y: min_y / safe_scale,
+        max_x: max_x / safe_scale,
+        max_y: max_y / safe_scale,
+    })
+}
+
+/// 二维步进结果（`step_pet_move` 返回值）
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MoveStepOutcome {
+    /// 是否真的移动了窗口
+    moved: bool,
+    /// 横向是否被工作区边界挡住
+    hit_x: bool,
+    /// 纵向是否被工作区边界挡住
+    hit_y: bool,
+    /// 是否被临时状态（菜单 / 气泡聊天 / 锁定位置 / 拖拽 / 隐藏）挡住而没有移动
+    blocked: bool,
+    /// 角色轮廓中心（逻辑像素，屏幕坐标）
+    center_x: f64,
+    center_y: f64,
+    /// 轮廓中心可用的取值范围（逻辑像素，已按轮廓尺寸内缩工作区）
+    min_x: f64,
+    min_y: f64,
+    max_x: f64,
+    max_y: f64,
+}
+
+impl MoveStepOutcome {
+    /// 被临时状态挡住时的返回值：前端据此暂停飞行并保留几何信息
+    fn blocked() -> Self {
+        Self {
+            moved: false,
+            hit_x: false,
+            hit_y: false,
+            blocked: true,
+            center_x: 0.0,
+            center_y: 0.0,
+            min_x: 0.0,
+            min_y: 0.0,
+            max_x: 0.0,
+            max_y: 0.0,
+        }
+    }
+}
+
 /// 停靠落位结果（`dock_pet_to_edge` 返回值）
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -3123,6 +3316,7 @@ pub fn run() {
             clamp_window_position,
             save_current_pet_position,
             step_pet_walk,
+            step_pet_move,
             dock_pet_to_edge,
             reset_pet_position,
             toggle_pet_visibility,

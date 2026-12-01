@@ -15,11 +15,13 @@ import {
   getDockEdgeAnchor,
   getDockSegmentAsset,
   getPetProfile,
-  getPetRenderAsset,
   pickProactiveLine,
+  resolveRenderAsset,
   shouldFlipForDock,
   shouldFlipForWalk,
 } from "./core/petRegistry";
+import { resolveBodyBoxPx } from "./core/pixelFormLayout";
+import { planFlightStep, type FlightBounds, type FlightVector } from "./core/flightController";
 import { type MenuAnchorRect, type MenuPanelSide } from "./core/menuLayout";
 import {
   EMPTY_BUBBLE_MIRROR,
@@ -57,6 +59,9 @@ import {
   type ChatRequestMessage,
   type ContextMenuLayout,
   type InteractiveRect,
+  type MoveStepOutcome,
+  type PetAssetConfig,
+  type PetForm,
   type PetId,
   type WalkSpeed,
 } from "./core/types";
@@ -84,6 +89,7 @@ import {
   setLockPosition as setLockPositionRemote,
   setPassthroughLocked,
   startWindowDragging,
+  stepPetMove,
   stepPetWalk,
   dockPetToEdge,
   subscribeChatBubbleStream,
@@ -128,6 +134,20 @@ const WALK_STEP_CONFIG: Record<WalkSpeed, { stepPx: number; intervalMs: number }
 };
 
 /**
+ * 临时人工测试开关
+ *
+ * 打开时右键菜单会多出「切换为像素形态 / 恢复人形 / 开始飞行 / 停止飞行」四项，
+ * 便于人工验收；宠物自身的随机形态切换与自主飞行**不依赖**这个开关。
+ * 人工测试完成后把它改成 `false`（或直接删除这几项菜单）即可。
+ */
+const TEMP_PIXEL_MANUAL_CONTROLS = true;
+/** 像素形态飞行的控制节拍（毫秒）：约 25Hz，给 Rust 单步位移留出 IPC 余量 */
+const FLIGHT_TICK_MS = 40;
+/** 单次自主飞行会话时长（毫秒）：到点自行降落回像素待机 */
+const FLIGHT_SESSION_MIN_MS = 15_000;
+const FLIGHT_SESSION_MAX_MS = 32_000;
+
+/**
  * 读取元素在视口中的**布局**矩形（不含 transform / 动画 / 视线位移）
  *
  * `getBoundingClientRect()` 会把状态动画（呼吸缩放、开心弹跳、生气抖动、贴边起伏）、
@@ -159,6 +179,31 @@ function measureLayoutBox(element: HTMLElement | null): PetMaskBox | null {
     node = parent;
   }
   return { left, top, width, height };
+}
+
+/**
+ * 解析当前素材的「角色本体」可视矩形（窗口内逻辑像素）
+ *
+ * 默认按 alpha 轮廓包围盒；素材声明了 `bodyBox`（像素飞行）时改按声明的本体盒，
+ * 这样工作区夹紧、撞边与落位都不会被四周零散的尾迹粒子带偏。
+ */
+function resolveAssetVisualBounds(
+  asset: PetAssetConfig | null,
+  mask: PetAlphaMask,
+  imageBox: PetMaskBox,
+  flipped: boolean
+): PetMaskRect {
+  const display = asset?.display;
+  const bodyBox = asset?.bodyBox;
+  if (display && bodyBox) {
+    const box = resolveBodyBoxPx(bodyBox, display.canvas, imageBox);
+    if (box.width > 0 && box.height > 0) {
+      // 镜像显示时围绕贴图盒中心水平翻转
+      const left = flipped ? imageBox.left * 2 + imageBox.width - (box.left + box.width) : box.left;
+      return { x: left, y: box.top, width: box.width, height: box.height };
+    }
+  }
+  return maskContentRect(mask, imageBox, flipped);
 }
 
 /** 由布局盒生成上报给后端的矩形（保留热区外扩，取整避免亚像素抖动引起的重复上报） */
@@ -344,6 +389,10 @@ export function App() {
   const startWalkNowRef = useRef<(direction: -1 | 1, speak: boolean) => void>(() => {});
   /** 停靠落位用的常驻轮廓加载中标记，避免同一贴图重复发起采样 */
   const dockStayMaskLoadingRef = useRef<string | null>(null);
+  /** 开始形态过渡的入口，由状态机注入（供「请求切换形态」回调使用） */
+  const beginFormTransitionRef = useRef<(target: PetForm) => boolean>(() => false);
+  /** 立即退出贴边的入口，由状态机注入到形态切换流程里 */
+  const clearDockRef = useRef<() => void>(() => {});
 
   /** 「消失」播完、宠物已缩回边缘：如果这次离场是为了继续漫步，就立即起步 */
   const handleDockExitComplete = useCallback(() => {
@@ -355,10 +404,25 @@ export function App() {
     startWalkNowRef.current(pending.direction, pending.speak);
   }, []);
 
+  /**
+   * 状态机请求切换形态：先用「停掉所有会移动窗口的控制器」，再单次播放过渡片段
+   *
+   * 漫步与贴边由这里停掉；飞行由状态机在过渡开始时把状态置回待机而自然停下
+   * （App 的飞行 effect 依赖 state，会立刻清理挂起的步进）。
+   */
+  const handleFormSwitchRequest = useCallback((target: PetForm) => {
+    cancelAllWalkRef.current();
+    clearDockRef.current();
+    beginFormTransitionRef.current(target);
+  }, []);
+
   const {
     petId,
     profile,
     state,
+    form,
+    formPhase,
+    formToken,
     dockPhase,
     bubbleText,
     triggerClickInteraction,
@@ -374,6 +438,11 @@ export function App() {
     wakeUp,
     sayLine,
     sayAmbientLine,
+    requestFormSwitch,
+    beginFormTransition,
+    finishFormTransition,
+    startFlying,
+    stopFlying,
   } = usePetStateMachine({
     initialPetId: DEFAULT_APP_SETTINGS.petId,
     showSpeechBubble,
@@ -383,7 +452,12 @@ export function App() {
     // 气泡聊天展开或右键菜单打开时暂停待机微动作，避免交互过程中宠物在背景里变形
     enableMicroActions: !bubbleChatOpen && !menuState.open,
     onDockExitComplete: handleDockExitComplete,
+    onFormSwitchRequest: handleFormSwitchRequest,
+    // 随机自主切换形态：菜单 / 气泡聊天 / 游戏兼容期间不抢跑
+    enableFormAutonomy: !menuState.open && !bubbleChatOpen && !gameCompatActive,
   });
+  beginFormTransitionRef.current = beginFormTransition;
+  clearDockRef.current = clearDock;
 
   const petRef = useRef<HTMLDivElement | null>(null);
   const bubbleRef = useRef<HTMLDivElement | null>(null);
@@ -414,6 +488,16 @@ export function App() {
   /** 上次漫步落点落盘时间戳（节流用） */
   const lastWalkPersistAtRef = useRef<number>(0);
   const isDraggingRef = useRef(false);
+  /** 飞行控制器持有的运动状态：暂停（菜单 / 聊天）后恢复时继续沿用，不重新选点 */
+  const flightVelocityRef = useRef<FlightVector>({ x: 0, y: 0 });
+  const flightTargetRef = useRef<FlightVector | null>(null);
+  const flightCenterRef = useRef<FlightVector | null>(null);
+  const flightBoundsRef = useRef<FlightBounds | null>(null);
+  /** 本次飞行会话的截止时间（毫秒时间戳，null 表示未在飞） */
+  const flightSessionEndRef = useRef<number | null>(null);
+  /** 飞行朝向的实时镜像（true = 朝左，需要水平镜像飞行素材） */
+  const flightFacingRef = useRef(false);
+  const [flightFacingLeft, setFlightFacingLeft] = useState(false);
   /** 拖拽落位夹紧进行中：期间忽略系统 moved 事件，避免与边界夹紧互相改写坐标造成贴边闪烁 */
   const settlingRef = useRef(false);
   const settleTimerRef = useRef<number | null>(null);
@@ -648,7 +732,12 @@ export function App() {
     void subscribePetVisibilityChanged((visible) => {
       if (visible) {
         lastInteractionAtRef.current = Date.now();
+        return;
       }
+      // 窗口被隐藏时立即降落：后端虽然会拒绝再挪窗口，但状态机不该停在「飞行中」，
+      // 否则重新显示后会从一个旧目标点继续冲过去。
+      stopFlying();
+      flightSessionEndRef.current = null;
     }).then((stop) => {
       // 订阅是异步建立的：若在 resolve 前就卸载了，必须立刻解绑，否则监听器泄漏
       if (cancelled) {
@@ -661,7 +750,8 @@ export function App() {
       cancelled = true;
       unlisten();
     };
-  }, []);
+    // stopFlying 是稳定回调，不会引起重复订阅
+  }, [stopFlying]);
 
   // 空闲定时主动搭话：只弹轻柔台词；拖拽 / 菜单 / 气泡聊天 / 窗口隐藏时跳过，
   // 阈值非法或为 0 时整体关闭（同时不保留空转的 interval）。
@@ -866,6 +956,8 @@ export function App() {
 
   /** 当前贴图地址的实时镜像，供 rAF 回调判断遮罩是否已经跟上当前贴图 */
   const petAssetSrcRef = useRef<string>("");
+  /** 当前渲染素材配置的实时镜像（rAF 里要读 bodyBox / display 做本体级轮廓换算） */
+  const petRenderAssetRef = useRef<PetAssetConfig | null>(null);
 
   /** 遮罩是否与当前贴图匹配（状态刚切换、遮罩尚未解码完时不能使用） */
   const currentAlphaMask = useCallback((): PetAlphaMask | null => {
@@ -921,8 +1013,13 @@ export function App() {
       // 角色轮廓（而不是整块透明窗口）作为碰撞与贴边的基准。
       // 轮廓缺失时上报 null 主动作废后端缓存，明确告知「本轮没有可用轮廓」，
       // 后端据此暂停撞边与停靠等依赖轮廓的动作，而不是退回整窗或贴图矩形。
+      // 声明了 `bodyBox` 的素材（像素飞行）改按角色本体计算：飞行素材四周散落的
+      // 星光粒子会把 alpha 包络撑大一圈，用包络夹紧会让角色停在离屏幕边缘很远的
+      // 地方，所以碰撞与落位统一按本体盒，命中热区仍按真实 alpha 轮廓。
       const visualBounds =
-        mask && imageBox ? maskContentRect(mask, imageBox, petFlippedRef.current) : null;
+        mask && imageBox
+          ? resolveAssetVisualBounds(petRenderAssetRef.current, mask, imageBox, petFlippedRef.current)
+          : null;
       const previousBounds = lastVisualBoundsRef.current;
       const boundsChanged =
         visualBounds === null
@@ -965,8 +1062,12 @@ export function App() {
         void updateWindowContentBounds(contentBounds)
           .then(() => {
             // 内容变化（气泡展开 / 收起、状态切换、缩放）后按并集区域夹紧；
-            // 拖拽与漫步由各自流程负责，避免抢写坐标
-            if (!isDraggingRef.current && stateRef.current !== "walk") {
+            // 拖拽、漫步与像素飞行由各自流程负责，避免抢写坐标
+            if (
+              !isDraggingRef.current &&
+              stateRef.current !== "walk" &&
+              stateRef.current !== "pixelFly"
+            ) {
               void clampWindowPosition().catch(() => {
                 // 夹紧失败不影响后续交互
               });
@@ -1014,12 +1115,13 @@ export function App() {
 
   // 当前状态对应的贴图地址（用于跟踪 alpha 遮罩来源）
   // 停靠状态要按当前停靠阶段取素材：出现 / 常驻 / 眨眼 / 消失是四张不同贴图，
-  // 轮廓采样与命中热区必须跟着阶段一起切换。
-  const petAsset = getPetRenderAsset(profile, state, dockPhase);
-  const petAssetSrc = petAsset.src;
+  // 轮廓采样与命中热区必须跟着阶段一起切换；形态过渡期间优先播放过渡片段。
+  const petRenderAsset = resolveRenderAsset(profile, state, dockPhase, formPhase);
+  const petAssetSrc = petRenderAsset.src;
   const isPetVideo = petAssetSrc.toLowerCase().endsWith(".webm");
   // rAF 回调里要判断「遮罩是否属于当前贴图」，渲染期同步更新（回调总是晚于本次渲染）
   petAssetSrcRef.current = petAssetSrc;
+  petRenderAssetRef.current = petRenderAsset;
 
   // 图片复用缓存的轮廓，视频随解码画面读取轮廓。
   useEffect(() => {
@@ -1095,20 +1197,23 @@ export function App() {
     };
   }, [isPetVideo, petAssetSrc, syncInteractiveRects]);
 
-  // 贴边分段素材预热：出现 / 眨眼 / 消失都是「只播一次」的一次性片段，
-  // 首次撞边时才去下载解析，会出现「角色先消失一下再滑进来」的空档。
-  // 切换到该角色后立即以 crossOrigin 方式预取（与 <img> 同源缓存键），
-  // 之后段落切换与停靠落位用的轮廓采样都能直接命中缓存。
+  // 一次性片段素材预热：贴边四段、像素待机 / 飞行、形态过渡片段都是「撞到才加载」的，
+  // 首次切换时现下载解析会出现「角色先消失一下」的空档。切换到该角色后立即以
+  // crossOrigin 方式预取（与 <img>/<video> 同源缓存键），之后切换接近零延迟。
   useEffect(() => {
     if (typeof Image === "undefined") {
       return;
     }
-    const { dockSegments } = profile;
+    const { dockSegments, formAssets, assets } = profile;
     const sources = Array.from(
       new Set(
-        (["appear", "stay", "blink", "vanish"] as const)
-          .map((phase) => dockSegments[phase]?.src)
-          .filter((src): src is string => Boolean(src))
+        [
+          ...Object.values(dockSegments).map((segment) => segment?.src),
+          assets.pixelIdle?.src,
+          assets.pixelFly?.src,
+          formAssets.toPixel?.src,
+          formAssets.toHuman?.src,
+        ].filter((src): src is string => Boolean(src))
       )
     );
     sources.forEach((src) => {
@@ -1116,7 +1221,7 @@ export function App() {
       image.crossOrigin = "anonymous";
       image.src = src;
     });
-  }, [profile.dockSegments]);
+  }, [profile.dockSegments, profile.formAssets, profile.assets]);
 
   useEffect(() => {
     const observer = new ResizeObserver(() => {
@@ -1500,6 +1605,9 @@ export function App() {
     if (
       !isTauriRuntime() ||
       !autoWalkEnabled ||
+      // 漫步是人形行为：像素形态与形态过渡期间一律停表，避免与飞行抢窗口
+      form !== "human" ||
+      formPhase !== "none" ||
       lockPosition ||
       passthroughLocked ||
       menuState.open ||
@@ -1845,6 +1953,8 @@ export function App() {
     bubbleChatOpen,
     clearDock,
     dockAtEdge,
+    form,
+    formPhase,
     gameCompatActive,
     lockPosition,
     menuState.open,
@@ -1861,6 +1971,184 @@ export function App() {
       ensureWalkScheduledRef.current();
     }
   }, [state]);
+
+  /**
+   * 像素飞行会话的生命周期
+   *
+   * 起飞时定一个截止时间（到点自行降落），一旦离开飞行状态就清空全部运动状态，
+   * 下次起飞重新选点。把「会话」和「控制器」分开：菜单 / 聊天导致的暂停不会
+   * 重置会话，恢复后会接着按剩余时间飞。
+   */
+  useEffect(() => {
+    if (state === "pixelFly") {
+      if (flightSessionEndRef.current === null) {
+        const sessionMs =
+          FLIGHT_SESSION_MIN_MS +
+          Math.floor(Math.random() * (FLIGHT_SESSION_MAX_MS - FLIGHT_SESSION_MIN_MS));
+        flightSessionEndRef.current = Date.now() + sessionMs;
+      }
+      return;
+    }
+    flightSessionEndRef.current = null;
+    flightVelocityRef.current = { x: 0, y: 0 };
+    flightTargetRef.current = null;
+    flightCenterRef.current = null;
+    flightBoundsRef.current = null;
+  }, [state]);
+
+  /**
+   * 像素形态自主飞行控制器
+   *
+   * 视频只负责姿势，位移全部交给 Rust 的 `step_pet_move`：它按当前显示器工作区、
+   * DPI 与**角色本体轮廓**夹紧，并回传轮廓中心与可用范围供这里选点。
+   * 只有「像素形态 + 飞行中」才会跑，漫步控制器此时已停表，因此同一时刻
+   * 只有一个控制器在写窗口位置。
+   */
+  useEffect(() => {
+    if (
+      !isTauriRuntime() ||
+      form !== "pixel" ||
+      formPhase !== "none" ||
+      state !== "pixelFly" ||
+      lockPosition ||
+      menuState.open ||
+      bubbleChatOpen ||
+      gameCompatActive
+    ) {
+      return;
+    }
+
+    let cancelled = false;
+    let ticking = false;
+    let lastTickAt = performance.now();
+
+    /** 到点自行降落，并把当前落点落盘 */
+    const land = () => {
+      flightSessionEndRef.current = null;
+      stopFlying();
+      if (rememberPositionRef.current) {
+        void saveCurrentPetPosition().catch(() => {
+          // 落盘失败不影响下次起飞，下一次交互还会再落盘
+        });
+      }
+    };
+
+    const runStep = async (dtSeconds: number) => {
+      try {
+        let bounds = flightBoundsRef.current;
+        let center = flightCenterRef.current;
+        // 首帧先用 (0,0) 探一次几何：窗口不动，但能拿到轮廓中心与可用范围
+        if (!bounds || !center) {
+          const probe = await stepPetMove(0, 0);
+          if (cancelled || probe.blocked) {
+            return;
+          }
+          bounds = { minX: probe.minX, minY: probe.minY, maxX: probe.maxX, maxY: probe.maxY };
+          center = { x: probe.centerX, y: probe.centerY };
+          flightBoundsRef.current = bounds;
+          flightCenterRef.current = center;
+        }
+
+        const plan = planFlightStep({
+          center,
+          target: flightTargetRef.current,
+          velocity: flightVelocityRef.current,
+          bounds,
+          facingLeft: flightFacingRef.current,
+          dtSeconds,
+        });
+        flightTargetRef.current = plan.target;
+        if (plan.facingLeft !== flightFacingRef.current) {
+          flightFacingRef.current = plan.facingLeft;
+          setFlightFacingLeft(plan.facingLeft);
+        }
+
+        // 位移小于半个物理像素时不发 IPC（DPI 换算后仍会取整成 0）
+        if (Math.abs(plan.step.x) < 0.4 && Math.abs(plan.step.y) < 0.4) {
+          flightVelocityRef.current = plan.velocity;
+          return;
+        }
+
+        const outcome: MoveStepOutcome = await stepPetMove(plan.step.x, plan.step.y);
+        if (cancelled) {
+          return;
+        }
+        if (outcome.blocked) {
+          // 被临时状态挡住（锁定位置 / 拖拽 / 菜单等后端侧状态）：保留运动状态待恢复
+          flightVelocityRef.current = plan.velocity;
+          return;
+        }
+
+        flightCenterRef.current = { x: outcome.centerX, y: outcome.centerY };
+        flightBoundsRef.current = {
+          minX: outcome.minX,
+          minY: outcome.minY,
+          maxX: outcome.maxX,
+          maxY: outcome.maxY,
+        };
+        flightVelocityRef.current = {
+          x: outcome.hitX ? 0 : plan.velocity.x,
+          y: outcome.hitY ? 0 : plan.velocity.y,
+        };
+        // 后端报告撞边（轮廓贴住工作区边界）时立刻改选目标，避免继续顶着墙飞
+        if (outcome.hitX || outcome.hitY) {
+          flightTargetRef.current = null;
+        }
+      } catch {
+        // 单帧 IPC 失败不终止飞行：下一帧继续，连续失败的场景由窗口不可见等状态兜住
+      }
+    };
+
+    const tick = () => {
+      if (cancelled || ticking) {
+        return;
+      }
+      if (flightSessionEndRef.current !== null && Date.now() >= flightSessionEndRef.current) {
+        land();
+        return;
+      }
+      // 帧间隔取「上一次 tick 到现在」：必须在开始本次推进**之前**算好并推进计时基准，
+      // 否则 dt 恒为 0，速度永远加不起来（曾真实出现：控制器在跑但窗口一动不动）。
+      const now = performance.now();
+      const dtSeconds = (now - lastTickAt) / 1000;
+      lastTickAt = now;
+      ticking = true;
+      void runStep(dtSeconds).finally(() => {
+        ticking = false;
+      });
+    };
+
+    const timer = window.setInterval(tick, FLIGHT_TICK_MS);
+    tick();
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [
+    bubbleChatOpen,
+    form,
+    formPhase,
+    gameCompatActive,
+    lockPosition,
+    menuState.open,
+    state,
+    stopFlying,
+  ]);
+
+  /**
+   * 锁定桌面位置时终止飞行（而不是「原地悬停」）
+   *
+   * 锁定后后端会拒绝一切移动，飞行状态继续下去只会让角色在原地拍翅膀；
+   * 这里直接降落回像素待机，解锁后由随机起飞 / 菜单重新起飞。
+   */
+  useEffect(() => {
+    if (!lockPosition || state !== "pixelFly") {
+      return;
+    }
+    flightSessionEndRef.current = null;
+    stopFlying();
+  }, [lockPosition, state, stopFlying]);
 
   useEffect(() => {
     if (!menuState.open) {
@@ -2230,6 +2518,36 @@ export function App() {
     });
   };
 
+  /**
+   * 人工测试入口：切换形态
+   *
+   * 只做「请求」：真正开始播放过渡前会先停掉漫步 / 贴边（见 handleFormSwitchRequest），
+   * 重复点击由状态机的过渡阶段与令牌挡住。
+   */
+  const handleManualSwitchForm = useCallback(
+    (target: PetForm) => {
+      if (!profile.supportsPixelForm) {
+        return;
+      }
+      requestFormSwitch(target);
+    },
+    [profile.supportsPixelForm, requestFormSwitch]
+  );
+
+  /** 人工测试入口：开始 / 停止飞行（停止后回到像素待机） */
+  const handleManualToggleFlight = useCallback(() => {
+    if (stateRef.current === "pixelFly") {
+      stopFlying();
+      if (rememberPositionRef.current) {
+        void saveCurrentPetPosition().catch(() => {
+          // 落盘失败不影响后续操作
+        });
+      }
+      return;
+    }
+    startFlying();
+  }, [startFlying, stopFlying]);
+
   /** 命令失败时用台词气泡提示，避免「点了没反应」的静默失败 */
   const notifyCommandFailure = (action: string, error: unknown) => {
     const reason =
@@ -2578,7 +2896,8 @@ export function App() {
   } as CSSProperties;
 
   // 贴边停靠的镜像只由「停在哪一侧」决定（停靠素材是贴着画布某一侧边缘绘制的，
-  // 与漫步方向无关）；其余状态沿用「漫步方向 / 用户镜像设置」的既有规则。
+  // 与漫步方向无关）；像素形态跟随飞行朝向（垂直飞行时保持上一次朝向）；
+  // 其余状态沿用「漫步方向 / 用户镜像设置」的既有规则。
   const walkFlip =
     state === "walk" && walkDirection !== null
       ? shouldFlipForWalk(walkDirection, profile.walkNaturalFacing)
@@ -2586,7 +2905,9 @@ export function App() {
   const effectiveFlipped =
     state === "dock"
       ? shouldFlipForDock(dockEdge, getDockEdgeAnchor(profile), walkFlip)
-      : walkFlip;
+      : form === "pixel"
+        ? flightFacingLeft
+        : walkFlip;
 
   // 遮罩坐标需要跟随当前镜像状态：在渲染阶段写入，供 rAF 中的热区上报读取
   petFlippedRef.current = effectiveFlipped;
@@ -2635,9 +2956,17 @@ export function App() {
         profile={profile}
         state={state}
         dockPhase={dockPhase}
+        formPhase={formPhase}
         flipped={effectiveFlipped}
         lockedPosition={lockPosition}
         dockEdge={dockEdge}
+        // 过渡片段真正播完才切形态：令牌随片段一起传回，旧片段的迟到回调会被丢弃
+        onSingleShotEnd={() => finishFormTransition(formToken, true)}
+        onMediaError={() => {
+          if (formPhase !== "none") {
+            finishFormTransition(formToken, false);
+          }
+        }}
         onPointerDown={handlePetPointerDown}
         onContextMenu={handlePetContextMenu}
         onKeyboardActivate={handleKeyboardActivate}
@@ -2657,6 +2986,12 @@ export function App() {
         lockPosition={lockPosition}
         autoWalkEnabled={autoWalkEnabled}
         llmEnabled={llmEnabled}
+        showPixelFormControls={TEMP_PIXEL_MANUAL_CONTROLS}
+        supportsPixelForm={profile.supportsPixelForm}
+        pixelForm={form}
+        pixelFlying={state === "pixelFly"}
+        onSwitchForm={handleManualSwitchForm}
+        onToggleFlight={handleManualToggleFlight}
         onSwitchPet={handleSwitchPet}
         onToggleAlwaysOnTop={handleToggleAlwaysOnTop}
         onTogglePassthrough={handleTogglePassthrough}

@@ -259,6 +259,91 @@ pub fn compute_walk_step_by_window(
     )
 }
 
+/// 二维步进结果（像素形态自主飞行的单次移动）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MoveStepResult {
+    /// 步进后矩形左上角（物理像素）
+    pub x: i32,
+    pub y: i32,
+    /// 横向是否被工作区边界挡住（请求位置越界即视为挡住）
+    pub hit_x: bool,
+    /// 纵向是否被工作区边界挡住
+    pub hit_y: bool,
+}
+
+/// 按二维位移移动「角色轮廓」并逐轴夹紧到工作区内，返回新位置与逐轴触边标记
+///
+/// 与 `compute_walk_step` 的区别：
+/// 1. 一次同时处理横纵两个方向（像素形态允许水平、垂直与斜向飞行）；
+/// 2. **逐轴**报告是否被边界挡住，控制器据此在撞边后立即改选目标点，
+///    而不是等下一次距离判定；
+/// 3. 夹紧基准仍是角色轮廓矩形，而不是整块透明窗口。
+pub fn compute_move_step(
+    visual: PhysicalBounds,
+    work_area: PhysicalBounds,
+    dx: i32,
+    dy: i32,
+) -> MoveStepResult {
+    let min_x = i64::from(work_area.x);
+    let min_y = i64::from(work_area.y);
+    let max_x = min_x + i64::from(work_area.width) - i64::from(visual.width);
+    let max_y = min_y + i64::from(work_area.height) - i64::from(visual.height);
+
+    let desired_x = i64::from(visual.x) + i64::from(dx);
+    let desired_y = i64::from(visual.y) + i64::from(dy);
+
+    // 轮廓比工作区更宽/更高时无法两侧都装下：贴住工作区起点，避免被整体推出屏幕
+    let (x, hit_x) = if max_x <= min_x {
+        (min_x, desired_x != min_x)
+    } else {
+        let clamped = desired_x.clamp(min_x, max_x);
+        (clamped, clamped != desired_x)
+    };
+    let (y, hit_y) = if max_y <= min_y {
+        (min_y, desired_y != min_y)
+    } else {
+        let clamped = desired_y.clamp(min_y, max_y);
+        (clamped, clamped != desired_y)
+    };
+
+    MoveStepResult {
+        x: i32::try_from(x).unwrap_or(visual.x),
+        y: i32::try_from(y).unwrap_or(visual.y),
+        hit_x,
+        hit_y,
+    }
+}
+
+/// 轮廓中心在工作区内的可用取值范围（物理像素）
+///
+/// 返回 `(min_x, min_y, max_x, max_y)`：轮廓中心落在该范围内时，整块轮廓都在工作区内。
+/// 轮廓尺寸超过工作区时区间退化为工作区中心点，保证仍有唯一可用落点。
+pub fn compute_content_center_range(
+    content_size: (u32, u32),
+    work_area: PhysicalBounds,
+) -> (f64, f64, f64, f64) {
+    let area_x = f64::from(work_area.x);
+    let area_y = f64::from(work_area.y);
+    let area_w = f64::from(work_area.width);
+    let area_h = f64::from(work_area.height);
+    let content_w = f64::from(content_size.0);
+    let content_h = f64::from(content_size.1);
+
+    let half_w = content_w / 2.0;
+    let half_h = content_h / 2.0;
+    let min_x = area_x + half_w;
+    let min_y = area_y + half_h;
+    let max_x = area_x + area_w - half_w;
+    let max_y = area_y + area_h - half_h;
+
+    (
+        if min_x > max_x { area_x + area_w / 2.0 } else { min_x },
+        if min_y > max_y { area_y + area_h / 2.0 } else { min_y },
+        if min_x > max_x { area_x + area_w / 2.0 } else { max_x },
+        if min_y > max_y { area_y + area_h / 2.0 } else { max_y },
+    )
+}
+
 /// 窗口尺寸变化时保持底部中心点物理坐标不变，计算新的左上角物理位置
 pub fn compute_anchored_resize_position(
     current_x: i32,
@@ -374,11 +459,11 @@ pub fn visual_correction_to_work_area(visual: PhysicalBounds, work_area: Physica
 #[cfg(test)]
 mod tests {
     use super::{
-        clamp_position_to_work_area, compute_anchored_resize_position, compute_dock_snap,
-        compute_menu_resize_position, compute_walk_step, compute_walk_step_by_window,
-        is_correction_sane, is_point_in_rects, should_apply_position_change,
-        visual_correction_to_work_area, visual_rect_physical, DockSide, InteractiveRect,
-        MenuPanelSide, PhysicalBounds, EDGE_SNAP_TOLERANCE_PX,
+        clamp_position_to_work_area, compute_anchored_resize_position, compute_content_center_range,
+        compute_dock_snap, compute_menu_resize_position, compute_move_step, compute_walk_step,
+        compute_walk_step_by_window, is_correction_sane, is_point_in_rects,
+        should_apply_position_change, visual_correction_to_work_area, visual_rect_physical, DockSide,
+        InteractiveRect, MenuPanelSide, PhysicalBounds, EDGE_SNAP_TOLERANCE_PX,
     };
 
     #[test]
@@ -992,5 +1077,136 @@ mod tests {
             compute_walk_step_by_window((50, 10), (260, 330), narrow, 1, 12),
             (0, 0)
         );
+    }
+
+    #[test]
+    fn move_step_moves_both_axes_and_clamps_per_axis() {
+        let area = PhysicalBounds {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1040,
+        };
+        let visual = PhysicalBounds {
+            x: 400,
+            y: 300,
+            width: 140,
+            height: 140,
+        };
+
+        // 斜向移动：两轴同时生效
+        let diagonal = compute_move_step(visual, area, 12, -9);
+        assert_eq!((diagonal.x, diagonal.y), (412, 291));
+        assert!(!diagonal.hit_x && !diagonal.hit_y);
+
+        // 只越界一轴：另一轴仍照常前进
+        let right_edge = compute_move_step(
+            PhysicalBounds {
+                x: 1770,
+                y: 300,
+                width: 140,
+                height: 140,
+            },
+            area,
+            30,
+            -5,
+        );
+        assert_eq!((right_edge.x, right_edge.y), (1780, 295));
+        assert!(right_edge.hit_x);
+        assert!(!right_edge.hit_y);
+
+        // 四边都不能越界（工作区以内为 [0, 1920-140] × [0, 1040-140]）
+        let top_left = compute_move_step(
+            PhysicalBounds {
+                x: 0,
+                y: 0,
+                width: 140,
+                height: 140,
+            },
+            area,
+            -20,
+            -20,
+        );
+        assert_eq!((top_left.x, top_left.y), (0, 0));
+        assert!(top_left.hit_x && top_left.hit_y);
+
+        let bottom_right = compute_move_step(
+            PhysicalBounds {
+                x: 1780,
+                y: 900,
+                width: 140,
+                height: 140,
+            },
+            area,
+            20,
+            20,
+        );
+        assert_eq!((bottom_right.x, bottom_right.y), (1780, 900));
+        assert!(bottom_right.hit_x && bottom_right.hit_y);
+    }
+
+    #[test]
+    fn move_step_keeps_secondary_monitor_negative_coordinates() {
+        let secondary = PhysicalBounds {
+            x: -1920,
+            y: -200,
+            width: 1920,
+            height: 1040,
+        };
+        let visual = PhysicalBounds {
+            x: -1900,
+            y: -100,
+            width: 140,
+            height: 140,
+        };
+        let step = compute_move_step(visual, secondary, -30, 30);
+        assert_eq!(step.x, -1920);
+        assert_eq!(step.y, -70);
+        assert!(step.hit_x);
+        assert!(!step.hit_y);
+    }
+
+    #[test]
+    fn move_step_handles_content_larger_than_work_area() {
+        let tiny = PhysicalBounds {
+            x: 0,
+            y: 0,
+            width: 120,
+            height: 120,
+        };
+        let step = compute_move_step(
+            PhysicalBounds {
+                x: 40,
+                y: 40,
+                width: 200,
+                height: 200,
+            },
+            tiny,
+            10,
+            10,
+        );
+        // 无法两侧装下时贴住工作区起点，并如实报告两轴都被挡住
+        assert_eq!((step.x, step.y), (0, 0));
+        assert!(step.hit_x && step.hit_y);
+    }
+
+    #[test]
+    fn content_center_range_insets_work_area_by_half_content() {
+        let area = PhysicalBounds {
+            x: -1920,
+            y: 0,
+            width: 1920,
+            height: 1040,
+        };
+        let (min_x, min_y, max_x, max_y) = compute_content_center_range((140, 200), area);
+        assert_eq!((min_x, min_y), (-1850.0, 100.0));
+        assert_eq!((max_x, max_y), (-70.0, 940.0));
+
+        // 轮廓比工作区更大：退化为工作区中心，保证仍有一个确定的落点
+        let (min_x, min_y, max_x, max_y) = compute_content_center_range((3000, 2000), area);
+        assert_eq!(min_x, max_x);
+        assert_eq!(min_y, max_y);
+        assert_eq!(min_x, -960.0);
+        assert_eq!(min_y, 520.0);
     }
 }

@@ -1,40 +1,105 @@
-import { forwardRef, type ReactNode } from "react";
-import { getPetRenderAsset } from "../core/petRegistry";
-import type { PetAssetConfig, PetDockPhase, PetProfile, PetState } from "../core/types";
+import { forwardRef, useMemo, type CSSProperties, type ReactNode } from "react";
+import { getPixelDisplayReference, resolveRenderAsset } from "../core/petRegistry";
+import {
+  PET_MEDIA_AREA,
+  isNaturalMediaBox,
+  resolvePixelMediaBox,
+} from "../core/pixelFormLayout";
+import type {
+  PetAssetConfig,
+  PetDockPhase,
+  PetFormPhase,
+  PetPixelDisplay,
+  PetProfile,
+  PetState,
+} from "../core/types";
 
 interface PetSpriteProps {
   profile: PetProfile;
   state: PetState;
   /** 贴边停靠当前阶段：决定停靠状态该取哪一段素材 */
   dockPhase?: PetDockPhase;
+  /** 形态切换过渡阶段：非 `none` 时优先播放过渡片段 */
+  formPhase?: PetFormPhase;
   flipped?: boolean;
   lockedPosition?: boolean;
   /** 贴边停靠时靠住的一侧，用于播放对应方向的倚靠动画 */
   dockEdge?: "left" | "right" | null;
+  /** 单次播放片段（形态过渡）自然播完后回调，由状态机推进下一步 */
+  onSingleShotEnd?: () => void;
+  /** 视频 / 图片加载或解码失败，由状态机兜底回到安全形态 */
+  onMediaError?: () => void;
   onPointerDown: (event: React.PointerEvent<HTMLDivElement>) => void;
   onContextMenu: (event: React.MouseEvent<HTMLDivElement>) => void;
   onKeyboardActivate?: () => void;
 }
 
-/** 透明图片 / 视频渲染器（WebP 静态图、动态 WebP 与 WebM 视频共用一个入口） */
-function renderImagePet(asset: PetAssetConfig, flipped: boolean): ReactNode {
-  const flippedClass = flipped ? "is-flipped" : "";
+/**
+ * 像素形态素材的显示盒换算成内联样式
+ *
+ * 用布局尺寸（width/height + relative 偏移）而不是 transform 缩放：
+ * 命中热区与碰撞边界都按贴图元素的**布局盒**换算 alpha 轮廓，
+ * transform 不会改变布局盒，会让轮廓与实际像素错位。
+ * `--pet-scale` 由舞台注入，这里只给出未缩放的基准值，交给 calc 统一缩放。
+ */
+function buildMediaStyle(
+  display: PetPixelDisplay | undefined,
+  profile: PetProfile
+): { style: CSSProperties; calibrated: boolean } {
+  const reference = getPixelDisplayReference(profile);
+  if (!display || !reference) {
+    return { style: {}, calibrated: false };
+  }
+  const box = resolvePixelMediaBox(display, reference);
+  if (isNaturalMediaBox(box, display.canvas)) {
+    return { style: {}, calibrated: false };
+  }
+  // 元素默认由 flex 居中，这里换算成相对居中位置的偏移
+  const naturalLeft = (PET_MEDIA_AREA.width - box.width) / 2;
+  const naturalTop = (PET_MEDIA_AREA.height - box.height) / 2;
+  const offsetX = box.left - naturalLeft;
+  const offsetY = box.top - naturalTop;
+  const style = {
+    "--pet-media-width": `calc(${box.width.toFixed(2)}px * var(--pet-scale, 1))`,
+    "--pet-media-height": `calc(${box.height.toFixed(2)}px * var(--pet-scale, 1))`,
+    "--pet-media-dx": `calc(${offsetX.toFixed(2)}px * var(--pet-scale, 1))`,
+    "--pet-media-dy": `calc(${offsetY.toFixed(2)}px * var(--pet-scale, 1))`,
+  } as CSSProperties;
+  return { style, calibrated: true };
+}
 
-  // 约定（AGENTS.md）：超大循环动画使用带 alpha 通道的 WebM（VP9 + yuva420p）时，
-  // 走 <video> 播放；其余静态图与动态 WebP 仍由 <img> 承担，浏览器原生逐帧播放。
+/** 透明图片 / 视频渲染器（WebP 静态图、动态 WebP 与 WebM 视频共用一个入口） */
+function renderImagePet(
+  asset: PetAssetConfig,
+  profile: PetProfile,
+  flipped: boolean,
+  callbacks: { onSingleShotEnd?: () => void; onMediaError?: () => void }
+): ReactNode {
+  const flippedClass = flipped ? "is-flipped" : "";
+  const { style: mediaStyle, calibrated: hasCalibration } = buildMediaStyle(
+    asset.display,
+    profile
+  );
+
+  // 约定（AGENTS.md）：超大循环动画与形态过渡片段使用带 alpha 通道的 WebM
+  // （VP9 + yuva420p），走 <video> 播放；其余静态图与动态 WebP 仍由 <img> 承担。
   if (asset.src.toLowerCase().endsWith(".webm")) {
     return (
       <video
         key={asset.src}
-        className={`pet-video ${flippedClass}`}
+        className={`pet-video ${flippedClass} ${hasCalibration ? "is-calibrated" : ""}`}
         crossOrigin="anonymous"
+        style={mediaStyle}
         src={asset.src}
         aria-label={asset.alt}
         autoPlay
-        loop
+        // 单次播放的过渡片段必须停在末帧，由 ended 事件驱动形态切换
+        loop={!asset.singleShot}
         muted
         playsInline
         disablePictureInPicture
+        onEnded={asset.singleShot ? callbacks.onSingleShotEnd : undefined}
+        onError={asset.singleShot ? callbacks.onMediaError : undefined}
       />
     );
   }
@@ -45,26 +110,33 @@ function renderImagePet(asset: PetAssetConfig, flipped: boolean): ReactNode {
       // 导致 `getImageData` 抛错、alpha 轮廓永远采样失败（命中与撞边随之失效）。
       // 属性必须写在 `src` 之前，浏览器才会按 CORS 模式发起请求。
       crossOrigin="anonymous"
-      className={`pet-image ${flippedClass}`}
+      className={`pet-image ${flippedClass} ${hasCalibration ? "is-calibrated" : ""}`}
+      style={mediaStyle}
       src={asset.src}
       alt={asset.alt}
       draggable={false}
+      onError={callbacks.onMediaError}
     />
   );
 }
 
 /** 按角色声明的 renderer 分发对应渲染实现 */
-function renderPetVisual(asset: PetAssetConfig, profile: PetProfile, flipped: boolean): ReactNode {
+function renderPetVisual(
+  asset: PetAssetConfig,
+  profile: PetProfile,
+  flipped: boolean,
+  callbacks: { onSingleShotEnd?: () => void; onMediaError?: () => void }
+): ReactNode {
   switch (profile.renderer) {
     case "spritesheet":
       // 预留序列帧精灵图渲染接入点（后续可在此接入 Canvas / CSS steps 帧动画播放器）
-      return renderImagePet(asset, flipped);
+      return renderImagePet(asset, profile, flipped, callbacks);
     case "live2d":
       // 预留 Live2D 模型渲染接入点（后续可在此挂载 WebGL / Live2D Cubism 视图组件）
-      return renderImagePet(asset, flipped);
+      return renderImagePet(asset, profile, flipped, callbacks);
     case "image":
     default:
-      return renderImagePet(asset, flipped);
+      return renderImagePet(asset, profile, flipped, callbacks);
   }
 }
 
@@ -104,9 +176,12 @@ export const PetSprite = forwardRef<HTMLDivElement, PetSpriteProps>(
       profile,
       state,
       dockPhase = "stay",
+      formPhase = "none",
       flipped = false,
       lockedPosition = false,
       dockEdge = null,
+      onSingleShotEnd,
+      onMediaError,
       onPointerDown,
       onContextMenu,
       onKeyboardActivate,
@@ -120,13 +195,17 @@ export const PetSprite = forwardRef<HTMLDivElement, PetSpriteProps>(
       }
     };
 
-    // 停靠状态按阶段取素材（出现 / 常驻 / 眨眼 / 消失），其余状态按状态取；
-    // 阶段类名供样式区分「常驻的轻微起伏」与三段一次性过渡素材。
-    const asset = getPetRenderAsset(profile, state, dockPhase);
+    // 形态过渡优先，其次停靠阶段、最后按状态取素材；
+    // 阶段类名供样式区分「常驻的轻微起伏」与一次性过渡素材。
+    const asset = resolveRenderAsset(profile, state, dockPhase, formPhase);
     const dockClass =
       state === "dock"
         ? `pet-dock-phase-${dockPhase} ${dockEdge ? `pet-dock-${dockEdge}` : ""}`
         : "";
+    const mediaCallbacks = useMemo(
+      () => ({ onSingleShotEnd, onMediaError }),
+      [onSingleShotEnd, onMediaError]
+    );
 
     return (
       <div
@@ -141,7 +220,7 @@ export const PetSprite = forwardRef<HTMLDivElement, PetSpriteProps>(
         tabIndex={0}
         aria-label={`${profile.name}桌面宠物`}
       >
-        {renderPetVisual(asset, profile, flipped)}
+        {renderPetVisual(asset, profile, flipped, mediaCallbacks)}
         {state === "pat" && renderHeadPatEffects()}
       </div>
     );

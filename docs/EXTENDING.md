@@ -13,11 +13,13 @@
   - **前端**在 `src/core/petRegistry.ts` 中直接导入该 JSON，并与 `src/core/pets/` 下的贴图 URL 映射和台词资源包合并为完整 `PetProfile`；宠物贴图通过 `src/core/assetUrl.ts`（`resolvePetAssetUrl`）在 Tauri 桌面端走 `http://petasset.localhost/` 外置加载，不内联进前端产物与 `.exe`。
   - **Rust 后端**在 `src-tauri/src/catalog.rs` 中通过 `init_catalog_from_app` 于运行期优先读取外置 `resources/petCatalog.json`（开发态回退 `src/core/petCatalog.json`，缺失或损坏时回退编译期内置 JSON），自动驱动配置合法性校验、系统托盘分类子菜单生成与托盘悬浮提示。
 - **前端核心与界面分层**：
-  - `src/core/types.ts`：定义 `PetProfile`、`PetCategory`、`PetAssetBundle`、`PetDockPhase`、`PetDockSegments`、`PetRendererKind`、`PetState`、`SettingsSection`（含 `"window"`）、`GameCompatBehavior`、`GameCompatChangedEvent`、`ShortcutSettings`、`ShortcutStatusItem`、`PublicLlmSettings`、`AppSettingsPatch`、`LlmSettingsUpdate`、`ChatMessage`、`ChatHistoryChangedEvent`、`ChatDeltaEvent`、`ChatReplyBubbleEvent`、`LlmTestResult` 等共享类型契约，并从 `petCatalog.json` 动态读取默认角色与官方人设作为 `DEFAULT_APP_SETTINGS` 初始值。
+  - `src/core/types.ts`：定义 `PetProfile`、`PetCategory`、`PetAssetBundle`、`PetDockPhase`、`PetDockSegments`、`PetForm`、`PetFormPhase`、`PetPixelDisplay`、`PetFormAssets`、`PetRendererKind`、`PetState`、`SettingsSection`（含 `"window"`）、`GameCompatBehavior`、`GameCompatChangedEvent`、`ShortcutSettings`、`ShortcutStatusItem`、`PublicLlmSettings`、`AppSettingsPatch`、`LlmSettingsUpdate`、`ChatMessage`、`ChatHistoryChangedEvent`、`ChatDeltaEvent`、`ChatReplyBubbleEvent`、`MoveStepOutcome`、`LlmTestResult` 等共享类型契约，并从 `petCatalog.json` 动态读取默认角色与官方人设作为 `DEFAULT_APP_SETTINGS` 初始值。
   - `src/core/assetUrl.ts`：对外提供 `resolvePetAssetUrl`，在桌面端走 `petasset` 协议读取外置 `resources/`，在 Vite 预览阶段走 `/__pet_assets__/`。
   - `src/assets/pets/`：按角色 ID 存放正式美术资源（统一为 **WebP**：静态图与动态图均用 `.webp`；超大循环动画可选用带 alpha 的 `.webm`），已内置 `hutao/`、`odette/`、`aemeath/`，发布时外置到 `resources/pets/`。
   - `src/core/pets/`：按角色拆分贴图路径配置与台词包（已内置 `hutao.ts`、`odette.ts`、`aemeath.ts`），并在 `index.ts` 中汇总导出 `PET_ASSET_BUNDLES`。
-  - `src/core/petRegistry.ts`：对外提供 `PET_CATEGORIES`、`PET_LIST`、`PET_REGISTRY`、`getPetProfile`、`getPetCategory`、`getPetsByCategory`、`getCategoryCounts`、`searchPets` 等查询与校验能力，以及贴边分段素材解析（`getPetRenderAsset`、`getDockSegmentAsset`、`getDockPhaseDurationMs`、`getDockEdgeAnchor`、`hasDockSegment`）。
+  - `src/core/petRegistry.ts`：对外提供 `PET_CATEGORIES`、`PET_LIST`、`PET_REGISTRY`、`getPetProfile`、`getPetCategory`、`getPetsByCategory`、`getCategoryCounts`、`searchPets` 等查询与校验能力，以及贴边分段素材解析（`getPetRenderAsset`、`getDockSegmentAsset`、`getDockPhaseDurationMs`、`getDockEdgeAnchor`、`hasDockSegment`）与形态相关解析（`getFormTransitionAsset`、`resolveRenderAsset`、`getPixelDisplayReference`）。
+- `src/core/pixelFormLayout.ts`：像素形态素材的显示标定换算（`containBox`、`resolvePixelMediaBox`、`resolveBodyBoxPx`），把画布尺寸不同的像素待机 / 飞行素材统一成同一可见尺寸并按颈部锚点对位。
+- `src/core/flightController.ts`：像素形态自主飞行的运动规划纯函数（`pickFlightTarget`、`planFlightStep`），负责选点、加速 / 到站减速、朝向滞回与撞边改点，不碰 DOM 与窗口。
   - `src/core/features.ts`：集中维护设置窗口一级导航 `SETTINGS_NAV_ITEMS`、平台能力清单 `FEATURE_MODULES` 与 `isValidSettingsSection`。
   - `src/core/usePetStateMachine.ts`：独立于 UI 与渲染层的行为状态机 Hook（提供 `sayLine` 支持外部台词气泡联动；待机微动作可用 `enableMicroActions` 关闭；`sayAmbientLine` 用于空闲主动搭话）。
   - `src/core/petGesture.ts`：点击手势的纯函数判定（单击 / 双击 / 狂点），供主窗口事件处理与单元测试复用。
@@ -70,7 +72,11 @@ src/assets/pets/example_pet/
 ├── dock-appear.webp # 可选：贴边 · 出现（自屏幕边缘探出，只播一次）
 ├── dock-stay.webp   # 可选：贴边 · 常驻（停留期间展示的姿态）
 ├── dock-blink.webp  # 可选：贴边 · 常驻眨眼（只播一次，播完回常驻）
-└── dock-vanish.webp # 可选：贴边 · 消失（缩回屏幕边缘，只播一次）
+├── dock-vanish.webp # 可选：贴边 · 消失（缩回屏幕边缘，只播一次）
+├── pixel-idle.webp  # 可选：像素形态待机（循环）
+├── pixel-fly.webm   # 可选：像素形态飞行姿势（原地循环，位移由窗口负责）
+├── form-to-pixel.webm # 可选：人形 → 像素 过渡片段（只播一次）
+└── form-to-human.webm # 可选：像素 → 人形 过渡片段（只播一次）
 ```
 
 > `cool` / `surprised` / `snowman` 属于**角色专属彩蛋状态**——不是每个角色都有的状态，只由拥有对应贴图的角色自己声明（例如胡桃有 `cool` + `surprised`，奥黛塔有 `snowman`，爱弥斯两者皆无）。状态机抽待机彩蛋时会用 `resolveMicroActionPool` 按 `profile.assets` 过滤，没有素材的角色绝不会被抽中，不会出现「同一张 idle 换台词」的观感。若为某角色登记了其中任一贴图，就必须同时登记同状态台词（`src/core/petRegistry.test.ts` 会校验这一约束）。
@@ -116,6 +122,55 @@ src/assets/pets/example_pet/
 - 四段必须共用同一张画布尺寸与角色绘制位置（爱弥斯均为 720×826、角色贴左边缘），否则切换阶段时角色会跳位。贴边落位用的是**常驻段**的 alpha 轮廓——出现 / 消失的过渡帧只有贴着边缘的一条细边（实测出现首帧 15×90 像素），拿它贴边会把窗口放到错误位置。
 - 缺省回退顺序为「当前阶段 → 常驻段 → `assets.dock` → `idle`」，并且**没有登记某段就不播该段**：只放一张 `dock.webp` 的胡桃 / 奥黛塔直接进入常驻、离场也不播消失，行为与拆分前完全一致。
 - 镜像是 `edgeAnchor`：四段共用画布，只需在 `stay`（或 `assets.dock`）声明一次，由 `getDockEdgeAnchor` 读取；停左缘不镜像、停右缘镜像。
+
+#### 像素形态与自主飞行（可选增强）
+
+角色的**形态**（`PetForm`：`human` / `pixel`）与**动作**（`PetState`）分开建模：形态决定用哪套美术与哪些行为，
+状态只描述当前在做什么。像素形态的动作是 `pixelIdle`（待机）与 `pixelFly`（飞行），人形继续使用
+`idle` / `walk` / `dock` 等既有状态。登记齐「两段过渡 + 待机 + 飞行」四样素材后
+`profile.supportsPixelForm` 才为真，缺任何一项该角色都完全不受影响。
+
+| 素材字段 | 文件 | 作用 |
+| --- | --- | --- |
+| `assets.pixelIdle` | `pixel-idle.webp` | 像素待机（循环动态 WebP） |
+| `assets.pixelFly` | `pixel-fly.webm` | 飞行姿势（原地循环 WebM，位移由窗口负责） |
+| `formAssets.toPixel` | `form-to-pixel.webm` | 人形 → 像素过渡，`singleShot: true` |
+| `formAssets.toHuman` | `form-to-human.webm` | 像素 → 人形过渡，`singleShot: true` |
+
+实现约定：
+
+- **过渡片段必须真正播完**：两段过渡素材标 `singleShot: true`，`PetSprite` 用 `loop={false}` 播放并在
+  `ended` 事件里回调；状态机用「令牌 + 时长兜底」收尾——每次开始过渡自增令牌，旧片段迟到的
+  `ended` / `error` 因令牌不匹配被丢弃，绝不会把已经换过角色 / 又被拖拽打断的状态改回去。
+  加载失败（`onMediaError`）一律退回人形，并在本次运行内不再反复尝试像素形态。
+- **切形态前先停控制器**：状态机只判断「该不该切」（`requestFormSwitch`），真正动手由 App 的
+  `onFormSwitchRequest` 回调先停漫步 / 结束贴边 / 清理挂起步进，再调 `beginFormTransition` 播放片段；
+  过渡期间状态置为待机，漫步与飞行控制器都不会启动。
+- **显示标定 `display`**：像素待机（768×880）与飞行（1024×1024）画布和角色可见尺寸都不同。
+  素材声明 `{ canvas, bodyHeight, neck }`——本体可见高度占画布的比例 + 颈部锚点，
+  `pixelFormLayout` 据此把飞行素材缩到与待机相同的可见尺寸、并按颈部对位，
+  起飞 / 转向 / 落地不会突然跳位或变大。像素待机本身保持自然 `contain` 布局，
+  这样过渡片段（同一 768×880 画布，末帧逐像素等于待机姿态）结束时与待机无缝衔接。
+  缩放与偏移写进**布局尺寸**（`width/height` + `relative left/top`），不能用 `transform`：
+  命中热区与碰撞边界都按贴图元素的布局盒换算 alpha 轮廓。
+- **本体盒 `bodyBox`**：飞行素材四周有散落星光粒子，alpha 包络比角色本体大一圈。
+  碰撞、贴边与工作区夹紧按 `bodyBox`（画布归一化坐标）计算，命中热区仍按真实 alpha 轮廓。
+  `bodyBox` 应取全帧本体的并集（稳定、不随帧抖动）。
+- **飞行位移由 Rust 执行**：新增 `step_pet_move(dxLogical, dyLogical)` 命令（`window_math::compute_move_step`
+  + `compute_content_center_range`），复用当前显示器工作区、DPI 与角色轮廓夹紧，逐轴返回撞边标记，
+  并回传轮廓中心与「中心可用范围」；前一帧的 `(0,0)` 调用只探几何不移动窗口。
+  前端 `flightController` 只做选点与速度规划（加速 / 到站减速 / 朝向滞回）。
+- **朝向**：飞行素材原生朝右（`facing: "right"`），水平速度明显向左时镜像、明显向右时恢复，
+  近乎垂直时保持上一次朝向；镜像只影响 `scaleX(-1)`，不影响布局盒与轮廓换算。
+- **同一时刻只有一个控制器写窗口位置**：漫步 effect 在像素形态 / 过渡期间整体停表，飞行 effect 只在
+  `form === "pixel" && state === "pixelFly"` 运行；拖拽、锁定位置、隐藏窗口、换角色都会终止飞行并
+  清空挂起步进，打开菜单 / 展开气泡聊天则暂停（后端 `step_pet_move` 同样会拒绝移动）。
+- **随机自主切换**：人形安静待机 45–110 秒后自行变像素形态，像素待机 8–20 秒后自行起飞，
+  一次像素形态会话持续 70–150 秒后无论是否在飞都恢复人形。倒计时用「截止时间 + 轮询」而不是一次性
+  定时器：自主漫步穿插不会重置倒计时，否则人形永远等不到安静 45 秒、形态根本切不过去。
+- **人工测试项**：`src/App.tsx` 的 `TEMP_PIXEL_MANUAL_CONTROLS` 打开时，右键菜单会出现
+  「切换为像素形态 / 恢复人形 / 开始飞行 / 停止飞行」。这几项只为人工验收，验收完成后关掉即可，
+  自主切换与自主飞行不依赖它们。
 
 > 提示：请确认行走素材（`walk`）的**原生朝向**（人物默认面向左还是面向右），后续需在目录的 `walkNaturalFacing` 中准确填写 `"left"` 或 `"right"`，以便自主漫步时由 `shouldFlipForWalk` 自动计算水平镜像翻转。
 
@@ -273,7 +328,7 @@ export const PET_ASSET_BUNDLES: Record<string, PetAssetBundle> = {
   2. 夹紧只允许叠加「越界位移量」，不得重算绝对坐标；内容在工作区内时修正量必须为 `(0, 0)`。
   3. `update_pet_visual_bounds` / `update_window_content_bounds` 上报的坐标与窗口尺寸绑定，窗口尺寸变化后旧数据立即作废，前端需在 `pet:main-window-resized` 后强制重报。
   4. 位置落盘与启动恢复都要过 `is_restorable_position()`，拒绝最小化占位坐标与屏幕外坐标。
-  5. 除拖拽、漫步、重置位置、尺寸变化保持底部中心外，任何逻辑都不得移动窗口；排查现场时用 `PET_POS_TRACE` 环境变量打开坐标追踪。
+  5. 除拖拽、漫步、像素飞行、重置位置、尺寸变化保持底部中心外，任何逻辑都不得移动窗口；排查现场时用 `PET_POS_TRACE`（指向日志文件）环境变量打开坐标追踪（`[walk]` / `[flight]` / `[dock]` / `[clamp]` 四种标签）。
 
 ### 3. 设置分区与功能模块扩展（`SettingsSection`、`features.ts` 与 `normalize_settings_section`）
 
@@ -314,8 +369,8 @@ export const PET_ASSET_BUNDLES: Record<string, PetAssetBundle> = {
 | `src-tauri/src/secret.rs` | 敏感配置静态加密与脱敏：API Key 经 Windows DPAPI 以当前用户凭据加解密（失败自动回退），损坏配置备份前剥离密钥字段 | `encrypt_secret`、`decrypt_secret`、`serialize_api_key`、`deserialize_api_key`、`redact_secret_fields` |
 | `src-tauri/src/settings.rs` | 配置结构定义、对外脱敏转换、增量补丁、参数归一化与原子落盘读写 | `SETTINGS_FILE_NAME`、`ShortcutBindings`、`ShortcutSettings`、`LlmSettings`、`PublicLlmSettings`、`AppSettings`、`PublicAppSettings`、`AppSettingsPatch`、`LlmSettingsUpdate`、`SettingsPayload`、`resolve_persisted_position`、`resolve_settings_path`、`load_settings_from_disk`、`save_settings_to_disk` |
 | `src-tauri/src/shortcuts.rs` | 基于 `tauri-plugin-global-shortcut` 的 6 项全局快捷键注册、冲突检测、暂停与动作分发 | `ShortcutStatusItem`、`ShortcutRuntimeState`、`sync_shortcuts`、`handle_shortcut_triggered`、`get_shortcut_statuses`、`set_shortcuts_paused` |
-| `src-tauri/src/window_math.rs` | 无副作用几何算法：热区命中、多屏工作区夹紧、漫步步进、按轮廓贴边的停靠落位、锚定尺寸变化定位与贴边抖动抑制 | `InteractiveRect`、`PhysicalBounds`、`BORDERLESS_SHADOW_MARGIN`、`visible_content_size`、`EDGE_SNAP_TOLERANCE_PX`、`should_apply_position_change`、`is_point_in_rects`、`clamp_position_to_work_area`、`compute_walk_step`、`compute_dock_snap`、`DockSide`、`DockSnapResult`、`compute_anchored_resize_position` |
-| `src-tauri/src/lib.rs` | 主/设置/对话窗口生命周期、气泡聊天扩展、游戏兼容模式与聊天记录命令装配、屏幕采集命令、热区穿透轮询 | `PetWindowState`、`WalkStepResult`、`DockSnapOutcome`、`normalize_settings_section`、`create_or_focus_chat_window`、`create_or_focus_settings_window`、`toggle_main_window_visibility`、`update_settings_and_apply`、`set_bubble_chat_open`、`capture_pet_screen`、`dock_pet_to_edge`、`run` 及全部 `#[tauri::command]` |
+| `src-tauri/src/window_math.rs` | 无副作用几何算法：热区命中、多屏工作区夹紧、漫步步进、二维飞行步进、按轮廓贴边的停靠落位、锚定尺寸变化定位与贴边抖动抑制 | `InteractiveRect`、`PhysicalBounds`、`BORDERLESS_SHADOW_MARGIN`、`visible_content_size`、`EDGE_SNAP_TOLERANCE_PX`、`should_apply_position_change`、`is_point_in_rects`、`clamp_position_to_work_area`、`compute_walk_step`、`compute_move_step`、`MoveStepResult`、`compute_content_center_range`、`compute_dock_snap`、`DockSide`、`DockSnapResult`、`compute_anchored_resize_position` |
+| `src-tauri/src/lib.rs` | 主/设置/对话窗口生命周期、气泡聊天扩展、游戏兼容模式与聊天记录命令装配、屏幕采集命令、热区穿透轮询、二维步进 | `PetWindowState`、`WalkStepResult`、`MoveStepOutcome`、`DockSnapOutcome`、`normalize_settings_section`、`create_or_focus_chat_window`、`create_or_focus_settings_window`、`toggle_main_window_visibility`、`update_settings_and_apply`、`set_bubble_chat_open`、`capture_pet_screen`、`dock_pet_to_edge`、`step_pet_move`、`run` 及全部 `#[tauri::command]` |
 
 #### Tauri 2 规范与安全策略提醒
 

@@ -6,7 +6,10 @@ import type {
   PetCategory,
   PetDockPhase,
   PetDockSegments,
+  PetFormAssets,
+  PetFormPhase,
   PetId,
+  PetPixelDisplay,
   PetProfile,
   PetProactiveLines,
   PetRendererKind,
@@ -78,6 +81,7 @@ export const PET_LIST: PetProfile[] = catalog.pets.map((entry) => {
     throw new Error(`未找到角色 "${entry.id}" 对应的贴图与台词资源包`);
   }
 
+  const formAssets: PetFormAssets = bundle.formAssets ?? {};
   return {
     id: entry.id,
     name: entry.name,
@@ -90,6 +94,12 @@ export const PET_LIST: PetProfile[] = catalog.pets.map((entry) => {
     defaultSystemPrompt: entry.defaultSystemPrompt,
     assets: bundle.assets,
     dockSegments: bundle.dockSegments ?? {},
+    formAssets,
+    // 像素形态要求「两段过渡 + 待机 + 飞行」四样齐备，缺任何一项都视为不支持，
+    // 避免出现「切过去却没有素材」的半残状态
+    supportsPixelForm: Boolean(
+      formAssets.toPixel && formAssets.toHuman && bundle.assets.pixelIdle && bundle.assets.pixelFly
+    ),
     lines: bundle.lines,
     proactiveLines: bundle.proactiveLines ?? EMPTY_PROACTIVE_LINES,
   };
@@ -241,6 +251,50 @@ export function getPetRenderAsset(
  */
 export function getDockEdgeAnchor(profile: PetProfile): "left" | "right" | undefined {
   return profile.dockSegments.stay?.edgeAnchor ?? profile.assets.dock?.edgeAnchor;
+}
+
+/**
+ * 形态切换过渡素材
+ *
+ * `phase === "none"` 或角色未登记该方向的过渡素材时返回 `null`，
+ * 调用方据此判断「这次换形态根本没法播」，不会把状态卡在过渡中。
+ */
+export function getFormTransitionAsset(
+  profile: PetProfile,
+  phase: PetFormPhase
+): PetAssetConfig | null {
+  if (phase === "toPixel") {
+    return profile.formAssets.toPixel ?? null;
+  }
+  if (phase === "toHuman") {
+    return profile.formAssets.toHuman ?? null;
+  }
+  return null;
+}
+
+/**
+ * 渲染层最终该用哪张素材
+ *
+ * 优先级：形态过渡片段 → 停靠当前阶段 → 状态贴图。App 与 `PetSprite` 共用本函数，
+ * 保证「mask 采样用的地址」与「实际渲染的地址」永远一致。
+ */
+export function resolveRenderAsset(
+  profile: PetProfile,
+  state: PetState,
+  dockPhase: PetDockPhase,
+  formPhase: PetFormPhase
+): PetAssetConfig {
+  return getFormTransitionAsset(profile, formPhase) ?? getPetRenderAsset(profile, state, dockPhase);
+}
+
+/**
+ * 像素形态的显示标定参考（以像素待机素材为准）
+ *
+ * 待机素材的画布与角色尺寸同时也定义了「过渡片段结束时角色应该出现在哪里」，
+ * 因此它天然就是飞行素材对齐的基准。
+ */
+export function getPixelDisplayReference(profile: PetProfile): PetPixelDisplay | null {
+  return profile.assets.pixelIdle?.display ?? null;
 }
 
 /** 从指定状态台词列表中随机选取一条 */

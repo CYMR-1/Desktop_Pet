@@ -4,11 +4,14 @@ import {
   getDockEdgeAnchor,
   getDockPhaseDurationMs,
   getDockSegmentAsset,
+  getFormTransitionAsset,
   getPetProfile,
   getPetRenderAsset,
+  getPixelDisplayReference,
   hasDockSegment,
   pickProactiveLine,
   resolveProactivePeriod,
+  resolveRenderAsset,
   shouldFlipForDock,
 } from "./petRegistry";
 import type { PetDockPhase, PetState } from "./types";
@@ -128,6 +131,76 @@ describe("贴边停靠分段素材", () => {
     expect(getDockEdgeAnchor(aemeath)).toBe("left");
     // 胡桃只登记了 assets.dock，未声明绘制边时沿用漫步方向兜底判定
     expect(getDockEdgeAnchor(hutao)).toBeUndefined();
+  });
+});
+
+/** 像素形态的四个必备素材（过渡两段 + 待机 + 飞行） */
+describe("像素形态素材", () => {
+  const aemeath = getPetProfile("aemeath");
+  const hutao = getPetProfile("hutao");
+
+  it("爱弥斯登记了完整的像素形态素材，并声明显示标定", () => {
+    expect(aemeath.supportsPixelForm).toBe(true);
+    expect(aemeath.formAssets.toPixel?.singleShot).toBe(true);
+    expect(aemeath.formAssets.toHuman?.singleShot).toBe(true);
+    expect(aemeath.assets.pixelIdle?.src).toContain("pixel-idle.webp");
+    expect(aemeath.assets.pixelFly?.src).toContain("pixel-fly.webm");
+
+    const idleDisplay = aemeath.assets.pixelIdle?.display;
+    const flyDisplay = aemeath.assets.pixelFly?.display;
+    expect(idleDisplay?.canvas).toEqual([768, 880]);
+    expect(flyDisplay?.canvas).toEqual([1024, 1024]);
+    // 颈部锚点与本体高度都必须是合法比例
+    for (const display of [idleDisplay, flyDisplay]) {
+      expect(display).toBeDefined();
+      expect(display!.bodyHeight).toBeGreaterThan(0);
+      expect(display!.bodyHeight).toBeLessThanOrEqual(1);
+      expect(display!.neck[0]).toBeGreaterThan(0);
+      expect(display!.neck[0]).toBeLessThan(1);
+      expect(display!.neck[1]).toBeGreaterThan(0);
+      expect(display!.neck[1]).toBeLessThan(1);
+    }
+  });
+
+  it("飞行素材声明了朝右朝向与本体包围盒（用于排除尾迹粒子）", () => {
+    const fly = aemeath.assets.pixelFly;
+    expect(fly?.facing).toBe("right");
+    const bodyBox = fly?.bodyBox;
+    expect(bodyBox).toHaveLength(4);
+    expect(bodyBox![0]).toBeGreaterThan(0);
+    expect(bodyBox![1]).toBeGreaterThan(0);
+    expect(bodyBox![2]).toBeLessThanOrEqual(1);
+    expect(bodyBox![3]).toBeLessThanOrEqual(1);
+    // 本体盒必须明显小于整块画布，否则尾迹粒子仍会参与碰撞
+    expect(bodyBox![2] - bodyBox![0]).toBeLessThan(1);
+    expect(bodyBox![3] - bodyBox![1]).toBeLessThan(1);
+  });
+
+  it("未登记像素形态素材的角色不受影响", () => {
+    expect(hutao.supportsPixelForm).toBe(false);
+    expect(hutao.formAssets.toPixel).toBeUndefined();
+    expect(hutao.assets.pixelIdle).toBeUndefined();
+    expect(getFormTransitionAsset(hutao, "toPixel")).toBeNull();
+  });
+
+  it("渲染素材优先取形态过渡片段，其次才按状态 / 停靠阶段取", () => {
+    expect(resolveRenderAsset(aemeath, "idle", "stay", "toPixel").src).toContain(
+      "form-to-pixel.webm"
+    );
+    expect(resolveRenderAsset(aemeath, "pixelIdle", "stay", "toHuman").src).toContain(
+      "form-to-human.webm"
+    );
+    expect(resolveRenderAsset(aemeath, "pixelIdle", "stay", "none").src).toContain(
+      "pixel-idle.webp"
+    );
+    expect(resolveRenderAsset(aemeath, "dock", "blink", "none").src).toContain("dock-blink.webp");
+    // 不支持像素形态的角色即使被要求渲染过渡，也回退到状态贴图
+    expect(resolveRenderAsset(hutao, "idle", "stay", "toPixel").src).toBe(hutao.assets.idle.src);
+  });
+
+  it("显示标定的参考素材是像素待机", () => {
+    expect(getPixelDisplayReference(aemeath)).toBe(aemeath.assets.pixelIdle?.display);
+    expect(getPixelDisplayReference(hutao)).toBeNull();
   });
 });
 

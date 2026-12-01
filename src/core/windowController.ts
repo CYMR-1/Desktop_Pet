@@ -24,6 +24,7 @@ import {
   type InteractiveRect,
   type LlmSettingsUpdate,
   type LlmTestResult,
+  type MoveStepOutcome,
   type PetId,
   type PublicLlmSettings,
   type ScreenCaptureResult,
@@ -242,6 +243,38 @@ export async function stepPetWalk(
     return { moved: false, hitEdge: false, direction };
   }
   return invoke<WalkStepResult>("step_pet_walk", { direction, stepLogicalPx });
+}
+
+/**
+ * 执行一次二维步进（像素形态自主飞行）
+ *
+ * 后端按角色轮廓夹紧当前显示器工作区，并回传轮廓中心与「中心可用范围」，
+ * 前端据此选取航点、判断撞边与是否被临时状态（菜单 / 聊天 / 锁定 / 拖拽）挡住。
+ * 传入 `(0, 0)` 时窗口不动，但仍会返回当前几何，可用于起飞前取一次基准位置。
+ */
+export async function stepPetMove(
+  dxLogicalPx: number,
+  dyLogicalPx: number
+): Promise<MoveStepOutcome> {
+  const blocked: MoveStepOutcome = {
+    moved: false,
+    hitX: false,
+    hitY: false,
+    blocked: true,
+    centerX: 0,
+    centerY: 0,
+    minX: 0,
+    minY: 0,
+    maxX: 0,
+    maxY: 0,
+  };
+  if (!isTauriRuntime()) {
+    return blocked;
+  }
+  return invoke<MoveStepOutcome>("step_pet_move", {
+    dxLogical: dxLogicalPx,
+    dyLogical: dyLogicalPx,
+  });
 }
 
 /**

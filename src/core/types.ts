@@ -154,6 +154,9 @@ export interface LlmTestResult {
  * - 角色专属彩蛋状态：`cool`（得意 / 耍帅）、`surprised`（惊讶）、`snowman`（堆雪人）
  *   —— 这些是**角色特有的状态**，只由拥有对应贴图的角色声明；状态机抽微动作时按
  *   `profile.assets` 过滤，未登记的角色绝不会被抽中，也不会出现「同一张 idle 换台词」。
+ * - 像素形态的动作：`pixelIdle`（像素待机）、`pixelFly`（像素飞行）。
+ *   它们**只在 `form === "pixel"` 时出现**，与形态（`PetForm`）分开建模：
+ *   形态决定用哪套美术与行为，状态只描述当前在做什么。
  */
 export type PetState =
   | "idle"
@@ -169,7 +172,21 @@ export type PetState =
   | "surprised"
   | "snowman"
   | "pat"
-  | "dock";
+  | "dock"
+  | "pixelIdle"
+  | "pixelFly";
+
+/** 角色形态：人形 / 像素形态（与具体动作分开建模） */
+export type PetForm = "human" | "pixel";
+
+/**
+ * 形态切换的过渡阶段
+ *
+ * - `none`：不在过渡中，按 `form` + `state` 正常渲染；
+ * - `toPixel`：正在单次播放「人形 → 像素」过渡视频；
+ * - `toHuman`：正在单次播放「像素 → 人形」过渡视频。
+ */
+export type PetFormPhase = "none" | "toPixel" | "toHuman";
 
 /** 自主漫步撞到屏幕工作区边缘后的行为 */
 export type EdgeBehavior = "bounce" | "dock";
@@ -194,7 +211,7 @@ export type PetDockPhase = "appear" | "stay" | "blink" | "vanish";
 export interface PetAssetConfig {
   src: string;
   alt: string;
-  /** 待机微动作 / 停靠单次片段完整播放一轮所需的时间（毫秒） */
+  /** 待机微动作 / 停靠单次片段 / 形态过渡片段完整播放一轮所需的时间（毫秒） */
   durationMs?: number;
   /**
    * 停靠姿态素材贴的是画布哪一侧边缘（仅贴边停靠相关素材使用）
@@ -204,6 +221,47 @@ export interface PetAssetConfig {
    * 未声明的素材（文字占位等）沿用旧的按漫步方向判定。
    */
   edgeAnchor?: "left" | "right";
+  /**
+   * 单次播放：视频播放到结尾后停在末帧，由状态机在 `ended` 事件里推进下一步
+   *
+   * 形态过渡（人形 ↔ 像素）必须真正播完才切换形态，不能只靠定时器猜时长。
+   */
+  singleShot?: boolean;
+  /** 像素形态素材的显示标定（统一可见尺寸 + 颈部锚点对位） */
+  display?: PetPixelDisplay;
+  /**
+   * 角色本体（不含尾迹粒子等零散装饰）在素材画布中的归一化包围盒 `[l, t, r, b]`
+   *
+   * 飞行素材四周有散落星光粒子，alpha 包络比角色本体大一圈。碰撞与工作区夹紧
+   * 必须按本体计算，否则角色会停在离屏幕边缘还有一段距离的地方。
+   */
+  bodyBox?: [number, number, number, number];
+  /** 素材原生朝向（像素飞行素材为朝右，向左飞时由渲染层水平镜像） */
+  facing?: HorizontalFacing;
+}
+
+/**
+ * 像素形态素材的显示标定
+ *
+ * 像素待机（768×880）与像素飞行（1024×1024）的画布与角色可见尺寸都不同。
+ * 这里声明「角色本体可见高度占画布高度的比例」与「颈部锚点」，渲染层据此
+ * 把两者统一到同一可见尺寸、并按颈部对位，避免起飞 / 转向 / 回到待机时跳位或变大。
+ */
+export interface PetPixelDisplay {
+  /** 素材画布尺寸（像素） */
+  canvas: [number, number];
+  /** 角色本体可见高度占画布高度的比例（0–1） */
+  bodyHeight: number;
+  /** 颈部锚点在画布中的归一化坐标（0–1） */
+  neck: [number, number];
+}
+
+/** 形态切换过渡素材（仅支持像素形态的角色登记） */
+export interface PetFormAssets {
+  /** 人形 → 像素（单次播放，播完进入像素待机） */
+  toPixel?: PetAssetConfig;
+  /** 像素 → 人形（单次播放，播完回到人形待机） */
+  toHuman?: PetAssetConfig;
 }
 
 /**
@@ -260,6 +318,8 @@ export interface PetAssetBundle {
   };
   /** 可选：贴边停靠的分段素材（出现 / 常驻 / 眨眼 / 消失） */
   dockSegments?: PetDockSegments;
+  /** 可选：形态切换过渡素材；与 `pixelIdle` / `pixelFly` 齐备时才启用像素形态 */
+  formAssets?: PetFormAssets;
   lines: PetLines;
   /** 可选：按时间段划分的主动搭话台词，未配置时回退到 idle 台词 */
   proactiveLines?: PetProactiveLines;
@@ -280,6 +340,10 @@ export interface PetProfile {
   assets: PetAssetBundle["assets"];
   /** 贴边停靠分段素材（未配置时整段停靠沿用 `assets.dock`） */
   dockSegments: PetDockSegments;
+  /** 形态切换过渡素材（未配置时该角色不支持像素形态） */
+  formAssets: PetFormAssets;
+  /** 是否支持像素形态（过渡素材与像素待机 / 飞行素材齐备） */
+  supportsPixelForm: boolean;
   lines: PetAssetBundle["lines"];
   /** 按时间段划分的主动搭话台词（可能为空数组，调用方需回退到 idle 台词） */
   proactiveLines: PetProactiveLines;
@@ -322,6 +386,30 @@ export interface WalkStepResult {
   moved: boolean;
   hitEdge: boolean;
   direction: number;
+}
+
+/**
+ * 二维步进单步结果（像素形态自主飞行）
+ *
+ * Rust 端在物理像素空间按「角色轮廓」夹紧工作区，并回传轮廓中心与可用范围，
+ * 前端据此选取航点、判断撞边与是否被临时状态挡住。
+ */
+export interface MoveStepOutcome {
+  moved: boolean;
+  /** 横向撞到工作区边界 */
+  hitX: boolean;
+  /** 纵向撞到工作区边界 */
+  hitY: boolean;
+  /** 被临时状态（菜单 / 气泡聊天 / 锁定位置 / 拖拽 / 隐藏）挡住 */
+  blocked: boolean;
+  /** 角色轮廓中心（逻辑像素，屏幕坐标） */
+  centerX: number;
+  centerY: number;
+  /** 轮廓中心可用的取值范围（逻辑像素，已按轮廓尺寸内缩工作区） */
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
 }
 
 /** 贴边停靠落位结果（按角色轮廓直接算出的落点） */

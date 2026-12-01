@@ -368,6 +368,18 @@ html[data-window="pet"] .speech-bubble-capsule-actions {
   transform: scaleX(-1);
 }
 
+/* 像素形态素材的显示标定（由 PetSprite 按素材的可见尺寸与颈部锚点算出）
+   用布局尺寸 + relative 偏移，而不是 transform 缩放：
+   命中热区与碰撞边界都按贴图元素的布局盒换算 alpha 轮廓，transform 不改变布局盒。 */
+.pet-image.is-calibrated,
+.pet-video.is-calibrated {
+  width: var(--pet-media-width);
+  height: var(--pet-media-height);
+  position: relative;
+  left: var(--pet-media-dx, 0px);
+  top: var(--pet-media-dy, 0px);
+}
+
 /* WebM 视频渲染分支：与静态图共用尺寸、视线位移、镜像翻转与阴影规则 */
 .pet-video {
   max-width: 100%;
@@ -445,6 +457,15 @@ html[data-window="pet"] .speech-bubble-capsule-actions {
 /* 长按摸头：轻微下压回弹 + 上浮爱心 */
 .pet-state-pat {
   animation: pet-head-pat 0.9s ease-in-out infinite alternate;
+}
+
+/* 像素形态：待机与飞行都不叠加任何形变与视线位移
+   （飞行姿势由视频本身承担，window 位移由 Rust 控制；额外位移会让轮廓与窗口位置对不上） */
+:is(.pet-state-pixelIdle, .pet-state-pixelFly) .pet-image,
+:is(.pet-state-pixelIdle, .pet-state-pixelFly) .pet-video {
+  translate: none;
+  animation: none;
+  filter: none;
 }
 
 /* 贴边停靠：常驻阶段靠住一侧轻微下沉起伏，像趴在屏幕边缘休息

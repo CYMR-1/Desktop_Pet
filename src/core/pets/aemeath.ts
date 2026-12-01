@@ -26,6 +26,25 @@ export const AEMEATH_ASSET_BUNDLE: PetAssetBundle = {
       alt: "爱弥斯贴边常驻",
       edgeAnchor: "left",
     },
+    // 像素形态（飞行雪绒）：待机 + 飞行两套动作素材。
+    // 两块素材的画布与角色可见尺寸都不同（待机 768×880、飞行 1024×1024），
+    // 因此各自声明 `display`：本体可见高度比例 + 颈部锚点，由渲染层统一可见尺寸并按颈部对位。
+    // 飞行素材四周有散落星光粒子，`bodyBox` 只圈住角色本体，供碰撞与工作区夹紧使用。
+    pixelIdle: {
+      src: resolvePetAssetUrl("pets/aemeath/pixel-idle.webp"),
+      alt: "爱弥斯像素待机",
+      // 实测本体 315×330（画布 768×880 内的 (165,262)-(479,591)），颈部取下巴中线
+      display: { canvas: [768, 880], bodyHeight: 330 / 880, neck: [324 / 768, 410 / 880] },
+    },
+    pixelFly: {
+      src: resolvePetAssetUrl("pets/aemeath/pixel-fly.webm"),
+      alt: "爱弥斯像素飞行",
+      // 1024×1024、30 FPS、4 秒循环；本体逐帧中位 504×544，颈部锚点取自图集 (66,68)/128
+      display: { canvas: [1024, 1024], bodyHeight: 544 / 1024, neck: [66 / 128, 68 / 128] },
+      // 全部 120 帧本体包围盒并集（画布像素）：x 248–767、y 192–783，已剔除左侧尾迹粒子
+      bodyBox: [248 / 1024, 192 / 1024, 768 / 1024, 784 / 1024],
+      facing: "right",
+    },
   },
   // 贴边停靠拆成四段交替播放：出现 → 常驻（随机穿插眨眼）→ 消失。
   // 素材画布统一为 720×826、角色贴左边缘绘制，因此四段共用 `edgeAnchor: "left"`；
@@ -54,6 +73,22 @@ export const AEMEATH_ASSET_BUNDLE: PetAssetBundle = {
       alt: "爱弥斯贴边消失",
       durationMs: 2_000,
       edgeAnchor: "left",
+    },
+  },
+  // 形态切换过渡片段：两段都是 768×880、48 帧 / 2 秒、只播一次，
+  // 起始帧与结束帧分别与两套形态的待机素材逐像素对齐，因此切换首尾不会跳位。
+  formAssets: {
+    toPixel: {
+      src: resolvePetAssetUrl("pets/aemeath/form-to-pixel.webm"),
+      alt: "爱弥斯化为像素形态",
+      durationMs: 2_000,
+      singleShot: true,
+    },
+    toHuman: {
+      src: resolvePetAssetUrl("pets/aemeath/form-to-human.webm"),
+      alt: "爱弥斯恢复人形",
+      durationMs: 2_000,
+      singleShot: true,
     },
   },
   lines: {
@@ -88,6 +123,8 @@ export const AEMEATH_ASSET_BUNDLE: PetAssetBundle = {
     look: ["检测到新的信号方向，正在注视～", "那边有什么？星辉眼睛已经跟上啦！"],
     pat: ["呜……摸头会让人家信号过载啦～", "诶嘿嘿……再摸一下也不是不行。"],
     dock: ["星辉低电量，靠边充一会儿电～", "在屏幕边趴着，信号好像更稳了呢！"],
+    pixelIdle: ["像素频道待机中，飞行雪绒小小只上线！", "缩小一点，信号反而更清晰了呢～"],
+    pixelFly: ["起飞——！星辉尾迹拉满！", "飞行雪绒，桌面巡逻出击！"],
   },
   proactiveLines: {
     morning: [
