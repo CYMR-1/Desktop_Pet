@@ -127,6 +127,25 @@ import {
 } from "./core/petTiming";
 
 
+/**
+ * 主宠物窗口（组合根）
+ *
+ * 这里保留的是必须彼此直接协作的部分：舞台布局、手势与拖拽、漫步 / 停靠 / 飞行编排、
+ * 气泡聊天输入与请求编排、右键菜单状态。纯逻辑与独立关注点已按职责抽出，改动优先落到对应模块：
+ *
+ * - core/overlayLayout.ts       布局盒与上报矩形换算（热区 / 轮廓 / 内容并集共用一套口径）
+ * - core/petTiming.ts           时序与手势参数（拖拽、双击、长按、漫步档位、飞行节拍）
+ * - core/useCursorLook.ts       视线跟随（rAF 合并 + 桌面轮询 / 预览降级）
+ * - core/useProactiveChat.ts    空闲主动搭话（计时、打扰场景跳过、台词去重）
+ * - core/useBubbleChatMirror.ts 跨窗口气泡镜像（历史落盘 + 实时增量 → 同一展示态）
+ * - core/usePetStateMachine.ts  行为状态机（状态、微动作、形态过渡令牌）
+ * - core/flightController.ts    飞行航路与加减速纯函数
+ * - core/petHitMask.ts          按当前帧 alpha 采样命中轮廓与热区
+ *
+ * 未抽出的两块（热区上报 syncInteractiveRects、启动订阅 effect）依赖 20+ 个互相咬合的 ref 与
+ * setter，抽取会退化成 god props，风险高于收益；若将来要动，建议先引入显式状态容器
+ * （context / store）再拆，而不是继续加参数。
+ */
 export function App() {
   const [scale, setScale] = useState<number>(DEFAULT_APP_SETTINGS.scale);
   const [opacity, setOpacity] = useState<number>(DEFAULT_APP_SETTINGS.opacity);
