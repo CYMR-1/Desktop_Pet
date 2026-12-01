@@ -1125,12 +1125,15 @@ export function SettingsWindow() {
     setLlmFeedback({ kind: "idle", message: "" });
   };
 
-  /** 重置系统提示词为当前角色官方人设，并标记 systemPrompt 已触碰 */
+  /** 重置系统提示词为该角色官方人设，并标记 systemPrompt 已触碰 */
   const handleResetLlmPersona = () => {
-    const officialPrompt = currentPetProfile.defaultSystemPrompt;
+    // 关键：必须用「这份草稿归属的角色」的官方人设，而不是「此刻选中的角色」。
+    // 否则「编辑 A 的人设 → 托盘切到 B → 点重置人设 → 保存」会把 B 的官方文案
+    // 写成 A 的自定义人设（保存链路按 llmOwnerPetIdRef 写入 A）。
+    const ownerProfile = getPetProfile(llmOwnerPetIdRef.current);
     setLlmDraft((prev) => ({
       ...prev,
-      systemPrompt: officialPrompt,
+      systemPrompt: ownerProfile.defaultSystemPrompt,
     }));
     setLlmDirtyFields((prev) => {
       const next = new Set(prev);
@@ -1138,7 +1141,7 @@ export function SettingsWindow() {
       return next;
     });
     setLlmFeedback((prev) => (prev.kind === "idle" ? prev : { kind: "idle", message: "" }));
-    showToast("已重置为当前角色官方人设");
+    showToast(`已重置为${ownerProfile.name}官方人设`);
   };
 
   /** 使用当前表单参数测试大模型连通性 */
