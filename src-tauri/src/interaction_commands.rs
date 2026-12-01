@@ -7,6 +7,7 @@ use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 
 use crate::game_compat;
 use crate::screen_capture;
+use crate::screen_view;
 use crate::hit_test::win32_input;
 use crate::{
     clamp_window_position_inner, ensure_window_label, PetWindowState,
@@ -113,16 +114,11 @@ fn system_double_click_ms() -> u32 {
     }
 }
 
-/// 采集宠物所在显示器的当前画面并返回 base64 PNG（允许 `main` 与 `chat` 窗口，且必须在设置中开启「查看屏幕」）
-#[tauri::command]
-pub(crate) async fn capture_pet_screen(
-    window: WebviewWindow,
-    app: AppHandle,
-    state: State<'_, PetWindowState>,
-) -> Result<screen_capture::ScreenCaptureResult, String> {
-    // 桌面气泡（main）与独立 AI 对话窗口（chat）都会发起「查看屏幕」，两者必须同时放行
-    ensure_window_label(&window, &["main", "chat"])?;
-
+/// 校验「查看屏幕」的调用前置条件：功能开关 + 本轮消息确实是明确的查看请求
+///
+/// 判定不能只在前端做：只要 IPC 可达，绕过界面就能触发采集。这里要求调用方把
+/// **本轮用户消息原文**一起传上来，由后端按同一套规则复核。
+fn ensure_screen_view_allowed(state: &PetWindowState, request_text: &str) -> Result<(), String> {
     let screen_view_enabled = {
         let guard = match state.inner.lock() {
             Ok(guard) => guard,
@@ -133,6 +129,26 @@ pub(crate) async fn capture_pet_screen(
     if !screen_view_enabled {
         return Err("尚未在设置中开启「允许宠物查看屏幕」".to_string());
     }
+    if !screen_view::is_screen_view_request(request_text) {
+        return Err("当前这条消息不是在明确要求查看屏幕，已拒绝采集".to_string());
+    }
+    Ok(())
+}
+
+/// 采集宠物所在显示器的当前画面并返回 base64 PNG
+///
+/// 允许 `main` 与 `chat` 窗口调用；必须已在设置中开启「查看屏幕」，且本轮用户消息
+/// 是明确的查看请求（`request_text`）。
+#[tauri::command]
+pub(crate) async fn capture_pet_screen(
+    request_text: String,
+    window: WebviewWindow,
+    app: AppHandle,
+    state: State<'_, PetWindowState>,
+) -> Result<screen_capture::ScreenCaptureResult, String> {
+    // 桌面气泡（main）与独立 AI 对话窗口（chat）都会发起「查看屏幕」，两者必须同时放行
+    ensure_window_label(&window, &["main", "chat"])?;
+    ensure_screen_view_allowed(&state, &request_text)?;
 
     let target = app.get_webview_window("main").unwrap_or(window);
     // GDI 采集 + PNG 编码为重量级同步操作，必须移出 IPC 主线程，避免整窗冻结
@@ -145,26 +161,17 @@ pub(crate) async fn capture_pet_screen(
 
 /// 查询宠物当前所在显示器标识（不采集画面，仅供前端校验截图缓存是否仍属于当前屏幕）
 ///
-/// 与 `capture_pet_screen` 一样只允许在已开启「查看屏幕」时调用：
-/// 功能关闭后前端不得再以任何形式探测或复用屏幕画面。
+/// 与 `capture_pet_screen` 一样要求「开关开启 + 本轮明确请求」：
+/// 功能关闭或本轮没要求时，前端不得再以任何形式探测或复用屏幕画面。
 #[tauri::command]
 pub(crate) async fn get_pet_display_id(
+    request_text: String,
     window: WebviewWindow,
     app: AppHandle,
     state: State<'_, PetWindowState>,
 ) -> Result<String, String> {
     ensure_window_label(&window, &["main", "chat"])?;
-
-    let screen_view_enabled = {
-        let guard = match state.inner.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        guard.settings.llm.screen_view_enabled
-    };
-    if !screen_view_enabled {
-        return Err("尚未在设置中开启「允许宠物查看屏幕」".to_string());
-    }
+    ensure_screen_view_allowed(&state, &request_text)?;
 
     let target = app.get_webview_window("main").unwrap_or(window);
     screen_capture::current_display_id(&target).map_err(|err| err.to_message())

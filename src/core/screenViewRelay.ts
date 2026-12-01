@@ -38,8 +38,8 @@ export interface ScreenViewOutcome {
 
 /** 采集/查询依赖，便于单测注入可控实现 */
 export interface ScreenViewRelayDeps {
-  capture?: () => Promise<ScreenCaptureResult>;
-  queryDisplayId?: () => Promise<string | null>;
+  capture?: (requestText: string) => Promise<ScreenCaptureResult>;
+  queryDisplayId?: (requestText: string) => Promise<string | null>;
 }
 
 const EMPTY_OUTCOME: ScreenViewOutcome = {
@@ -126,7 +126,7 @@ export async function attachScreenFrameForLatestUserMessage(options: {
     // 先尝试复用最近一次画面：命中则完全跳过后端截屏，避免重复采集与重复计费
     if (frame && isScreenFrameFresh(frame)) {
       // 复用前核验宠物当前所在显示器：换屏后旧画面已经不代表「当前屏幕」
-      const displayId = await queryDisplayId();
+      const displayId = await queryDisplayId(latestUserText);
       if (displayId && isScreenFrameReusable(frame, displayId)) {
         usedCache = true;
       } else {
@@ -139,7 +139,7 @@ export async function attachScreenFrameForLatestUserMessage(options: {
     }
 
     if (!usedCache) {
-      const captured = await capture();
+      const captured = await capture(latestUserText);
       // 采集是异步的：期间用户可能已在设置里关闭该功能，此时画面必须作废
       if (!stillEnabled()) {
         setFrameCache(null);

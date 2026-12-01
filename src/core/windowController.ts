@@ -314,11 +314,12 @@ export async function togglePetVisibility(): Promise<boolean> {
  * 采集宠物当前所在显示器画面（主窗口与独立对话窗口均可调用）
  * 返回 base64 编码的 PNG 与画面尺寸，用于驱动 AI「查看屏幕」多模态问答
  */
-export async function capturePetScreen(): Promise<ScreenCaptureResult> {
+export async function capturePetScreen(requestText: string): Promise<ScreenCaptureResult> {
   if (!isTauriRuntime()) {
     throw new Error("当前处于浏览器预览模式，无法查看屏幕");
   }
-  return invoke<ScreenCaptureResult>("capture_pet_screen");
+  // 把本轮用户消息原文一并交给后端：授权判定由 Rust 复核，不依赖前端自觉
+  return invoke<ScreenCaptureResult>("capture_pet_screen", { requestText });
 }
 
 /**
@@ -327,13 +328,15 @@ export async function capturePetScreen(): Promise<ScreenCaptureResult> {
  * 复用缓存的屏幕画面之前必须先确认宠物仍在同一块屏幕：
  * 只按时间判断会把 A 屏的旧画面直接当成 B 屏的实时内容发给模型。
  * 查询失败返回 null，调用方据此放弃复用缓存并重新采集。
+ *
+ * 与采集一样需要传入本轮用户消息：后端据此确认「这一轮确实要求看屏幕」。
  */
-export async function getPetDisplayId(): Promise<string | null> {
+export async function getPetDisplayId(requestText: string): Promise<string | null> {
   if (!isTauriRuntime()) {
     return null;
   }
   try {
-    const displayId = await invoke<string>("get_pet_display_id");
+    const displayId = await invoke<string>("get_pet_display_id", { requestText });
     const trimmed = typeof displayId === "string" ? displayId.trim() : "";
     return trimmed ? trimmed : null;
   } catch {

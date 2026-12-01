@@ -965,21 +965,33 @@ fn build_single_message_value(msg: &ChatRequestMessage) -> Result<Value, String>
     }))
 }
 
-/// 按「查看屏幕」的当前授权状态收口图片负载
+/// 按「查看屏幕」的授权状态收口图片负载
 ///
-/// 前端可能在采集完成之后才关闭该功能（缓存与待发送附件需要作废），因此发送边界必须
-/// 以后端**最新**配置重新判断：功能关闭时清空所有消息附带的画面，只发文字。
+/// 这是发送边界的最后一道闸门，三条规则缺一不可：
+///
+/// 1. 功能开关必须仍然开启（用户可能在采集完成之后才关掉，缓存与待发附件要作废）；
+/// 2. **末条用户消息本身**必须是明确的查看请求——截图只允许作为那一轮的附图，
+///    不能因为「历史上某轮开过权限」就把画面捎带出去；
+/// 3. 图片只能挂在末条用户消息上，其它消息的残留图片一律清掉。
+///
 /// 抽成纯函数便于单测，并保证判断只存在一处，避免漏改某个分支。
 pub fn enforce_screen_view_authorization(
     messages: &mut [ChatRequestMessage],
     screen_view_enabled: bool,
 ) -> bool {
-    if screen_view_enabled {
-        return false;
-    }
+    let last_user_index = messages.iter().rposition(|msg| msg.role == "user");
+    let authorized = screen_view_enabled
+        && last_user_index
+            .map(|index| crate::screen_view::is_screen_view_request(&messages[index].content))
+            .unwrap_or(false);
+
     let mut stripped = false;
-    for msg in messages.iter_mut() {
-        if !msg.images.is_empty() {
+    for (index, msg) in messages.iter_mut().enumerate() {
+        if msg.images.is_empty() {
+            continue;
+        }
+        // 未获授权，或图片挂在了非末条用户消息上 → 一律清除
+        if !authorized || Some(index) != last_user_index {
             msg.images.clear();
             stripped = true;
         }
@@ -2016,35 +2028,51 @@ mod tests {
     }
 
     #[test]
-    fn enforce_screen_view_authorization_strips_images_once_feature_is_off() {
-        let mut messages = vec![
+fn enforce_screen_view_authorization_requires_enabled_and_explicit_request() {
+        fn img() -> ChatImagePayload {
+            ChatImagePayload {
+                mime_type: "image/png".to_string(),
+                data_base64: "QUJD".to_string(),
+            }
+        }
+        fn user(text: &str, with_image: bool) -> ChatRequestMessage {
             ChatRequestMessage {
                 role: "user".to_string(),
-                content: "帮我看看屏幕".to_string(),
-                images: vec![ChatImagePayload {
-                    mime_type: "image/png".to_string(),
-                    data_base64: "QUJD".to_string(),
-                }],
-            },
-            ChatRequestMessage {
-                role: "user".to_string(),
-                content: "纯文字追问".to_string(),
-                images: Vec::new(),
-            },
-        ];
+                content: text.to_string(),
+                images: if with_image { vec![img()] } else { Vec::new() },
+            }
+        }
 
-        // 功能仍开启：不影响已附画面
+        // 1. 开关开启 + 末条用户消息明确要求 → 保留该消息上的画面
+        let mut messages = vec![user("帮我看看屏幕", true)];
         assert!(!enforce_screen_view_authorization(&mut messages, true));
         assert_eq!(messages[0].images.len(), 1);
 
-        // 采集完成之后才关闭功能：发送边界必须清空画面，文字保持原样
+        // 2. 采集完成后关掉开关 → 发送边界清空画面，文字保持原样
         assert!(enforce_screen_view_authorization(&mut messages, false));
         assert!(messages[0].images.is_empty());
         assert_eq!(messages[0].content, "帮我看看屏幕");
-        assert_eq!(messages[1].content, "纯文字追问");
-
         // 本来就没有画面时不算「拦下了画面」
         assert!(!enforce_screen_view_authorization(&mut messages, false));
+
+        // 3. 开关开着，但末条用户消息不是在要求看屏幕 → 不得捎带画面
+        let mut stale = vec![user("帮我看看屏幕", true), user("纯文字追问", false)];
+        assert!(enforce_screen_view_authorization(&mut stale, true));
+        assert!(stale[0].images.is_empty());
+
+        // 4. 末条用户消息明确要求，但图片挂在了更早的消息上 → 照样清掉
+        let mut misplaced = vec![user("帮我看看屏幕", true), user("帮我看看桌面", false)];
+        assert!(enforce_screen_view_authorization(&mut misplaced, true));
+        assert!(misplaced[0].images.is_empty());
+
+        // 5. 只有助手消息（没有用户轮次）时谈不上授权
+        let mut assistant_only = vec![ChatRequestMessage {
+            role: "assistant".to_string(),
+            content: "帮我看看屏幕".to_string(),
+            images: vec![img()],
+        }];
+        assert!(enforce_screen_view_authorization(&mut assistant_only, true));
+        assert!(assistant_only[0].images.is_empty());
     }
 
     #[test]
