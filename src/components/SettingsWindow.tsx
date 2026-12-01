@@ -496,9 +496,14 @@ export function SettingsWindow() {
       });
   }, [applyShortcutStatuses]);
 
-  /** 通过 120ms 防抖增量提交常规/外观/行为/快捷键补丁（绝不覆盖未修改字段） */
+  /**
+   * 通过 120ms 防抖增量提交常规/外观/行为/快捷键补丁（绝不覆盖未修改字段）
+   *
+   * `immediate` 用于「不能被合并延迟」的字段：当前角色（`petId`）会与托盘、右键菜单
+   * 等其它入口并发修改，若压在防抖队列里，后到的托盘切角会被这条旧 `petId` 覆盖回去。
+   */
   const schedulePatchSave = useCallback(
-    (patch: AppSettingsPatch, toastMessage = "已保存") => {
+    (patch: AppSettingsPatch, toastMessage = "已保存", immediate = false) => {
       pendingPatchRef.current = {
         ...(pendingPatchRef.current ?? {}),
         ...patch,
@@ -552,7 +557,7 @@ export function SettingsWindow() {
                 // 回读失败时保持当前界面状态，仅保留上方失败提示
               });
           });
-      }, AUTO_SAVE_DEBOUNCE_MS);
+      }, immediate ? 0 : AUTO_SAVE_DEBOUNCE_MS);
     },
     [refreshShortcutStatuses, showToast, syncLlmDraftWithIncoming]
   );
@@ -573,7 +578,8 @@ export function SettingsWindow() {
       };
       settingsRef.current = next;
       setSettings(next);
-      schedulePatchSave(patch, toastMessage);
+      // 切角立即提交：它是多入口并发修改的字段，不能等防抖
+      schedulePatchSave(patch, toastMessage, patch.petId !== undefined);
     },
     [schedulePatchSave]
   );
