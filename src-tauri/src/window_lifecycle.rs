@@ -11,6 +11,17 @@
 //! 分区跳转还多做一步收窄：角色专属分区只对声明了该功能的当前角色放行，
 //! 三条进入路径（首次创建 / 已存在窗口 / 创建中抢占）都走同一个判断。
 
+/// 端到端验证用的 WebView2 附加参数（默认不启用，不影响正常使用）
+///
+/// WebView2 有一条硬性约束：同一进程内所有 WebView 必须使用**完全相同**的
+/// additional browser arguments，否则后续窗口创建会直接失败。因此这里统一从
+/// 环境变量读取，供所有窗口共用；未设置时返回 None，行为与生产环境一致。
+pub(crate) fn webview_additional_args() -> Option<String> {
+    std::env::var("DESKTOP_PET_WEBVIEW_ARGS")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
 use std::fs;
 use std::sync::atomic::Ordering;
 
@@ -129,6 +140,9 @@ pub(crate) fn create_or_focus_settings_window(
         .min_inner_size(660.0, 480.0)
         .resizable(true)
         .center();
+    if let Some(args) = webview_additional_args() {
+        builder = builder.additional_browser_args(&args);
+    }
 
     if let Some(icon) = app.default_window_icon().cloned() {
         builder = builder.icon(icon).map_err(|err| err.to_string())?;
@@ -279,6 +293,9 @@ pub(crate) fn create_or_focus_chat_window(app: AppHandle) -> Result<(), String> 
             .min_inner_size(340.0, 440.0)
             .resizable(true)
             .center();
+    if let Some(args) = webview_additional_args() {
+        builder = builder.additional_browser_args(&args);
+    }
 
     if let Some(icon) = app.default_window_icon().cloned() {
         builder = builder.icon(icon).map_err(|err| err.to_string())?;

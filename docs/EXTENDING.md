@@ -476,3 +476,41 @@ export const PET_ASSET_BUNDLES: Record<string, PetAssetBundle> = {
 2. **贴图元素必须按 CORS 方式加载（关键）**：`petasset` 是独立源，`PetSprite` 里的 `<img>` / `<video>` **都必须**写 `crossOrigin="anonymous"`（且 `crossOrigin` 要排在 `src` 之前，浏览器才会按 CORS 模式请求；协议侧已返回 `Access-Control-Allow-Origin: *`）。缺少该属性时贴图会污染画布，`getImageData` 抛错 → alpha 轮廓永远采样失败，表现为**行走时角色原地踏步、点击与撞边全部失效**（曾真实发生）。
 3. **失败不缓存、允许重试**：采样失败（画布未就绪、临时解码失败）返回 `null`，调用方**不得把 `null` 写进轮廓缓存**；监视器会在下一帧继续重试，恢复后自动重新上报。切图时还会用 `loadPetAlphaMask`（自建 crossOrigin 图片，已知可用）先取一份静态轮廓兜底，避免逐帧采样还没出结果时完全没有轮廓。
 4. **缺失时只暂停「依赖轮廓的动作」，不冻结移动**：轮廓缺失时前端上报 `update_pet_visual_bounds(null)` 作废后端缓存、且不把贴图矩形当热区；后端 `step_pet_walk` 仍按 `compute_walk_step_by_window` **继续移动**（整窗外框夹紧工作区，`hit_edge` 恒为 false），撞边判定与停靠贴边这类轮廓级动作暂停。**禁止**用客户区或贴图矩形代替轮廓做撞边判定，也**禁止**让缺轮廓直接停掉漫步（会表现为宠物永远不动）。
+
+### 8. 端到端验证（无头浏览器与真机）
+
+`scripts/verify/cdp-e2e.mjs` 是一个**零第三方依赖**的 CDP 客户端（只用 Node 内置 `WebSocket` 与 `fetch`），
+支持三种场景，用于在没有单元测试覆盖的地方做真实验证：
+
+| 场景 | 运行方式 | 覆盖内容 |
+| --- | --- | --- |
+| `settings-preview` | `npm.cmd run dev` 后连 headless Edge/Chrome | 设置窗口九个分区渲染、专属分区显隐、开关写入 localStorage 的两层结构 |
+| `feature-isolation` | 同上 | **角色专属设置的隔离闭环**：改 → 切角色分区消失 → 切回恢复且取值保留 |
+| `real-runtime` | release 构建 + WebView2 远程调试 | 真实 IPC：配置迁移、目录版本、查看屏幕三重授权、窗口来源校验、当前角色投影 |
+
+```powershell
+# 1) 无头浏览器（先起 Vite，再用 headless Edge 开 CDP）
+npm.cmd run dev
+& "$env:ProgramFiles (x86)\Microsoft\Edge\Application\msedge.exe" --headless=new `
+    --remote-debugging-port=9222 --user-data-dir="$env:TEMP\cdp-profile" about:blank
+node scripts\verify\cdp-e2e.mjs --scenario feature-isolation --reset `
+    --url "http://localhost:1420/?window=settings" --port 9222
+
+# 2) 真机：release 构建 + WebView2 远程调试
+npm.cmd run tauri -- build --no-bundle
+$env:DESKTOP_PET_WEBVIEW_ARGS = "--remote-debugging-port=9333"
+node scripts\verify\cdp-e2e.mjs --scenario real-runtime --port 9333
+```
+
+**必须知道的两条限制**（都是 WebView2 自身的约束，不是应用缺陷）：
+
+1. wry 在未显式配置时会写入自己的默认 `additional browser arguments`，**会屏蔽**
+   `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` 环境变量。因此真机验证走
+   `app.windows[].additionalBrowserArgs`（临时改配置）+ `DESKTOP_PET_WEBVIEW_ARGS`
+   （代码内两个窗口读取同一环境变量，默认关闭），两者必须逐字一致。
+2. WebView2 要求**同一进程内所有 WebView 的 environment options 完全一致**，否则第二个
+   WebView 会以 `HRESULT(0x8007139F)` 失败。开启远程调试后 Tauri 创建的设置/对话窗口
+   可能因此无法创建，脚本会把相关断言标记为 `SKIP`，这部分改用 Rust 单测覆盖
+   （`pet_feature_patch_*`、`screen_view::tests`）。
+3. **真机验证会写入用户真实配置**：跑之前务必备份
+   `%APPDATA%\<identifier>\settings.json`，跑完恢复；脚本里的合法写入断言会真实落盘。

@@ -5,7 +5,7 @@
 ## [Unreleased]
 
 ### Added
-- **「查看屏幕」授权收回后端**：新增 `src-tauri/src/screen_view.rs`，把「本轮是否为明确的查看屏幕请求」的判定规则（屏幕指代 + 查看动作 + 否定词 / 引用块 / 过去时 / 粘贴内容 / 配置意图）在后端复刻一份，并与 `src/core/screenView.test.ts` 逐条对齐（新增 5 个 Rust 单测）。`capture_pet_screen` 与 `get_pet_display_id` 必须携带本轮用户消息原文（`requestText`）由后端复核——只靠前端把关不足以保护敏感能力。
+- **端到端验证脚本**：新增 `scripts/verify/cdp-e2e.mjs`（零依赖 CDP 客户端，仅用 Node 内置 WebSocket）。无头浏览器场景验证设置页九个分区渲染、专属分区显隐与开关落盘；`feature-isolation` 场景验证完整隔离闭环（改 → 切角色分区消失 → 切回恢复）；`real-runtime` 场景连真实 WebView2 验证 IPC 契约。新增 `DESKTOP_PET_WEBVIEW_ARGS` 环境变量，让设置/对话窗口与主窗口使用一致的 WebView2 参数（默认关闭，不影响正常使用）。- **「查看屏幕」授权收回后端**：新增 `src-tauri/src/screen_view.rs`，把「本轮是否为明确的查看屏幕请求」的判定规则（屏幕指代 + 查看动作 + 否定词 / 引用块 / 过去时 / 粘贴内容 / 配置意图）在后端复刻一份，并与 `src/core/screenView.test.ts` 逐条对齐（新增 5 个 Rust 单测）。`capture_pet_screen` 与 `get_pet_display_id` 必须携带本轮用户消息原文（`requestText`）由后端复核——只靠前端把关不足以保护敏感能力。
 - **发送边界三重校验**：`enforce_screen_view_authorization` 扩展为①开关仍开启；②末条用户消息本身是明确的查看请求；③图片只能挂在末条用户消息上。
 - **角色目录单源校验**：新增命令 `get_pet_catalog_version`，启动时比对后端生效目录版本与编译进包的 `CATALOG_VERSION`，不一致即停用角色专属功能并给出提示。
 - **角色专属功能与专属设置域**：新增 `petSettings` 式的按角色隔离配置，存储结构为 `petFeatures.<petId>.<featureId>.<字段>`。归属由 `petCatalog.json` 里每个角色新声明的 `features` 数组决定，字段契约由新增模块 `src-tauri/src/pet_features.rs` 的静态注册表（`FieldKind` / `FeatureFieldSpec` / `PET_FEATURE_SPECS`）描述，界面由新增模块 `src/core/petFeatures.ts`（`PET_FEATURE_DESCRIPTORS`）描述。三者任一缺失，功能都不会出现在设置页，也不会被写入。
