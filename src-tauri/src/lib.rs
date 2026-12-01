@@ -12,11 +12,11 @@ mod hit_test;
 mod menu_panel;
 mod motion;
 mod settings_commit;
+mod window_lifecycle;
 mod window_size;
 mod tray;
 pub mod window_math;
 
-use std::fs;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -29,6 +29,9 @@ pub(crate) use motion::reset_pet_position_inner;
 pub(crate) use window_size::apply_main_window_scale;
 pub use window_size::compute_main_window_logical_size;
 // 设置提交通道迁到 settings_commit，命令层与托盘仍从 crate 根调用
+pub(crate) use window_lifecycle::{
+    create_or_focus_chat_window, create_or_focus_settings_window, exit_application,
+};
 pub(crate) use settings_commit::{
     is_restorable_position, mutate_and_commit_settings, persist_main_window_position,
     update_settings_and_apply,
@@ -36,7 +39,7 @@ pub(crate) use settings_commit::{
 use tray::setup_tray;
 use tauri::{
     AppHandle, Emitter, Manager, PhysicalPosition, Position, State,
-    WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    WebviewWindow,
 };
 use tauri_plugin_autostart::ManagerExt;
 
@@ -72,7 +75,7 @@ pub(crate) static SETTINGS_WINDOW_OPENING: AtomicBool = AtomicBool::new(false);
 pub(crate) static CHAT_WINDOW_OPENING: AtomicBool = AtomicBool::new(false);
 
 /// RAII 原子标志复位守卫，确保异常返回时也能释放创建锁
-struct FlagResetGuard(&'static AtomicBool);
+pub(crate) struct FlagResetGuard(pub(crate) &'static AtomicBool);
 
 impl Drop for FlagResetGuard {
     fn drop(&mut self) {
@@ -695,195 +698,7 @@ pub(crate) fn clamp_window_position_inner(window: &WebviewWindow) -> Result<(), 
     Ok(())
 }
 
-/// 统一安全退出整个应用：停止后台轮询线程、销毁所有窗口并退出进程
-pub(crate) fn exit_application(app: &AppHandle) {
-    if APP_EXITING.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    for window in app.webview_windows().values() {
-        let _ = window.hide();
-    }
-    for window in app.webview_windows().values() {
-        let _ = window.destroy();
-    }
-    app.exit(0);
-}
 
-/// 恢复并聚焦已存在的设置窗口，并按需定向发送分区跳转事件
-fn focus_existing_settings_window(
-    app: &AppHandle,
-    window: &WebviewWindow,
-    section: Option<&str>,
-) -> Result<(), String> {
-    if let Some(sec) = section {
-        let state = app.state::<PetWindowState>();
-        let mut guard = match state.inner.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        guard.pending_settings_section = Some(sec.to_string());
-    }
-    let _ = window.unminimize();
-    window.show().map_err(|err| err.to_string())?;
-    window.set_focus().map_err(|err| err.to_string())?;
-    if let Some(sec) = section {
-        let _ = app.emit_to("settings", "pet:settings-navigate", sec);
-    }
-    Ok(())
-}
-
-/// 创建或聚焦唯一的设置窗口（必须在非主线程调用，防止 Windows WebView2 死锁）
-pub(crate) fn create_or_focus_settings_window(
-    app: AppHandle,
-    section: Option<String>,
-) -> Result<(), String> {
-    if APP_EXITING.load(Ordering::SeqCst) {
-        return Ok(());
-    }
-
-    // 三条进入路径（首次创建 / 已存在窗口 / 创建中抢占）在这里统一收窄：
-    // 角色专属分区只对声明了该功能的当前角色放行，避免直达链接把用户带到空页面。
-    let section = match section {
-        Some(requested) => {
-            let pet_id = {
-                let state = app.state::<PetWindowState>();
-                let guard = match state.inner.lock() {
-                    Ok(guard) => guard,
-                    Err(poisoned) => poisoned.into_inner(),
-                };
-                guard.settings.pet_id.clone()
-            };
-            resolve_settings_section_for_pet(Some(&requested), &pet_id)
-        }
-        None => None,
-    };
-
-    if let Some(window) = app.get_webview_window("settings") {
-        return focus_existing_settings_window(&app, &window, section.as_deref());
-    }
-
-    if SETTINGS_WINDOW_OPENING
-        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-        .is_err()
-    {
-        if let Some(sec) = section {
-            let state = app.state::<PetWindowState>();
-            let mut guard = match state.inner.lock() {
-                Ok(guard) => guard,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            guard.pending_settings_section = Some(sec);
-        }
-        return Ok(());
-    }
-    let _guard = FlagResetGuard(&SETTINGS_WINDOW_OPENING);
-
-    // 二次检查，防止并发抢占瞬间已被创建
-    if let Some(window) = app.get_webview_window("settings") {
-        return focus_existing_settings_window(&app, &window, section.as_deref());
-    }
-
-    {
-        let state = app.state::<PetWindowState>();
-        let mut guard = match state.inner.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        guard.pending_settings_section = section.clone();
-    }
-
-    let settings_url = match section {
-        Some(sec) => format!("index.html?window=settings&section={sec}"),
-        None => "index.html?window=settings".to_string(),
-    };
-
-    let mut builder = WebviewWindowBuilder::new(&app, "settings", WebviewUrl::App(settings_url.into()))
-        .title("Desktop Pet 设置")
-        .inner_size(780.0, 560.0)
-        .min_inner_size(660.0, 480.0)
-        .resizable(true)
-        .center();
-
-    if let Some(icon) = app.default_window_icon().cloned() {
-        builder = builder.icon(icon).map_err(|err| err.to_string())?;
-    }
-
-    let window = builder.build().map_err(|err| err.to_string())?;
-
-    // 点击设置窗口关闭按钮时仅隐藏而非销毁，既消除 WebView2 销毁卡死又能瞬时复用
-    let win_for_close = window.clone();
-    window.on_window_event(move |event| {
-        if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-            if !APP_EXITING.load(Ordering::SeqCst) {
-                api.prevent_close();
-                let _ = win_for_close.hide();
-            }
-        }
-    });
-
-    let _ = window.set_focus();
-    Ok(())
-}
-
-/// 恢复并聚焦已存在的 AI 对话窗口
-fn focus_existing_chat_window(window: &WebviewWindow) -> Result<(), String> {
-    let _ = window.unminimize();
-    window.show().map_err(|err| err.to_string())?;
-    window.set_focus().map_err(|err| err.to_string())?;
-    Ok(())
-}
-
-/// 创建或聚焦唯一的 AI 对话窗口（必须在非主线程调用，防止 Windows WebView2 死锁）
-pub(crate) fn create_or_focus_chat_window(app: AppHandle) -> Result<(), String> {
-    if APP_EXITING.load(Ordering::SeqCst) {
-        return Ok(());
-    }
-
-    if let Some(window) = app.get_webview_window("chat") {
-        return focus_existing_chat_window(&window);
-    }
-
-    if CHAT_WINDOW_OPENING
-        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-        .is_err()
-    {
-        return Ok(());
-    }
-    let _guard = FlagResetGuard(&CHAT_WINDOW_OPENING);
-
-    // 二次检查，防止并发抢占瞬间已被创建
-    if let Some(window) = app.get_webview_window("chat") {
-        return focus_existing_chat_window(&window);
-    }
-
-    let mut builder =
-        WebviewWindowBuilder::new(&app, "chat", WebviewUrl::App("index.html?window=chat".into()))
-            .title("Desktop Pet · AI 对话")
-            .inner_size(420.0, 580.0)
-            .min_inner_size(340.0, 440.0)
-            .resizable(true)
-            .center();
-
-    if let Some(icon) = app.default_window_icon().cloned() {
-        builder = builder.icon(icon).map_err(|err| err.to_string())?;
-    }
-
-    let window = builder.build().map_err(|err| err.to_string())?;
-
-    // 点击关闭按钮时仅隐藏而非销毁，实现瞬时复用且避免 WebView2 销毁阻塞
-    let win_for_close = window.clone();
-    window.on_window_event(move |event| {
-        if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-            if !APP_EXITING.load(Ordering::SeqCst) {
-                api.prevent_close();
-                let _ = win_for_close.hide();
-            }
-        }
-    });
-
-    let _ = window.set_focus();
-    Ok(())
-}
 
 /// 更新前端交互热区（宠物本体、气泡、右键菜单）
 #[tauri::command]
@@ -1079,96 +894,6 @@ fn set_current_pet(
         // 人设已按角色隔离保存，切角只需切换指针，不会把 A 的自定义人设带到 B 身上
         s.pet_id = catalog::resolve_pet_id(&pet_id).to_string();
     })
-}
-
-/// 在 Windows 资源管理器中打开配置文件所在目录（若文件已存在则直接选中，仅允许 `settings` 窗口）
-#[tauri::command]
-fn open_config_dir(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
-    ensure_window_label(&window, &["settings"])?;
-    let path = resolve_settings_path(&app)?;
-    if path.exists() {
-        std::process::Command::new("explorer")
-            .arg(format!("/select,{}", path.display()))
-            .spawn()
-            .map_err(|err| format!("打开配置目录失败: {err}"))?;
-    } else {
-        let dir = path
-            .parent()
-            .ok_or_else(|| "无法解析配置目录路径".to_string())?;
-        fs::create_dir_all(dir).map_err(|err| format!("创建配置目录失败: {err}"))?;
-        std::process::Command::new("explorer")
-            .arg(dir)
-            .spawn()
-            .map_err(|err| format!("打开配置目录失败: {err}"))?;
-    }
-    Ok(())
-}
-
-/// 异步打开或聚焦唯一的设置窗口，支持直达指定分区（避免阻塞主线程消息泵）
-#[tauri::command]
-async fn open_settings_window(
-    section: Option<String>,
-    window: WebviewWindow,
-    app: AppHandle,
-) -> Result<(), String> {
-    ensure_window_label(&window, &["main", "settings", "chat"])?;
-    let normalized_section = normalize_settings_section(section.as_deref());
-    tauri::async_runtime::spawn_blocking(move || {
-        create_or_focus_settings_window(app, normalized_section)
-    })
-    .await
-    .map_err(|err| err.to_string())?
-}
-
-/// 消费设置窗口创建或跳转期间缓冲的目标分区（仅允许 `settings` 窗口）
-#[tauri::command]
-fn consume_pending_settings_section(
-    window: WebviewWindow,
-    state: State<'_, PetWindowState>,
-) -> Result<Option<String>, String> {
-    ensure_window_label(&window, &["settings"])?;
-    let mut guard = match state.inner.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    Ok(guard.pending_settings_section.take())
-}
-
-/// 隐藏设置窗口
-#[tauri::command]
-fn close_settings_window(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
-    ensure_window_label(&window, &["settings"])?;
-    if let Some(target) = app.get_webview_window("settings") {
-        let _ = target.hide();
-    }
-    Ok(())
-}
-
-/// 异步打开或聚焦唯一的 AI 对话窗口
-#[tauri::command]
-async fn open_chat_window(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
-    ensure_window_label(&window, &["main", "settings", "chat"])?;
-    tauri::async_runtime::spawn_blocking(move || create_or_focus_chat_window(app))
-        .await
-        .map_err(|err| err.to_string())?
-}
-
-/// 隐藏 AI 对话窗口
-#[tauri::command]
-fn close_chat_window(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
-    ensure_window_label(&window, &["chat"])?;
-    if let Some(target) = app.get_webview_window("chat") {
-        let _ = target.hide();
-    }
-    Ok(())
-}
-
-/// 安全退出整个应用
-#[tauri::command]
-fn exit_app(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
-    ensure_window_label(&window, &["main", "settings"])?;
-    exit_application(&app);
-    Ok(())
 }
 
 /// 获取当前脱敏应用设置及元信息
@@ -1583,12 +1308,12 @@ pub fn run() {
             set_lock_position,
             set_auto_walk_enabled,
             set_current_pet,
-            open_config_dir,
-            open_settings_window,
-            consume_pending_settings_section,
-            close_settings_window,
-            open_chat_window,
-            close_chat_window,
+            window_lifecycle::open_config_dir,
+            window_lifecycle::open_settings_window,
+            window_lifecycle::consume_pending_settings_section,
+            window_lifecycle::close_settings_window,
+            window_lifecycle::open_chat_window,
+            window_lifecycle::close_chat_window,
             llm::send_llm_chat,
             llm::cancel_llm_chat,
             llm::test_llm_connection,
@@ -1598,7 +1323,7 @@ pub fn run() {
             chat_history::append_chat_messages,
             shortcuts::get_shortcut_statuses,
             shortcuts::set_shortcuts_paused,
-            exit_app,
+            window_lifecycle::exit_app,
             get_settings,
             patch_settings,
             patch_pet_feature_settings,
