@@ -15,13 +15,13 @@ import {
   getDockEdgeAnchor,
   getDockSegmentAsset,
   getPetProfile,
-  pickProactiveLine,
   resolveRenderAsset,
   shouldFlipForDock,
   shouldFlipForWalk,
 } from "./core/petRegistry";
 import { getPetFeatureBoolean } from "./core/petFeatures";
 import { useCursorLook } from "./core/useCursorLook";
+import { useProactiveChat } from "./core/useProactiveChat";
 import {
   extractLatestTurnPreview,
   layoutBoxToInteractiveRect,
@@ -52,11 +52,6 @@ import {
   resolvePetClick,
   type PetClickSequence,
 } from "./core/petGesture";
-import {
-  PROACTIVE_CHECK_INTERVAL_MS,
-  proactiveMessageDurationMs,
-  shouldSpeakProactively,
-} from "./core/proactive";
 import { type ScreenFrameCache } from "./core/screenView";
 import { attachScreenFrameForLatestUserMessage } from "./core/screenViewRelay";
 import {
@@ -438,8 +433,6 @@ export function App() {
   const bubbleChatOpenedAtRef = useRef<number>(0);
   /** 穿透锁定镜像，供双击结算回调读取最新值 */
   const passthroughLockedRef = useRef<boolean>(passthroughLocked);
-  /** 上一条主动搭话台词，避免短时间重复 */
-  const lastProactiveLineRef = useRef<string | null>(null);
   /** 撞边行为镜像，供漫步定时器回调读取最新值 */
   const edgeBehaviorRef = useRef(edgeBehavior);
   /** 当前贴图的 alpha 命中遮罩（未就绪时回退整块矩形） */
@@ -486,40 +479,6 @@ export function App() {
 
   useCursorLook({ petRef, petState: state });
 
-  // 记录用户最近一次真实操作，作为「空闲定时主动搭话」的计时起点
-  useEffect(() => {
-    const markInteraction = () => {
-      lastInteractionAtRef.current = Date.now();
-    };
-    window.addEventListener("pointerdown", markInteraction, true);
-    window.addEventListener("keydown", markInteraction, true);
-    window.addEventListener("wheel", markInteraction, { passive: true });
-    return () => {
-      window.removeEventListener("pointerdown", markInteraction, true);
-      window.removeEventListener("keydown", markInteraction, true);
-      window.removeEventListener("wheel", markInteraction);
-    };
-  }, []);
-
-  // 窗口隐藏期间不计入空闲时长：重新显示时把隐藏时长补回计时起点，避免一回来就冒泡
-  useEffect(() => {
-    let hiddenAt: number | null = null;
-    const handleVisibilityChange = () => {
-      if (document.hidden) {
-        hiddenAt = Date.now();
-        return;
-      }
-      if (hiddenAt !== null) {
-        lastInteractionAtRef.current += Date.now() - hiddenAt;
-        hiddenAt = null;
-      }
-    };
-    document.addEventListener("visibilitychange", handleVisibilityChange);
-    return () => {
-      document.removeEventListener("visibilitychange", handleVisibilityChange);
-    };
-  }, []);
-
   // 从托盘隐藏后重新显示时刷新空闲计时：避免一显示就立刻冒泡
   useEffect(() => {
     let cancelled = false;
@@ -547,44 +506,16 @@ export function App() {
     };
     // stopFlying 是稳定回调，不会引起重复订阅
   }, [stopFlying]);
-
-  // 空闲定时主动搭话：只弹轻柔台词；拖拽 / 菜单 / 气泡聊天 / 窗口隐藏时跳过，
-  // 阈值非法或为 0 时整体关闭（同时不保留空转的 interval）。
-  useEffect(() => {
-    if (!Number.isFinite(proactiveChatSeconds) || proactiveChatSeconds <= 0) {
-      return;
-    }
-
-    const tick = () => {
-      if (
-        !shouldSpeakProactively({
-          now: Date.now(),
-          lastInteractionAt: lastInteractionAtRef.current,
-          intervalSeconds: proactiveChatSeconds,
-          hidden: document.hidden,
-          dragging: isDraggingRef.current,
-          menuOpen: menuOpenRef.current,
-          chatOpen: bubbleChatOpenRef.current,
-        })
-      ) {
-        return;
-      }
-      const { text } = pickProactiveLine(
-        getPetProfile(currentPetIdRef.current),
-        new Date(),
-        lastProactiveLineRef.current
-      );
-      lastProactiveLineRef.current = text;
-      sayAmbientLine(text, proactiveMessageDurationMs(bubbleDurationSeconds));
-      // 重置计时起点，避免同一段空闲时间被反复提醒
-      lastInteractionAtRef.current = Date.now();
-    };
-
-    const timer = window.setInterval(tick, PROACTIVE_CHECK_INTERVAL_MS);
-    return () => {
-      window.clearInterval(timer);
-    };
-  }, [bubbleDurationSeconds, proactiveChatSeconds, sayAmbientLine]);
+  useProactiveChat({
+    proactiveChatSeconds,
+    bubbleDurationSeconds,
+    lastInteractionAtRef,
+    currentPetIdRef,
+    isDraggingRef,
+    menuOpenRef,
+    bubbleChatOpenRef,
+    sayAmbientLine,
+  });
 
   const cancelBubbleDeltaFlush = useCallback(() => {
     if (bubbleDeltaRafRef.current !== null) {
