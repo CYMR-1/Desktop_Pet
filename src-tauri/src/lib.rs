@@ -11,6 +11,7 @@ pub mod shortcuts;
 mod hit_test;
 mod menu_panel;
 mod motion;
+mod window_size;
 mod tray;
 pub mod window_math;
 
@@ -23,9 +24,12 @@ use hit_test::{start_cursor_hit_test_loop, win32_input};
 use menu_panel::collapse_menu_panel;
 // 运动命令已迁到 motion 模块，托盘与本文件仍通过 crate 根复用落位重置
 pub(crate) use motion::reset_pet_position_inner;
+// 尺寸计算与缩放应用迁到 window_size，测试与 menu_panel 仍从 crate 根引用
+pub(crate) use window_size::apply_main_window_scale;
+pub use window_size::compute_main_window_logical_size;
 use tray::{setup_tray, TrayMenuState};
 use tauri::{
-    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, Position, Size, State,
+    AppHandle, Emitter, Manager, PhysicalPosition, Position, State,
     WebviewUrl, WebviewWindow, WebviewWindowBuilder,
 };
 use tauri_plugin_autostart::ManagerExt;
@@ -36,17 +40,17 @@ use settings::{
     SettingsPayload,
 };
 use window_math::{
-    compute_menu_resize_position, is_correction_sane, should_apply_position_change,
+    is_correction_sane, should_apply_position_change,
     visual_correction_to_work_area, visual_rect_physical, InteractiveRect, MenuPanelSide,
     PhysicalBounds,
 };
 
-const BASE_WINDOW_WIDTH: f64 = 260.0;
-const BASE_WINDOW_HEIGHT: f64 = 290.0;
-const MIN_WINDOW_WIDTH: f64 = 220.0;
-const MIN_WINDOW_HEIGHT: f64 = 330.0;
-const BUBBLE_CHAT_MIN_WIDTH: f64 = 280.0;
-const BUBBLE_CHAT_EXTRA_HEIGHT: f64 = 110.0;
+pub(crate) const BASE_WINDOW_WIDTH: f64 = 260.0;
+pub(crate) const BASE_WINDOW_HEIGHT: f64 = 290.0;
+pub(crate) const MIN_WINDOW_WIDTH: f64 = 220.0;
+pub(crate) const MIN_WINDOW_HEIGHT: f64 = 330.0;
+pub(crate) const BUBBLE_CHAT_MIN_WIDTH: f64 = 280.0;
+pub(crate) const BUBBLE_CHAT_EXTRA_HEIGHT: f64 = 110.0;
 /// 右键菜单展开时在角色旁边新增的横向净空（逻辑像素）：菜单本体 192 宽 + 两侧留白
 pub(crate) const MENU_PANEL_WIDTH: f64 = 192.0;
 /// 右键菜单展开时的最小窗口高度（逻辑像素）：让主菜单不需要滚动即可完整显示
@@ -747,198 +751,6 @@ pub(crate) fn clamp_window_position_inner(window: &WebviewWindow) -> Result<(), 
     Ok(())
 }
 
-/// 计算主窗口在不同缩放、气泡聊天与右键菜单展开状态下的逻辑尺寸
-pub fn compute_main_window_logical_size(
-    scale: f64,
-    bubble_chat_open: bool,
-    menu_panel_width: f64,
-    menu_min_height: f64,
-) -> (f64, f64) {
-    let normal_w = (BASE_WINDOW_WIDTH * scale).round().max(MIN_WINDOW_WIDTH);
-    let normal_h = (BASE_WINDOW_HEIGHT * scale).round().max(MIN_WINDOW_HEIGHT);
-    let mut width = normal_w;
-    let mut height = normal_h;
-    if bubble_chat_open {
-        width = width.max(BUBBLE_CHAT_MIN_WIDTH);
-        height += BUBBLE_CHAT_EXTRA_HEIGHT;
-    }
-    if menu_panel_width > 0.0 {
-        // 菜单面板是角色旁边的专属净空：只加宽，不挤压原有角色区域；
-        // 高度按「屏幕上方可用空间」补到菜单能完整显示为止（放不下时菜单退化为滚动）。
-        width += menu_panel_width;
-        if menu_min_height > 0.0 {
-            height = height.max(menu_min_height);
-        }
-    }
-    (width, height)
-}
-
-/// 将主窗口逻辑尺寸同步到当前缩放、气泡聊天与菜单面板状态
-///
-/// 角色在屏幕上的位置保持不变：展开 / 收起右键菜单面板时按面板所在侧固定对侧边缘，
-/// 其余场景沿用既有的「底部中心锚点」行为。
-///
-/// 返回窗口尺寸是否**确实**已等于目标值：写入失败时调用方不应再清空轮廓或广播尺寸变化，
-/// 否则前端会按错误的布局重排，留下「让位内边距与真实窗口尺寸不一致」的错位。
-pub(crate) fn apply_main_window_scale(window: &WebviewWindow, scale: f64, bubble_chat_open: bool) -> bool {
-    let state = window.state::<PetWindowState>();
-    let (menu_panel_side, menu_panel_width, menu_min_height) = {
-        let guard = match state.inner.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        (
-            guard.menu_panel_side,
-            guard.menu_panel_width,
-            guard.menu_panel_min_height,
-        )
-    };
-
-    let (width, height) =
-        compute_main_window_logical_size(scale, bubble_chat_open, menu_panel_width, menu_min_height);
-
-    // 菜单净空路径（含收起）优先走「位置 + 尺寸」一次性下发：
-    // 分两笔写会留下一帧中间态，表现为角色在开/关菜单瞬间左右闪一下。
-    let written = if menu_panel_side != MenuPanelSide::None {
-        resize_window_atomically(window, width, height, menu_panel_side)
-            || resize_window_stepped(window, width, height, menu_panel_side)
-    } else {
-        resize_window_stepped(window, width, height, menu_panel_side)
-    };
-
-    if !written || !window_size_matches(window, width, height) {
-        pos_trace(
-            "resize-failed",
-            &format!(
-                "target={width}x{height} written={written} actual={:?}",
-                window
-                    .outer_size()
-                    .map(|size| (size.width, size.height))
-                    .ok()
-            ),
-        );
-        return false;
-    }
-
-    // 尺寸变化后旧的轮廓 / 内容坐标已失效：先清空。
-    // 若此前存在可见内容并集，则不做整窗夹紧（否则会把贴边角色往屏幕内拽），
-    // 交由前端按新布局重新上报后夹紧；否则回退整窗夹紧保证窗口不越界。
-    let state = window.state::<PetWindowState>();
-    let had_content_bounds = state.has_content_bounds();
-    let passthrough_locked = state.invalidate_rects_on_resize();
-    if !had_content_bounds {
-        let _ = clamp_window_position_inner(window);
-    }
-
-    if !passthrough_locked && window.set_ignore_cursor_events(false).is_ok() {
-        state.set_last_cursor_ignored(Some(false));
-    }
-    let _ = window.emit("pet:main-window-resized", ());
-    true
-}
-
-/// 分步写入窗口尺寸与位置（先尺寸、后位置），任一步失败返回 `false`
-///
-/// 取不到当前几何信息时直接放弃本次改动：否则窗口会以左上角为锚变大，
-/// 角色在屏幕上一次性偏移且没有纠正路径。
-fn resize_window_stepped(
-    window: &WebviewWindow,
-    width: f64,
-    height: f64,
-    side: MenuPanelSide,
-) -> bool {
-    let (Ok(pos), Ok(old_size)) = (window.outer_position(), window.outer_size()) else {
-        return false;
-    };
-    if window
-        .set_size(Size::Logical(LogicalSize::new(width, height)))
-        .is_err()
-    {
-        return false;
-    }
-    let Ok(new_size) = window.outer_size() else {
-        return false;
-    };
-    let (next_x, next_y) = compute_menu_resize_position(
-        pos.x,
-        pos.y,
-        (old_size.width, old_size.height),
-        (new_size.width, new_size.height),
-        side,
-    );
-    if next_x == pos.x && next_y == pos.y {
-        return true;
-    }
-    window
-        .set_position(Position::Physical(PhysicalPosition::new(next_x, next_y)))
-        .is_ok()
-}
-
-/// 校验窗口当前外框尺寸是否与目标逻辑尺寸一致（允许 2px 取整误差）
-fn window_size_matches(window: &WebviewWindow, logical_width: f64, logical_height: f64) -> bool {
-    let Ok(size) = window.outer_size() else {
-        return false;
-    };
-    let dpi = window.scale_factor().unwrap_or(1.0);
-    let safe_dpi = if dpi.is_finite() && dpi > 0.0 {
-        dpi
-    } else {
-        1.0
-    };
-    let expected_w = (logical_width * safe_dpi).round();
-    let expected_h = (logical_height * safe_dpi).round();
-    (f64::from(size.width) - expected_w).abs() <= 2.0
-        && (f64::from(size.height) - expected_h).abs() <= 2.0
-}
-
-/// 以单次 `SetWindowPos` 同时下发位置与尺寸（消除中间帧）
-///
-/// 逻辑尺寸需按当前显示器 DPI 折算成物理像素，并补上「外框 - 客户区」的差值：
-/// `SetWindowPos` 作用于窗口外框，而目标尺寸是客户区尺寸，二者在有边框或阴影时并不相等。
-/// 无法取得窗口几何信息时返回 `false`，调用方退回分步实现。
-fn resize_window_atomically(
-    window: &WebviewWindow,
-    width: f64,
-    height: f64,
-    side: MenuPanelSide,
-) -> bool {
-    let (Ok(pos), Ok(outer_size), Ok(inner_size)) = (
-        window.outer_position(),
-        window.outer_size(),
-        window.inner_size(),
-    ) else {
-        return false;
-    };
-    let dpi_scale = window.scale_factor().unwrap_or(1.0);
-    let safe_dpi = if dpi_scale.is_finite() && dpi_scale > 0.0 {
-        dpi_scale
-    } else {
-        1.0
-    };
-    let frame_w = i32::try_from(outer_size.width).unwrap_or(0)
-        - i32::try_from(inner_size.width).unwrap_or(0);
-    let frame_h = i32::try_from(outer_size.height).unwrap_or(0)
-        - i32::try_from(inner_size.height).unwrap_or(0);
-    let new_width = ((width * safe_dpi).round() as i32).max(1) + frame_w;
-    let new_height = ((height * safe_dpi).round() as i32).max(1) + frame_h;
-    let (next_x, next_y) = compute_menu_resize_position(
-        pos.x,
-        pos.y,
-        (outer_size.width, outer_size.height),
-        (new_width.max(1) as u32, new_height.max(1) as u32),
-        side,
-    );
-
-    if next_x == pos.x
-        && next_y == pos.y
-        && new_width == outer_size.width as i32
-        && new_height == outer_size.height as i32
-    {
-        return true;
-    }
-
-    game_compat::set_window_bounds_atomic(window, next_x, next_y, new_width, new_height)
-}
 
 /// 在单一写入互斥锁保护下更新配置、原子落盘、同步托盘/快捷键并广播脱敏配置
 fn mutate_and_commit_settings<F>(
