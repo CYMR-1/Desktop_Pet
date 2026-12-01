@@ -332,16 +332,85 @@ export const PET_ASSET_BUNDLES: Record<string, PetAssetBundle> = {
 
 ### 3. 设置分区与功能模块扩展（`SettingsSection`、`features.ts` 与 `normalize_settings_section`）
 
-当需要为独立设置窗口增加新的一级页面（例如「AI 聊天历史」「插件扩展」等）时，需前后端同步注册分区标识：
+设置分区分为两类：**公共分区**（所有角色都有）与**角色专属分区**（只有声明了对应功能的角色才有）。
+
+#### 3.1 新增一个公共分区
+
+当需要为独立设置窗口增加一个所有角色共享的一级页面（例如「AI 聊天历史」）时：
 
 1. **前端类型与清单**：
    - 在 `src/core/types.ts` 的 `SettingsSection` 联合类型中追加新分区 ID；
-   - 在 `src/core/features.ts` 的 `SETTINGS_NAV_ITEMS` 中添加对应的 `SettingsNavItem`（`id`、`label`、`subtitle`），并在需要时将能力说明补充进 `FEATURE_MODULES`；`isValidSettingsSection` 会自动基于 `SETTINGS_NAV_ITEMS` 生成合法集合校验。
+   - 在 `src/core/features.ts` 的 `SETTINGS_NAV_ITEMS` 中添加对应的 `SettingsNavItem`（`id`、`label`、`subtitle`），必要时补充 `FEATURE_MODULES` 能力说明。
 2. **设置窗口 UI 与直达路由**：
-   - 在 `src/components/SettingsWindow.tsx` 的 `SectionIcon` 中补充新分区的 SVG 图标分支，并在主内容区增加 `activeSection === "<new-section>"` 渲染面板；
-   - 外部可通过 `openSettingsWindow("<new-section>")`（`src/core/windowController.ts`）唤起或聚焦设置窗口并直达该分区（新建窗口通过 `?window=settings&section=...` 参数初始化，已存在窗口通过 `subscribeSettingsNavigate` 监听 `pet:settings-navigate` 事件实时切换）。
+   - 在 `src/components/SettingsWindow.tsx` 的 `SectionIcon` 中补充 SVG 图标分支，并在主内容区增加 `activeSection === "<new-section>"` 渲染面板；
+   - 外部通过 `openSettingsWindow("<new-section>")`（`src/core/windowController.ts`）唤起或聚焦设置窗口并直达该分区（新建窗口走 `?window=settings&section=...`，已存在窗口走 `subscribeSettingsNavigate` 监听 `pet:settings-navigate`）。
 3. **Rust 后端分区白名单同步（关键）**：
-   - 打开 `src-tauri/src/lib.rs`，同步更新 `normalize_settings_section(section: Option<&str>) -> Option<&'static str>`，将新分区 ID 加入匹配分支（当前接受 `"general" | "pets" | "appearance" | "window" | "behavior" | "shortcuts" | "llm" | "about"`），否则后端会将其视为非法参数并回退为默认打开。
+   - 更新 `src-tauri/src/lib.rs` 的 `normalize_settings_section(section: Option<&str>) -> Option<String>`，把新分区 ID 加入匹配分支（当前接受 `general | pets | appearance | window | behavior | shortcuts | llm | about` 以及 `feature:<id>` 形态），否则后端视为非法参数并回退默认分区。
+
+> 分区合法性只有一处入口：`src/core/petFeatures.ts` 的 `isValidSettingsSection`（前端）与 `normalize_settings_section`（后端）。不要再在别处各写一份白名单——这是「直达链接能进但内容不渲染」这类 bug 的常见来源。
+
+#### 3.2 新增一个角色专属功能与专属设置
+
+**目标**：让某个角色拥有别人没有的功能，并且它的设置项只出现在该角色的设置页、只保存在该角色名下。整条链路有四个必须同时到位的环节：
+
+| 环节 | 位置 | 缺失后果 |
+| --- | --- | --- |
+| 归属声明 | `src/core/petCatalog.json` 里该角色的 `features` 数组 | 角色不被认为拥有该功能，设置页无入口、后端拒绝写入 |
+| 字段契约 | `src-tauri/src/pet_features.rs` 的 `PET_FEATURE_SPECS` | 写入一律被拒绝（未知功能 / 未知字段） |
+| 界面描述 | `src/core/petFeatures.ts` 的 `PET_FEATURE_DESCRIPTORS` | 设置页没有对应分区 |
+| 运行时行为 | 状态机 / 组件里读取 `getPetFeatureBoolean(...)` | 开关能存但不生效 |
+
+具体步骤：
+
+1. **在 `PET_FEATURE_SPECS` 注册功能与字段**（`src-tauri/src/pet_features.rs`）：
+   ```rust
+   PetFeatureSpec {
+       id: "pixel-form",
+       section: "feature:pixel-form",   // 必须与前端 descriptor.section 完全一致
+       defaults: pixel_form_defaults,   // 返回 Map<String, Value>
+       fields: &[
+           FeatureFieldSpec { key: "autoTransform", kind: FieldKind::Bool },
+           FeatureFieldSpec { key: "autoFly", kind: FieldKind::Bool },
+       ],
+   }
+   ```
+   字段类型只支持 `Bool` / `Number { min, max }` / `Text { max_chars }` / `Enum(&[...])`。新增字段时**同步**更新 `defaults()` 与前端 `PET_FEATURE_DEFAULT_VALUES`，两边取值必须一致。
+
+2. **在角色目录里声明归属**（`src/core/petCatalog.json`）：
+   ```json
+   { "id": "aemeath", "features": ["pixel-form"] }
+   ```
+   `catalog.rs` 的 `pet_feature_ids()` 会过滤掉「目录写了但没注册」的功能，因此写错 ID 不会让界面出现一个空分区。
+
+3. **在 `PET_FEATURE_DESCRIPTORS` 添加界面描述**（`src/core/petFeatures.ts`）：
+   `id`、`section`、`label`、`subtitle`、`items`（每项 `key` 必须与 Rust 的 `FeatureFieldSpec.key` 一致）以及 `isRuntimeReady`（素材齐备性判定）。设置窗口会自动把它插到「关于与维护」之前渲染，不需要改 `SettingsWindow.tsx`。
+
+4. **在运行时消费设置**：用 `getPetFeatureBoolean(settings, "<featureId>", "<key>")` 读取。约定俗成的分界：
+   - **用户偏好**（本功能的开关）走 `petFeatures`；
+   - **运行期时机约束**（菜单展开、气泡聊天、游戏兼容时不抢跑）仍由调用方计算后作为独立参数传入，例如 `enableFormAutonomy`。
+   两者不要合并：否则「用户关掉自动变身」和「此刻不方便变身」会互相覆盖。
+
+5. **写入一律走带 owner 的补丁命令**：
+   ```ts
+   await patchPetFeatureSettings({ ownerPetId, featureId, patch: { autoFly: false } });
+   ```
+   `ownerPetId` 必须在**编辑发起时**捕获，不要提交时才读「当前角色」——否则「编辑 A → 从托盘切到 B → 补丁到达」会把 A 的设置写进 B 名下。后端会在写锁内校验「角色存在 + 角色声明了该功能 + 字段与值合法」，任何一步失败整单拒绝。
+
+6. **验证清单**（缺一不可）：
+   - A 角色修改 → 切到 B：B 的设置页看不到该分区，且行为不受 A 的取值影响；
+   - 切回 A：分区回来，取值仍然是刚才改的值；
+   - 重启应用：A 的取值仍然保留；
+   - 直达链接 `openSettingsWindow("feature:<id>")` 在 B 身上回落到「行为与互动」；
+   - `settings.json` 里该设置位于 `petFeatures.<petId>.<featureId>` 下，没有落到顶层。
+
+**不要做的事**：为每个角色复制一整套全局设置；用 JSON 描述任意状态图或表单；运行时加载第三方插件。当前规模下，随应用编译的静态注册表足够，上述四环节已经能把「公共功能 / 角色专属功能」彻底分开。
+
+#### 3.3 人设提示词的角色隔离（v3 起）
+
+- 人设按角色保存在 `settings.json` 的 `petSystemPrompts.<petId>`，缺省表示使用目录里的官方人设；
+- 旧版唯一的全局 `llm.systemPrompt` 在 `schemaVersion < 3` 时迁移：只有「与当前角色官方人设不同」的自定义内容会迁到该角色名下，迁移后该字段被清空且不再参与解析；
+- 读取生效人设统一用 `AppSettings::system_prompt_for(pet_id)`（Rust）与 `settings.llm.systemPrompt`（前端拿到的永远是当前角色的生效值）；
+- 保存人设时前端必须带 `expectedPetId`，后端据此把内容写到**编辑发起时的那个角色**名下。
 
 ### 4. 「查看屏幕」多模态扩展（`screen_capture.rs` 与 `screenView.ts`）
 
@@ -361,13 +430,14 @@ export const PET_ASSET_BUNDLES: Record<string, PetAssetBundle> = {
 | 模块文件 | 核心职责 | 关键导出符号 |
 | --- | --- | --- |
 | `src-tauri/src/assets.rs` | `petasset` 协议处理、URI 解码、路径防穿越与外置文件读取 | `decode_uri_path`、`sanitize_relative_asset_path`、`mime_type_for_path`、`resolve_external_file`、`handle_petasset_protocol` |
-| `src-tauri/src/catalog.rs` | 运行期优先读取外置 `resources/petCatalog.json`（内置 JSON 兜底）并缓存 | `PetCatalog`、`PetCatalogEntry`、`PetCategoryEntry`、`PetThemeCatalog`、`init_catalog_from_app`、`pet_catalog`、`default_pet_id`、`is_valid_pet_id`、`resolve_pet_id`、`find_pet`、`default_system_prompt_for_pet`、`tray_tooltip_for_pet`、`pets_grouped_by_category` |
+| `src-tauri/src/catalog.rs` | 运行期优先读取外置 `resources/petCatalog.json`（内置 JSON 兜底）并缓存；解析角色声明的专属功能归属 | `PetCatalog`、`PetCatalogEntry`、`PetCategoryEntry`、`PetThemeCatalog`、`init_catalog_from_app`、`pet_catalog`、`default_pet_id`、`is_valid_pet_id`、`resolve_pet_id`、`find_pet`、`pet_declares_feature`、`pet_feature_ids`、`default_system_prompt_for_pet`、`tray_tooltip_for_pet`、`pets_grouped_by_category` |
+| `src-tauri/src/pet_features.rs` | 角色专属功能的静态注册表：功能标识、设置分区、字段类型与取值范围、默认值、补丁校验与合并策略 | `FieldKind`、`FeatureFieldSpec`、`PetFeatureSpec`、`PET_FEATURE_SPECS`、`find_feature`、`feature_ids`、`validate_patch`、`sanitize_values`、`merge_patch`、`default_values`、`resolved_values`、`resolved_for_pet` |
 | `src-tauri/src/chat_history.rs` | 按角色隔离的 AI 聊天记录持久化（`<app_config_dir>/chat_history/<pet_id>.json`）：追加去重裁剪在同一临界区完成、原子写入、广播单调递增修订号；读取区分「文件不存在 / 读取失败 / 内容损坏」 | `ChatMessage`、`ChatHistoryChangedEvent`、`ChatHistoryAppendResult`、`ChatHistoryState`、`sanitize_pet_id`、`load_chat_history`、`save_chat_history`、`append_chat_messages`、`clear_chat_history` |
 | `src-tauri/src/game_compat.rs` | Windows 全屏/无边框游戏检测、`WS_EX_NOACTIVATE` 防抢焦点与游戏上方保活控制 | `is_borderless_fullscreen_rect`、`is_system_overlay_class`、`detect_fullscreen_game`、`set_window_no_activate`、`ensure_window_above_foreground` |
 | `src-tauri/src/llm.rs` | OpenAI 兼容接口流式 SSE / 非流式 JSON 对话、多模态图片负载、请求取消、连通性测试与气泡摘要广播 | `ChatRequestMessage`、`ChatImagePayload`、`ChatDeltaEvent`、`LlmTestResult`、`LlmChatState`、`normalize_chat_completions_url`、`sanitize_error_message`、`summarize_reply_for_bubble`、`build_single_message_value`、`is_plain_base64`、`compose_screen_view_system_prompt`、`SCREEN_VIEW_INSTRUCTION`、`enforce_screen_view_authorization`、`send_llm_chat`、`cancel_llm_chat`、`test_llm_connection` |
 | `src-tauri/src/screen_capture.rs` | 「查看屏幕」能力：Windows GDI 截取宠物所在显示器画面并编码为 base64 PNG（本机内存处理，不落盘；按字节预算自动降采样）；提供不采集画面的显示器标识查询供缓存校验 | `ScreenCaptureResult`、`CaptureError`、`MAX_CAPTURE_PIXELS`、`MAX_CAPTURE_PNG_BYTES`、`is_capture_size_allowed`、`format_display_id`、`current_display_id`、`base64_encode`、`capture_screen` |
 | `src-tauri/src/secret.rs` | 敏感配置静态加密与脱敏：API Key 经 Windows DPAPI 以当前用户凭据加解密（失败自动回退），损坏配置备份前剥离密钥字段 | `encrypt_secret`、`decrypt_secret`、`serialize_api_key`、`deserialize_api_key`、`redact_secret_fields` |
-| `src-tauri/src/settings.rs` | 配置结构定义、对外脱敏转换、增量补丁、参数归一化与原子落盘读写 | `SETTINGS_FILE_NAME`、`ShortcutBindings`、`ShortcutSettings`、`LlmSettings`、`PublicLlmSettings`、`AppSettings`、`PublicAppSettings`、`AppSettingsPatch`、`LlmSettingsUpdate`、`SettingsPayload`、`resolve_persisted_position`、`resolve_settings_path`、`load_settings_from_disk`、`save_settings_to_disk` |
+| `src-tauri/src/settings.rs` | 配置结构定义（含按角色隔离的 `petFeatures` / `petSystemPrompts` 与未知字段原样保留）、对外脱敏转换、增量补丁、结构迁移、参数归一化与原子落盘读写 | `SETTINGS_FILE_NAME`、`CURRENT_SCHEMA_VERSION`、`ShortcutBindings`、`ShortcutSettings`、`LlmSettings`、`PublicLlmSettings`、`AppSettings`、`PublicAppSettings`、`AppSettingsPatch`、`LlmSettingsUpdate`、`PetFeatureSettingsUpdate`、`SettingsPayload`、`resolve_persisted_position`、`resolve_settings_path`、`load_settings_from_disk`、`save_settings_to_disk` |
 | `src-tauri/src/shortcuts.rs` | 基于 `tauri-plugin-global-shortcut` 的 6 项全局快捷键注册、冲突检测、暂停与动作分发 | `ShortcutStatusItem`、`ShortcutRuntimeState`、`sync_shortcuts`、`handle_shortcut_triggered`、`get_shortcut_statuses`、`set_shortcuts_paused` |
 | `src-tauri/src/window_math.rs` | 无副作用几何算法：热区命中、多屏工作区夹紧、漫步步进、二维飞行步进、按轮廓贴边的停靠落位、锚定尺寸变化定位与贴边抖动抑制 | `InteractiveRect`、`PhysicalBounds`、`BORDERLESS_SHADOW_MARGIN`、`visible_content_size`、`EDGE_SNAP_TOLERANCE_PX`、`should_apply_position_change`、`is_point_in_rects`、`clamp_position_to_work_area`、`compute_walk_step`、`compute_move_step`、`MoveStepResult`、`compute_content_center_range`、`compute_dock_snap`、`DockSide`、`DockSnapResult`、`compute_anchored_resize_position` |
 | `src-tauri/src/lib.rs` | 主/设置/对话窗口生命周期、气泡聊天扩展、游戏兼容模式与聊天记录命令装配、屏幕采集命令、热区穿透轮询、二维步进 | `PetWindowState`、`WalkStepResult`、`MoveStepOutcome`、`DockSnapOutcome`、`normalize_settings_section`、`create_or_focus_chat_window`、`create_or_focus_settings_window`、`toggle_main_window_visibility`、`update_settings_and_apply`、`set_bubble_chat_open`、`capture_pet_screen`、`dock_pet_to_edge`、`step_pet_move`、`run` 及全部 `#[tauri::command]` |

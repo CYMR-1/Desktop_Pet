@@ -2,6 +2,24 @@
 
 本项目遵循[语义化版本规范 (SemVer)](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+### Added
+- **角色专属功能与专属设置域**：新增 `petSettings` 式的按角色隔离配置，存储结构为 `petFeatures.<petId>.<featureId>.<字段>`。归属由 `petCatalog.json` 里每个角色新声明的 `features` 数组决定，字段契约由新增模块 `src-tauri/src/pet_features.rs` 的静态注册表（`FieldKind` / `FeatureFieldSpec` / `PET_FEATURE_SPECS`）描述，界面由新增模块 `src/core/petFeatures.ts`（`PET_FEATURE_DESCRIPTORS`）描述。三者任一缺失，功能都不会出现在设置页，也不会被写入。
+- 新增命令 `patch_pet_feature_settings({ ownerPetId, featureId, patch })`：前端在**编辑发起时**捕获 owner，后端在同一写锁内校验「角色存在 + 角色声明了该功能 + 字段与取值合法」后按叶字段合并；任何一步失败整单拒绝，不会留下半写配置。由此杜绝「编辑 A → 托盘切到 B → 补丁落到 B 名下」。
+- 设置窗口一级导航改为**按当前角色动态生成**：公共分区不变，专属分区（`feature:<id>`）插在「关于与维护」之前，只对声明了该功能的角色显示；切角后原分区失效时统一回落到「行为与互动」，直达链接、`pet:settings-navigate` 与待消费跳转共用同一套收窄逻辑（Rust `resolve_settings_section_for_pet` / 前端 `resolveVisibleSettingsSection`）。
+- **首个角色专属功能试点：爱弥斯的「像素形态」分区**，含「自动切换像素形态」与「像素形态自动起飞」两个开关。默认均开启，升级后观感不变；关闭后仍可手动双击切换与手动起飞。
+- 像素形态的自动变身与自动起飞从「无用户设置、只由运行期状态硬推」改为可配置；用户偏好（`autoTransformEnabled` / `autoFlyEnabled`）与运行期时机约束（`enableFormAutonomy`：菜单 / 气泡聊天 / 游戏兼容期间不抢跑）刻意分开建模，互不覆盖。
+
+### Changed
+- **人设提示词改为按角色隔离**（`schemaVersion` 2 → 3）：原全局 `llm.systemPrompt` 迁移为 `petSystemPrompts.<petId>`，缺省回落到目录里的官方人设；只有「与当前角色官方人设不同」的自定义内容会被迁移到该角色名下。切换角色时不再搬运提示词，也不会把 A 的自定义人设带到 B 身上。保存人设时按 `expectedPetId` 写入编辑发起时的那个角色。
+- 配置结构加入兼容保护：`AppSettings` 通过 `#[serde(flatten)]` 保留本版本不认识的持久化字段，降级安装不再静默丢失配置；按角色隔离的设置域对已知字段夹紧、对未知功能与未知字段原样保留。
+- `normalize_settings_section` 返回值由 `Option<&'static str>` 改为 `Option<String>`，以容纳动态生成的 `feature:<id>` 分区；`pending_settings_section` 同步改为 `String`。
+- 删除已随人设按角色隔离而不必要的 `resolve_system_prompt_on_pet_change`（含其单测），切角路径不再搬运提示词。
+
+### Removed
+- 移除「全局只有一份系统提示词」的隐式契约：它曾让「角色专属人设」实际表现为「角色默认值 + 全局自定义覆盖」，是把角色专属设置塞进全局结构时会踩的同一个坑。
+
 ## [v0.12.0] - 2026-12-01
 
 ### Added
