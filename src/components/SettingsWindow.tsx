@@ -10,20 +10,16 @@ import {
 import { getPetCategory, getPetProfile } from "../core/petRegistry";
 import {
   DEFAULT_PROACTIVE_MINUTES,
-  PROACTIVE_MAX_MINUTES,
-  PROACTIVE_MIN_MINUTES,
   clampProactiveMinutes,
 } from "../core/proactive";
 import {
   DEFAULT_APP_SETTINGS,
   type AppSettings,
   type AppSettingsPatch,
-  type EdgeBehavior,
   type PublicLlmSettings,
   type SettingsSection,
   type ShortcutActionId,
   type ShortcutStatusItem,
-  type WalkSpeed,
 } from "../core/types";
 import {
   closeSettingsWindow,
@@ -49,81 +45,18 @@ import {
 } from "../core/windowController";
 import { AboutPanel } from "./settings/AboutPanel";
 import { AppearancePanel } from "./settings/AppearancePanel";
+import { BehaviorPanel } from "./settings/BehaviorPanel";
 import { GeneralPanel } from "./settings/GeneralPanel";
 import { WindowPanel } from "./settings/WindowPanel";
 import { PetFeaturePanel } from "./settings/PetFeaturePanel";
 import { PetsPanel } from "./settings/PetsPanel";
-import { ShortcutRecorder } from "./ShortcutRecorder";
+import { SHORTCUT_ITEMS } from "./settings/shortcutItems";
+import { ShortcutsPanel } from "./settings/ShortcutsPanel";
 
-interface IdleSleepOption {
-  value: number;
-  label: string;
-}
 
-const IDLE_SLEEP_OPTIONS: IdleSleepOption[] = [
-  { value: 0, label: "关闭" },
-  { value: 30, label: "30 秒" },
-  { value: 45, label: "45 秒" },
-  { value: 60, label: "60 秒" },
-  { value: 120, label: "120 秒" },
-  { value: 300, label: "300 秒" },
-];
 
-const BUBBLE_DURATION_OPTIONS: IdleSleepOption[] = [
-  { value: 2, label: "2 秒" },
-  { value: 3, label: "3 秒" },
-  { value: 5, label: "5 秒" },
-];
 
-const WALK_SPEED_OPTIONS: { value: WalkSpeed; label: string }[] = [
-  { value: "slow", label: "慢速" },
-  { value: "normal", label: "适中" },
-  { value: "fast", label: "轻快" },
-];
 
-const EDGE_BEHAVIOR_OPTIONS: { value: EdgeBehavior; label: string }[] = [
-  { value: "bounce", label: "反弹继续走" },
-  { value: "dock", label: "贴边停靠" },
-];
-
-interface ShortcutItemMeta {
-  action: ShortcutActionId;
-  label: string;
-  description: string;
-}
-
-const SHORTCUT_ITEMS: ShortcutItemMeta[] = [
-  {
-    action: "toggleVisibility",
-    label: "显示 / 隐藏宠物",
-    description: "快速显示桌面宠物或将其隐藏到系统托盘",
-  },
-  {
-    action: "togglePassthrough",
-    label: "锁定鼠标穿透",
-    description: "切换宠物窗口是否忽略鼠标点击（穿透期间仍可用快捷键还原）",
-  },
-  {
-    action: "toggleAlwaysOnTop",
-    label: "窗口置顶",
-    description: "切换宠物是否始终置顶显示在其他桌面窗口之上",
-  },
-  {
-    action: "toggleAutoWalk",
-    label: "桌面自主漫步",
-    description: "开启或暂停宠物在桌面工作区内的自主散步行为",
-  },
-  {
-    action: "openChat",
-    label: "打开 AI 对话",
-    description: "唤起或聚焦独立 AI 对话窗口",
-  },
-  {
-    action: "openSettings",
-    label: "打开设置窗口",
-    description: "唤起或聚焦 Desktop Pet 设置中心",
-  },
-];
 
 const AUTO_SAVE_DEBOUNCE_MS = 120;
 const TOAST_DURATION_MS = 1800;
@@ -893,36 +826,8 @@ export function SettingsWindow() {
   const scalePercent = Math.round(settings.scale * 100);
   const opacityPercent = Math.round(settings.opacity * 100);
 
-  // 兼容可能从磁盘读取到的自定义打盹秒数
-  const idleSleepOptions = useMemo(() => {
-    const exists = IDLE_SLEEP_OPTIONS.some((opt) => opt.value === settings.idleSleepSeconds);
-    if (exists) {
-      return IDLE_SLEEP_OPTIONS;
-    }
-    return [
-      ...IDLE_SLEEP_OPTIONS,
-      { value: settings.idleSleepSeconds, label: `${settings.idleSleepSeconds} 秒（自定义）` },
-    ];
-  }, [settings.idleSleepSeconds]);
-
-  const bubbleDurationOptions = useMemo(() => {
-    const exists = BUBBLE_DURATION_OPTIONS.some(
-      (opt) => opt.value === settings.bubbleDurationSeconds
-    );
-    if (exists) {
-      return BUBBLE_DURATION_OPTIONS;
-    }
-    return [
-      ...BUBBLE_DURATION_OPTIONS,
-      {
-        value: settings.bubbleDurationSeconds,
-        label: `${settings.bubbleDurationSeconds} 秒（自定义）`,
-      },
-    ];
-  }, [settings.bubbleDurationSeconds]);
 
   // 主动搭话间隔使用「开关 + 分钟输入」，支持 1–60 分钟的任意自定义时长
-  const proactiveEnabled = settings.proactiveChatSeconds > 0;
   const [proactiveMinutesDraft, setProactiveMinutesDraft] = useState<string>(
     String(
       clampProactiveMinutes(
@@ -1506,354 +1411,25 @@ export function SettingsWindow() {
         )}
 
         {activeSection === "behavior" && (
-          <div className="settings-section">
-
-            <div className="settings-row">
-              <div className="settings-row-info">
-                <div className="settings-label">桌面自主漫步</div>
-                <div className="settings-desc">
-                  待机空闲时在当前显示器工作区内偶尔散步（开启「锁定桌面位置」时会自动暂停）
-                </div>
-              </div>
-              <div className="settings-row-control">
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={settings.autoWalkEnabled}
-                  aria-label="桌面自主漫步"
-                  className={`settings-switch ${settings.autoWalkEnabled ? "is-checked" : ""}`}
-                  onClick={() =>
-                    updateNonLlmSettings((prev) => ({
-                      autoWalkEnabled: !prev.autoWalkEnabled,
-                    }))
-                  }
-                >
-                  <span className="settings-switch-thumb" />
-                </button>
-              </div>
-            </div>
-
-            <div className="settings-row">
-              <div className="settings-row-info">
-                <div className="settings-label">漫步移动速度</div>
-                <div className="settings-desc">调整宠物自主在桌面上走动时的步伐节奏</div>
-              </div>
-              <div className="settings-row-control">
-                <div className="settings-segmented" role="radiogroup" aria-label="漫步移动速度">
-                  {WALK_SPEED_OPTIONS.map((option) => {
-                    const active = settings.walkSpeed === option.value;
-                    return (
-                      <button
-                        key={option.value}
-                        type="button"
-                        role="radio"
-                        aria-checked={active}
-                        className={`settings-segment-btn ${active ? "is-active" : ""}`}
-                        disabled={!settings.autoWalkEnabled}
-                        onClick={() => {
-                          if (active) {
-                            return;
-                          }
-                          updateNonLlmSettings({ walkSpeed: option.value });
-                        }}
-                      >
-                        {option.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            </div>
-
-            <div className="settings-row">
-              <div className="settings-row-info">
-                <div className="settings-label">撞到屏幕边缘时</div>
-                <div className="settings-desc">
-                  选择反弹继续漫步，或贴边停靠在屏幕边缘休息（碰撞与贴边均以角色实际轮廓判定，
-                  不会停在贴图的透明留白处）
-                </div>
-              </div>
-              <div className="settings-row-control">
-                <div className="settings-segmented" role="radiogroup" aria-label="撞边行为">
-                  {EDGE_BEHAVIOR_OPTIONS.map((option) => {
-                    const active = settings.edgeBehavior === option.value;
-                    return (
-                      <button
-                        key={option.value}
-                        type="button"
-                        role="radio"
-                        aria-checked={active}
-                        className={`settings-segment-btn ${active ? "is-active" : ""}`}
-                        disabled={!settings.autoWalkEnabled}
-                        onClick={() => {
-                          if (active) {
-                            return;
-                          }
-                          updateNonLlmSettings({ edgeBehavior: option.value });
-                        }}
-                      >
-                        {option.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            </div>
-
-            <div className="settings-row">
-              <div className="settings-row-info">
-                <div className="settings-label">显示互动台词气泡</div>
-                <div className="settings-desc">点击、拖拽、切换角色或进入打盹状态时弹出台词气泡</div>
-              </div>
-              <div className="settings-row-control">
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={settings.showSpeechBubble}
-                  aria-label="显示互动台词气泡"
-                  className={`settings-switch ${settings.showSpeechBubble ? "is-checked" : ""}`}
-                  onClick={() =>
-                    updateNonLlmSettings((prev) => ({
-                      showSpeechBubble: !prev.showSpeechBubble,
-                    }))
-                  }
-                >
-                  <span className="settings-switch-thumb" />
-                </button>
-              </div>
-            </div>
-
-            <div className="settings-row">
-              <div className="settings-row-info">
-                <label className="settings-label" htmlFor="bubble-duration-select">
-                  台词气泡显示时长
-                </label>
-                <div className="settings-desc">互动台词弹出后自动淡出隐藏的停留时间</div>
-              </div>
-              <div className="settings-row-control">
-                <select
-                  id="bubble-duration-select"
-                  className="settings-select"
-                  disabled={!settings.showSpeechBubble}
-                  value={settings.bubbleDurationSeconds}
-                  onChange={(event) => {
-                    const seconds = Number(event.target.value);
-                    updateNonLlmSettings({ bubbleDurationSeconds: seconds });
-                  }}
-                >
-                  {bubbleDurationOptions.map((option) => (
-                    <option key={option.value} value={option.value}>
-                      {option.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            <div className="settings-row">
-              <div className="settings-row-info">
-                <div className="settings-label">连续点击触发「生气」反应</div>
-                <div className="settings-desc">3 秒内连续点击 4 次以上会生气吐槽，关闭则始终保持开心反应</div>
-              </div>
-              <div className="settings-row-control">
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={settings.enableAngryReaction}
-                  aria-label="连续点击触发生气反应"
-                  className={`settings-switch ${settings.enableAngryReaction ? "is-checked" : ""}`}
-                  onClick={() =>
-                    updateNonLlmSettings((prev) => ({
-                      enableAngryReaction: !prev.enableAngryReaction,
-                    }))
-                  }
-                >
-                  <span className="settings-switch-thumb" />
-                </button>
-              </div>
-            </div>
-
-            <div className="settings-row">
-              <div className="settings-row-info">
-                <label className="settings-label" htmlFor="idle-sleep-select">
-                  无操作自动打盹
-                </label>
-                <div className="settings-desc">超过设定时长未互动时，宠物将自动进入犯困待机状态</div>
-              </div>
-              <div className="settings-row-control">
-                <select
-                  id="idle-sleep-select"
-                  className="settings-select"
-                  value={settings.idleSleepSeconds}
-                  onChange={(event) => {
-                    const seconds = Number(event.target.value);
-                    updateNonLlmSettings({ idleSleepSeconds: seconds });
-                  }}
-                >
-                  {idleSleepOptions.map((option) => (
-                    <option key={option.value} value={option.value}>
-                      {option.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            <div className="settings-row">
-              <div className="settings-row-info">
-                <label className="settings-label" htmlFor="proactive-chat-minutes">
-                  空闲定时主动搭话
-                </label>
-                <div className="settings-desc">
-                  默认关闭。开启后，超过设定时长没有与宠物互动时会轻声提醒一句（清晨问候、白天久坐提醒、深夜劝睡），
-                  并按设定间隔持续提醒；间隔支持 1–60 分钟自定义，拖拽、菜单或气泡聊天期间不会打扰
-                </div>
-              </div>
-              <div className="settings-row-control">
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={proactiveEnabled}
-                  aria-label="启用空闲定时主动搭话"
-                  className={`settings-switch ${proactiveEnabled ? "is-checked" : ""}`}
-                  onClick={() => {
-                    if (proactiveEnabled) {
-                      updateNonLlmSettings({ proactiveChatSeconds: 0 });
-                      return;
-                    }
-                    applyProactiveMinutes(proactiveMinutesDraft);
-                  }}
-                >
-                  <span className="settings-switch-thumb" />
-                </button>
-                <input
-                  id="proactive-chat-minutes"
-                  type="number"
-                  inputMode="numeric"
-                  min={PROACTIVE_MIN_MINUTES}
-                  max={PROACTIVE_MAX_MINUTES}
-                  step={1}
-                  className="settings-input settings-number-input"
-                  value={proactiveMinutesDraft}
-                  disabled={!proactiveEnabled}
-                  aria-label="主动搭话间隔（分钟）"
-                  onChange={(event) => {
-                    const raw = event.target.value;
-                    setProactiveMinutesDraft(raw);
-                    // 仅在合法区间内即时保存，避免输入中间态（空值 / 越界）写入配置
-                    const minutes = Number(raw);
-                    if (
-                      Number.isFinite(minutes) &&
-                      minutes >= PROACTIVE_MIN_MINUTES &&
-                      minutes <= PROACTIVE_MAX_MINUTES
-                    ) {
-                      updateNonLlmSettings({
-                        proactiveChatSeconds: Math.round(minutes) * 60,
-                      });
-                    }
-                  }}
-                  onBlur={() => applyProactiveMinutes(proactiveMinutesDraft)}
-                />
-                <span className="settings-unit-label">分钟</span>
-              </div>
-            </div>
-          </div>
+          <BehaviorPanel
+            settings={settings}
+            updateNonLlmSettings={updateNonLlmSettings}
+            proactiveMinutesDraft={proactiveMinutesDraft}
+            onApplyProactiveMinutes={applyProactiveMinutes}
+            onSetProactiveMinutesDraft={setProactiveMinutesDraft}
+          />
         )}
 
         {activeSection === "shortcuts" && (
-          <div className="settings-section">
-            <div className="settings-row">
-              <div className="settings-row-info">
-                <div className="settings-label">启用全局快捷键</div>
-                <div className="settings-desc">
-                  在任意应用界面按下组合键即可快速控制宠物显示、穿透、漫步或打开对话窗口
-                </div>
-              </div>
-              <div className="settings-row-control">
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={settings.shortcuts.enabled}
-                  aria-label="启用全局快捷键"
-                  className={`settings-switch ${settings.shortcuts.enabled ? "is-checked" : ""}`}
-                  onClick={() =>
-                    updateNonLlmSettings((prev) => ({
-                      shortcuts: {
-                        ...prev.shortcuts,
-                        enabled: !prev.shortcuts.enabled,
-                      },
-                    }))
-                  }
-                >
-                  <span className="settings-switch-thumb" />
-                </button>
-              </div>
-            </div>
-
-            {SHORTCUT_ITEMS.map((item) => {
-              const binding = settings.shortcuts.bindings[item.action] ?? "";
-              const statusItem = shortcutStatuses[item.action];
-              const conflictLabel = duplicateShortcutConflicts[item.action] ?? null;
-
-              let statusBadgeText = "未设置";
-              let statusBadgeClass = "shortcut-status-badge";
-              if (!settings.shortcuts.enabled) {
-                statusBadgeText = "总开关已关闭";
-              } else if (conflictLabel) {
-                statusBadgeText = "存在冲突";
-                statusBadgeClass = "shortcut-status-badge is-error";
-              } else if (!binding.trim()) {
-                statusBadgeText = "未设置";
-              } else if (statusItem?.registered) {
-                statusBadgeText = "已生效";
-                statusBadgeClass = "shortcut-status-badge is-ok";
-              } else if (statusItem?.error) {
-                statusBadgeText = "注册失败";
-                statusBadgeClass = "shortcut-status-badge is-error";
-              } else if (statusItem) {
-                statusBadgeText = "已暂停";
-              }
-
-              return (
-                <div key={item.action} className="settings-row shortcut-row">
-                  <div className="settings-row-info">
-                    <div className="shortcut-row-head">
-                      <span className="settings-label">{item.label}</span>
-                      <span className={statusBadgeClass}>{statusBadgeText}</span>
-                    </div>
-                    <div className="settings-desc">{item.description}</div>
-                  </div>
-                  <div className="settings-row-control">
-                    <ShortcutRecorder
-                      actionLabel={item.label}
-                      value={binding}
-                      defaultValue={DEFAULT_APP_SETTINGS.shortcuts.bindings[item.action]}
-                      conflictLabel={conflictLabel}
-                      statusError={statusItem?.error ?? null}
-                      disabled={!settings.shortcuts.enabled}
-                      onChange={(nextValue) => handleShortcutBindingChange(item.action, nextValue)}
-                      onRecordingChange={(recording) =>
-                        handleShortcutRecordingChange(item.action, recording)
-                      }
-                    />
-                  </div>
-                </div>
-              );
-            })}
-
-            <div className="shortcut-footer-actions">
-              <div className="settings-desc">
-                点击任意快捷键区域后按下目标组合键即可录制，录制期间会暂时挂起全局热键响应
-              </div>
-              <button
-                type="button"
-                className="settings-btn"
-                onClick={handleRestoreDefaultShortcuts}
-              >
-                恢复默认快捷键
-              </button>
-            </div>
-          </div>
+          <ShortcutsPanel
+            settings={settings}
+            updateNonLlmSettings={updateNonLlmSettings}
+            shortcutStatuses={shortcutStatuses}
+            duplicateShortcutConflicts={duplicateShortcutConflicts}
+            onShortcutBindingChange={handleShortcutBindingChange}
+            onShortcutRecordingChange={handleShortcutRecordingChange}
+            onRestoreDefaultShortcuts={handleRestoreDefaultShortcuts}
+          />
         )}
 
         {activeSection === "llm" && (
