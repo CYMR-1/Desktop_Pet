@@ -20,7 +20,12 @@
   - `src/core/petRegistry.ts`：对外提供 `PET_CATEGORIES`、`PET_LIST`、`PET_REGISTRY`、`getPetProfile`、`getPetCategory`、`getPetsByCategory`、`getCategoryCounts`、`searchPets` 等查询与校验能力，以及贴边分段素材解析（`getPetRenderAsset`、`getDockSegmentAsset`、`getDockPhaseDurationMs`、`getDockEdgeAnchor`、`hasDockSegment`）与形态相关解析（`getFormTransitionAsset`、`resolveRenderAsset`、`getPixelDisplayReference`）。
 - `src/core/pixelFormLayout.ts`：像素形态素材的显示标定换算（`containBox`、`resolvePixelMediaBox`、`resolveBodyBoxPx`），把画布尺寸不同的像素待机 / 飞行素材统一成同一可见尺寸并按颈部锚点对位。
 - `src/core/flightController.ts`：像素形态自主飞行的运动规划纯函数（`pickFlightTarget`、`planFlightStep`），负责选点、加速 / 到站减速、朝向滞回与撞边改点，不碰 DOM 与窗口。
-  - `src/core/features.ts`：集中维护设置窗口一级导航 `SETTINGS_NAV_ITEMS`、平台能力清单 `FEATURE_MODULES` 与 `isValidSettingsSection`。
+  - `src/core/overlayLayout.ts`：悬浮层布局盒换算纯函数（`measureLayoutBox`、`resolveAssetVisualBounds`、`layoutBoxToInteractiveRect`、`unionRects`、`extractLatestTurnPreview`）。命中热区、角色轮廓与窗口夹紧共用同一套「布局盒」口径，**禁止**在组件里另用 `getBoundingClientRect` 重新算一遍。
+  - `src/core/petTiming.ts`：主窗口时序与手势参数（拖拽阈值 / 结算防抖、双击与长按时限、漫步三档步进、飞行节拍与会话时长、各类保护窗口）。用户可配置的时长（打盹、气泡停留、主动搭话间隔、像素形态会话）**不在这里**，它们来自设置。
+  - `src/core/useCursorLook.ts`：视线跟随 Hook。桌面端消费 Rust 热区轮询推送的光标位置，浏览器预览退化为 `pointermove`；偏移经 rAF 合并写入 `--gaze-x/y`，拖拽与打盹期间只记录不应用。
+  - `src/core/useProactiveChat.ts`：空闲主动搭话 Hook。交互计时、窗口隐藏补偿、打扰场景跳过（拖拽 / 菜单 / 聊天 / 隐藏）与台词去重都在这里，阈值非法或为 0 时整体关闭。
+  - `src/components/settings/`：设置窗口九个分区面板（`GeneralPanel`、`PetsPanel`、`AppearancePanel`、`WindowPanel`、`BehaviorPanel`、`ShortcutsPanel`、`LlmPanel`、`PetFeaturePanel`、`AboutPanel`）与共享的 `shortcutItems.ts`（快捷键元数据）、`llmFormTypes.ts`（表单类型）。面板只做展示 + 转发操作，状态与保存队列仍由 `SettingsWindow` 持有。
+  - `src/core/features.ts`：集中维护设置窗口一级导航 `SETTINGS_NAV_ITEMS`、平台能力清单 `FEATURE_MODULES`。
   - `src/core/usePetStateMachine.ts`：独立于 UI 与渲染层的行为状态机 Hook（提供 `sayLine` 支持外部台词气泡联动；待机微动作可用 `enableMicroActions` 关闭；`sayAmbientLine` 用于空闲主动搭话）。
   - `src/core/petGesture.ts`：点击手势的纯函数判定（单击 / 双击 / 狂点），供主窗口事件处理与单元测试复用。
   - `src/core/petHitMask.ts`：按贴图 alpha 计算命中遮罩、角色轮廓包围盒与热区矩形（含镜像与单元测试），驱动像素级鼠标穿透与轮廓碰撞。
@@ -41,7 +46,7 @@
   - `src-tauri/src/settings.rs`：配置结构（含 `game_compat_mode`、`game_compat_behavior`、`ShortcutSettings`、`LlmSettings`）、参数归一化（含空人设自动补全官方人设）与 `%APPDATA%` 本地磁盘持久化。
   - `src-tauri/src/shortcuts.rs`：基于 `tauri-plugin-global-shortcut` 的 6 项全局热键同步注册、重复冲突检测、录制期暂停与动作分发。
   - `src-tauri/src/window_math.rs`：鼠标穿透热区命中检测、工作区边界夹紧、漫步步进与尺寸变化的窗口定位计算（`compute_anchored_resize_position` 底部中心锚点、`compute_menu_resize_position` 右键菜单面板锚点）。
-  - `src-tauri/src/lib.rs`：主窗口 / 设置窗口 / AI 对话窗口异步防死锁建窗与生命周期管理、系统托盘装配、游戏兼容模式与聊天记录命令集成、切换角色自动同步未自定义人设、热区穿透轮询与 Commands 注册。
+  - `src-tauri/src/lib.rs`：组合根——应用状态定义、窗口来源校验、设置分区归一化、un() 装配与单元测试；其余职责已按域拆出：`motion.rs`（漫步 / 飞行 / 贴边 / 落位重置）、`position.rs`（布局像素 ↔ 屏幕物理像素换算与工作区夹紧）、`window_size.rs`（尺寸与缩放）、`settings_commit.rs`（写锁 / 原子落盘 / 自启补偿 / 位置记忆）、`settings_commands.rs`（设置读写命令）、`window_lifecycle.rs`（设置与对话窗口）、`hit_test.rs`（穿透轮询与游戏兼容检测）、`menu_panel.rs`（右键菜单净空）、`rects.rs`（热区上报）、`interaction_commands.rs`（可见性 / 鼠标 / 屏幕采集）、`tray.rs`（系统托盘）、`pet_features.rs`（角色专属功能注册表）。
 
 ---
 
