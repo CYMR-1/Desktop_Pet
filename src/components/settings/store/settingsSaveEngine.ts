@@ -286,8 +286,10 @@ export class SettingsSaveEngine {
     };
   };
 
-  /** 初始化加载配置并订阅后端广播 */
+  /** 初始化加载配置并订阅后端广播（支持 React StrictMode 卸载后重新挂载复用） */
   async initialize(): Promise<void> {
+    this.disposed = false;
+    this.sessionGeneration += 1;
     const gen = this.sessionGeneration;
     try {
       const unlisten = await this.transport.subscribeSettingsChanged((incoming) => {

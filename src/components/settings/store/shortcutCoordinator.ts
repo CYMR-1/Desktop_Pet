@@ -163,6 +163,11 @@ export class ShortcutPauseCoordinator {
     };
   };
 
+  /** 标记协调器重新进入活跃挂载态（兼容 React StrictMode 重挂载） */
+  revive(): void {
+    this.disposed = false;
+  }
+
   dispose(): void {
     this.disposed = true;
     this.activeRecording.clear();

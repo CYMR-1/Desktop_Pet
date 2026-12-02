@@ -101,8 +101,9 @@ export function useShortcutController(
     }
   }, [bindingsSignature, isActiveSection, coordinator]);
 
-  // 组件卸载时兜底恢复全局快捷键
+  // 组件挂载时复位协调器活跃态，卸载时兜底恢复全局快捷键
   useEffect(() => {
+    coordinator.revive();
     return () => {
       void coordinator.restoreIfPaused().finally(() => {
         coordinator.dispose();

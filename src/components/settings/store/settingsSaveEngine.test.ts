@@ -304,6 +304,15 @@ describe("SettingsSaveEngine 并发设置会话与三通道保存引擎", () => 
     expect(env.patchDeferreds).toHaveLength(0);
     expect(engine.getState().settings.scale).toBe(defaults.scale);
 
+    // 模拟 React StrictMode：dispose 后再次 initialize 必须恢复活跃并正常读写
+    engine.dispose();
+    await engine.initialize();
+    const afterStrictRemount = engine.setCurrentPet("hutao");
+    expect(env.setPetDeferreds).toHaveLength(1);
+    env.setPetDeferreds[0].deferred.resolve(makeSettings({ revision: 3, petId: "hutao" }));
+    await afterStrictRemount;
+    expect(engine.getState().settings.petId).toBe("hutao");
+
     engine.dispose();
   });
 
