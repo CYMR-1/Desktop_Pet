@@ -1,8 +1,22 @@
-import type { SettingsSection } from "./types";
+import type { SettingsSection, StudioNavGroupId, StudioSectionId } from "./types";
 
-/** 设置窗口侧边栏导航项配置 */
+/** 设置窗口侧边栏导航项配置（旧版 8 分区兼容保留，供过渡期使用） */
 export interface SettingsNavItem {
   id: SettingsSection;
+  label: string;
+  subtitle: string;
+}
+
+/** 新版 Studio 设置窗口导航分组元数据 */
+export interface StudioNavGroup {
+  id: StudioNavGroupId;
+  label: string;
+}
+
+/** 新版 Studio 设置窗口一级工作区导航项配置 */
+export interface StudioNavItem {
+  id: StudioSectionId;
+  group: StudioNavGroupId;
   label: string;
   subtitle: string;
 }
@@ -15,6 +29,55 @@ export interface FeatureModuleDescriptor {
   description: string;
   settingsSection?: SettingsSection;
 }
+
+/** 新版 Studio 设置窗口侧边栏分组清单（顺序固定） */
+export const STUDIO_NAV_GROUPS: StudioNavGroup[] = [
+  { id: "character", label: "当前角色" },
+  { id: "workspace", label: "陪伴体验" },
+  { id: "system", label: "系统" },
+];
+
+/**
+ * 新版 Studio 设置窗口一级工作区清单（6 个紧凑工作区；专属功能动态插在角色库后）
+ */
+export const STUDIO_NAV_ITEMS: StudioNavItem[] = [
+  {
+    id: "pets",
+    group: "character",
+    label: "角色库",
+    subtitle: "按作品系列浏览、检索并切换当前桌面陪伴角色",
+  },
+  {
+    id: "appearance",
+    group: "workspace",
+    label: "外观与窗口",
+    subtitle: "调节当前角色的缩放与透明度，管理置顶、鼠标穿透、游戏兼容与位置锁定",
+  },
+  {
+    id: "behavior",
+    group: "workspace",
+    label: "行为与互动",
+    subtitle: "配置桌面自主漫步、台词气泡、自动打盹、触碰反馈与空闲主动搭话",
+  },
+  {
+    id: "llm",
+    group: "workspace",
+    label: "AI 与人设",
+    subtitle: "配置大模型接口参数、查看屏幕权限、测试连通性与管理按角色隔离的人设",
+  },
+  {
+    id: "shortcuts",
+    group: "workspace",
+    label: "快捷键",
+    subtitle: "自定义全局快捷键，随时唤出宠物、开关穿透或打开 AI 对话",
+  },
+  {
+    id: "general",
+    group: "system",
+    label: "通用与维护",
+    subtitle: "管理开机启动、静默启动、位置记忆、版本与配置路径，以及恢复默认与安全退出",
+  },
+];
 
 /** 设置窗口一级导航清单（顺序固定） */
 export const SETTINGS_NAV_ITEMS: SettingsNavItem[] = [

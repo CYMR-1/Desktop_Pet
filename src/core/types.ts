@@ -27,6 +27,19 @@ export type SettingsSection =
   | "about"
   | `feature:${string}`;
 
+/** 新版 Studio 设置页侧边栏分组标识 */
+export type StudioNavGroupId = "character" | "workspace" | "system";
+
+/** 新版 Studio 设置页一级工作区标识（收敛为 6 个公共工作区 + 动态专属功能区） */
+export type StudioSectionId =
+  | "pets"
+  | "appearance"
+  | "behavior"
+  | "llm"
+  | "shortcuts"
+  | "general"
+  | `feature:${string}`;
+
 /** 全屏/无边框游戏兼容模式触发策略 */
 export type GameCompatBehavior = "overlay" | "passthrough" | "hide";
 

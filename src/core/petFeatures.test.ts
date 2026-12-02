@@ -2,23 +2,28 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   PET_FEATURE_DESCRIPTORS,
+  type PetFeatureSettingItem,
   findPetFeatureDescriptor,
   getFeatureIdFromSection,
   getPetFeatureBoolean,
   getPetFeatureDescriptors,
   getPetFeatureValues,
   getVisibleSettingsNavItems,
+  getVisibleStudioNavGroups,
+  getVisibleStudioNavItems,
   isCatalogConsistent,
   isPetFeatureRuntimeReady,
   isPetFeatureSection,
   isSettingsSectionVisible,
   isValidSettingsSection,
+  resolveSettingsRoute,
+  resolveStudioSettingsSection,
   resolveVisibleSettingsSection,
   setCatalogConsistent,
   subscribeCatalogConsistency,
 } from "./petFeatures";
 import { getPetProfile } from "./petRegistry";
-import { SETTINGS_NAV_ITEMS } from "./features";
+import { SETTINGS_NAV_ITEMS, STUDIO_NAV_GROUPS, STUDIO_NAV_ITEMS } from "./features";
 import type { PetProfile } from "./types";
 
 /** 构造一个「目录声明了像素形态、但素材不齐」的角色，用于校验运行时就绪判定 */
@@ -176,5 +181,102 @@ describe("角色目录一致性闸门", () => {
     expect(listener).toHaveBeenCalledTimes(2);
     expect(isPetFeatureRuntimeReady(aemeath, "pixel-form")).toBe(true);
     expect(getPetFeatureDescriptors(aemeath)).toHaveLength(1);
+  });
+
+  it("启用后端 availableFeatures 约束时，后端未包含的功能不暴露", () => {
+    const aemeath = getPetProfile("aemeath");
+    expect(
+      getPetFeatureDescriptors(aemeath, {
+        availableFeatures: [],
+        enforceBackendFeatures: true,
+      })
+    ).toHaveLength(0);
+    expect(
+      getPetFeatureDescriptors(aemeath, {
+        availableFeatures: ["pixel-form"],
+        enforceBackendFeatures: true,
+      }).map((item) => item.id)
+    ).toEqual(["pixel-form"]);
+  });
+});
+
+describe("新版 Studio 信息架构与零破坏路由映射", () => {
+  it("Studio 导航包含 6 个工作区与 3 个分组，专属功能紧跟角色库之后", () => {
+    const aemeath = getPetProfile("aemeath");
+    const hutao = getPetProfile("hutao");
+
+    expect(STUDIO_NAV_GROUPS.map((g) => g.id)).toEqual(["character", "workspace", "system"]);
+    expect(STUDIO_NAV_ITEMS.map((item) => item.id)).toEqual([
+      "pets",
+      "appearance",
+      "behavior",
+      "llm",
+      "shortcuts",
+      "general",
+    ]);
+
+    const hutaoItems = getVisibleStudioNavItems(hutao).map((item) => item.id);
+    expect(hutaoItems).toEqual(["pets", "appearance", "behavior", "llm", "shortcuts", "general"]);
+
+    const aemeathItems = getVisibleStudioNavItems(aemeath).map((item) => item.id);
+    expect(aemeathItems).toEqual([
+      "pets",
+      "feature:pixel-form",
+      "appearance",
+      "behavior",
+      "llm",
+      "shortcuts",
+      "general",
+    ]);
+
+    const aemeathGroups = getVisibleStudioNavGroups(aemeath);
+    expect(aemeathGroups[0]?.id).toBe("character");
+    expect(aemeathGroups[0]?.items.map((i) => i.id)).toEqual(["pets", "feature:pixel-form"]);
+    expect(aemeathGroups[1]?.items.map((i) => i.id)).toEqual([
+      "appearance",
+      "behavior",
+      "llm",
+      "shortcuts",
+    ]);
+    expect(aemeathGroups[2]?.items.map((i) => i.id)).toEqual(["general"]);
+  });
+
+  it("resolveSettingsRoute 正确映射旧版 window/about 路由、专属分区回落与非法输入", () => {
+    const aemeath = getPetProfile("aemeath");
+    const hutao = getPetProfile("hutao");
+
+    expect(resolveSettingsRoute("window", hutao)).toEqual({
+      section: "appearance",
+      focusGroup: "window",
+    });
+    expect(resolveSettingsRoute("about", hutao)).toEqual({
+      section: "general",
+      focusGroup: "maintenance",
+    });
+    expect(resolveSettingsRoute("feature:pixel-form", aemeath)).toEqual({
+      section: "feature:pixel-form",
+    });
+    expect(resolveSettingsRoute("feature:pixel-form", hutao)).toEqual({
+      section: "behavior",
+    });
+    expect(resolveStudioSettingsSection("unknown", aemeath)).toBe("general");
+    expect(resolveStudioSettingsSection(null, aemeath)).toBe("general");
+    expect(resolveStudioSettingsSection("feature:unknown", aemeath)).toBe("general");
+  });
+
+  it("PetFeatureSettingItem 联合类型覆盖 bool/number/text/enum 四种控件契约", () => {
+    const items: PetFeatureSettingItem[] = [
+      { key: "enabled", label: "开关", description: "布尔", defaultValue: true },
+      { key: "speed", label: "速度", description: "数值", kind: "number", min: 1, max: 10, step: 1, unit: "x" },
+      { key: "note", label: "备注", description: "文本", kind: "text", maxChars: 64, placeholder: "输入" },
+      {
+        key: "mode",
+        label: "模式",
+        description: "枚举",
+        kind: "enum",
+        options: [{ value: "auto", label: "自动" }],
+      },
+    ];
+    expect(items).toHaveLength(4);
   });
 });

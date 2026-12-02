@@ -1,6 +1,18 @@
 import { useSyncExternalStore } from "react";
-import { SETTINGS_NAV_ITEMS, type SettingsNavItem } from "./features";
-import type { AppSettings, PetProfile, SettingsSection } from "./types";
+import {
+  SETTINGS_NAV_ITEMS,
+  STUDIO_NAV_GROUPS,
+  STUDIO_NAV_ITEMS,
+  type SettingsNavItem,
+  type StudioNavItem,
+} from "./features";
+import type {
+  AppSettings,
+  PetProfile,
+  SettingsSection,
+  StudioNavGroupId,
+  StudioSectionId,
+} from "./types";
 
 /**
  * 角色专属功能的前端注册表
@@ -15,12 +27,78 @@ import type { AppSettings, PetProfile, SettingsSection } from "./types";
  * 这里没登记 → 没有界面；Rust 没注册 → 写入会被拒绝。
  */
 
-/** 单个设置项在界面上的文案 */
-export interface PetFeatureSettingItem {
+/** 功能设置项公共字段 */
+export interface PetFeatureSettingItemBase {
   /** 持久化字段名，必须与 Rust `FeatureFieldSpec.key` 完全一致 */
   key: string;
   label: string;
   description: string;
+}
+
+/** 布尔开关设置项（兼容历史无 kind 字段定义） */
+export interface PetFeatureBoolSettingItem extends PetFeatureSettingItemBase {
+  kind?: "bool";
+  defaultValue?: boolean;
+}
+
+/** 数值滑块/输入设置项（对齐 Rust `FieldKind::Number`） */
+export interface PetFeatureNumberSettingItem extends PetFeatureSettingItemBase {
+  kind: "number";
+  min: number;
+  max: number;
+  step?: number;
+  unit?: string;
+  defaultValue?: number;
+}
+
+/** 文本输入设置项（对齐 Rust `FieldKind::Text`） */
+export interface PetFeatureTextSettingItem extends PetFeatureSettingItemBase {
+  kind: "text";
+  maxChars?: number;
+  placeholder?: string;
+  defaultValue?: string;
+}
+
+/** 枚举选项元数据 */
+export interface PetFeatureEnumOption {
+  value: string;
+  label: string;
+}
+
+/** 枚举选择设置项（对齐 Rust `FieldKind::Enum`） */
+export interface PetFeatureEnumSettingItem extends PetFeatureSettingItemBase {
+  kind: "enum";
+  options: PetFeatureEnumOption[];
+  defaultValue?: string;
+}
+
+/** 单个设置项在界面上的联合描述（与后端 `FieldKind` 同构） */
+export type PetFeatureSettingItem =
+  | PetFeatureBoolSettingItem
+  | PetFeatureNumberSettingItem
+  | PetFeatureTextSettingItem
+  | PetFeatureEnumSettingItem;
+
+/** 过滤当前角色可用专属功能的附加约束选项 */
+export interface PetFeatureFilterOptions {
+  /** 后端在 `PublicAppSettings.availableFeatures` 中下发的可用功能标识列表 */
+  availableFeatures?: readonly string[] | null;
+  /** 是否强制要求命中后端 `availableFeatures`（桌面真机已同步快照时开启，浏览器预览为 false） */
+  enforceBackendFeatures?: boolean;
+}
+
+/** 新版 Studio 路由解析结果 */
+export interface SettingsRouteResolution {
+  section: StudioSectionId;
+  /** 可选：需要聚焦定位的子分组（如旧 `"window"` → `"appearance"` + `focusGroup: "window"`） */
+  focusGroup?: string;
+}
+
+/** 按分组聚合后的 Studio 导航区段 */
+export interface StudioNavGroupSection {
+  id: StudioNavGroupId;
+  label: string;
+  items: StudioNavItem[];
 }
 
 /** 一个角色专属功能在设置界面中的完整描述 */
@@ -162,28 +240,42 @@ export function isValidSettingsSection(
 /**
  * 当前角色真正可用的专属功能
  *
- * 三重过滤：目录声明 + 前端已登记 + 运行时素材齐备。
+ * 四重过滤：目录一致性闸门 + 目录声明 + 前端已登记 + 运行时素材齐备；
+ * 当启用后端约束时，还会与 `settings.availableFeatures` 取交集。
  */
-export function getPetFeatureDescriptors(profile: PetProfile): PetFeatureDescriptor[] {
+export function getPetFeatureDescriptors(
+  profile: PetProfile,
+  options?: PetFeatureFilterOptions
+): PetFeatureDescriptor[] {
   // 目录版本不一致时一律不暴露专属功能：这时前端与后端对「谁拥有哪个功能」的认知可能不同
   if (!catalogConsistent) {
     return [];
   }
   const declared = new Set(profile.featureIds ?? []);
+  const backendAllowed =
+    options?.enforceBackendFeatures && Array.isArray(options.availableFeatures)
+      ? new Set(options.availableFeatures)
+      : null;
+
   return PET_FEATURE_DESCRIPTORS.filter(
     (descriptor) =>
-      declared.has(descriptor.id) && descriptor.isRuntimeReady(profile)
+      declared.has(descriptor.id) &&
+      descriptor.isRuntimeReady(profile) &&
+      (backendAllowed === null || backendAllowed.has(descriptor.id))
   );
 }
 
 /**
- * 当前角色可见的设置分区导航
+ * 当前角色可见的设置分区导航（旧版 8 分区兼容清单，供旧壳过渡使用）
  *
  * 公共分区顺序保持不变，专属分区插在「关于与维护」之前：
  * 前面的都是天天要调的，功能分区属于角色差异化设置，放最后但仍在离开设置页之前。
  */
-export function getVisibleSettingsNavItems(profile: PetProfile): SettingsNavItem[] {
-  const featureItems: SettingsNavItem[] = getPetFeatureDescriptors(profile).map(
+export function getVisibleSettingsNavItems(
+  profile: PetProfile,
+  options?: PetFeatureFilterOptions
+): SettingsNavItem[] {
+  const featureItems: SettingsNavItem[] = getPetFeatureDescriptors(profile, options).map(
     (descriptor) => ({
       id: descriptor.section,
       label: descriptor.label,
@@ -204,13 +296,55 @@ export function getVisibleSettingsNavItems(profile: PetProfile): SettingsNavItem
 }
 
 /**
+ * 新版 Studio 设置窗口当前角色可见的导航项（6 个工作区 + 动态专属功能紧跟角色库后）
+ */
+export function getVisibleStudioNavItems(
+  profile: PetProfile,
+  options?: PetFeatureFilterOptions
+): StudioNavItem[] {
+  const featureItems: StudioNavItem[] = getPetFeatureDescriptors(profile, options).map(
+    (descriptor) => ({
+      id: descriptor.section as StudioSectionId,
+      group: "character",
+      label: descriptor.label,
+      subtitle: descriptor.subtitle,
+    })
+  );
+
+  const petsIndex = STUDIO_NAV_ITEMS.findIndex((item) => item.id === "pets");
+  if (petsIndex < 0) {
+    return [...featureItems, ...STUDIO_NAV_ITEMS];
+  }
+
+  return [
+    ...STUDIO_NAV_ITEMS.slice(0, petsIndex + 1),
+    ...featureItems,
+    ...STUDIO_NAV_ITEMS.slice(petsIndex + 1),
+  ];
+}
+
+/** 按分组返回新版 Studio 侧边栏导航区段 */
+export function getVisibleStudioNavGroups(
+  profile: PetProfile,
+  options?: PetFeatureFilterOptions
+): StudioNavGroupSection[] {
+  const visibleItems = getVisibleStudioNavItems(profile, options);
+  return STUDIO_NAV_GROUPS.map((group) => ({
+    id: group.id,
+    label: group.label,
+    items: visibleItems.filter((item) => item.group === group.id),
+  })).filter((group) => group.items.length > 0);
+}
+
+/**
  * 判断某个分区在当前角色下是否可见
  *
  * 公共分区对所有角色可见；专属分区只有拥有该功能的角色可见。
  */
 export function isSettingsSectionVisible(
   section: SettingsSection,
-  profile: PetProfile
+  profile: PetProfile,
+  options?: PetFeatureFilterOptions
 ): boolean {
   if (!isPetFeatureSection(section)) {
     return SETTINGS_NAV_ITEMS.some((item) => item.id === section);
@@ -219,31 +353,71 @@ export function isSettingsSectionVisible(
   if (!featureId) {
     return false;
   }
-  return getPetFeatureDescriptors(profile).some((descriptor) => descriptor.id === featureId);
+  return getPetFeatureDescriptors(profile, options).some(
+    (descriptor) => descriptor.id === featureId
+  );
 }
 
 /**
- * 把目标分区收窄到当前角色可见的范围
+ * 将原始路由分区（含旧版 `"window"` / `"about"`、直达深链与 `feature:<id>`）
+ * 零破坏地映射到新版 Studio 分区与可选子分组焦点
+ */
+export function resolveSettingsRoute(
+  rawSection: string | null | undefined,
+  profile: PetProfile,
+  options?: PetFeatureFilterOptions
+): SettingsRouteResolution {
+  const trimmed = typeof rawSection === "string" ? rawSection.trim() : "";
+  if (!trimmed || !isValidSettingsSection(trimmed)) {
+    return { section: "general" };
+  }
+  if (trimmed === "window") {
+    return { section: "appearance", focusGroup: "window" };
+  }
+  if (trimmed === "about") {
+    return { section: "general", focusGroup: "maintenance" };
+  }
+  if (isPetFeatureSection(trimmed)) {
+    return isSettingsSectionVisible(trimmed, profile, options)
+      ? { section: trimmed as StudioSectionId }
+      : { section: "behavior" };
+  }
+  return { section: trimmed as StudioSectionId };
+}
+
+/** 将目标分区解析为当前角色可见的 Studio 工作区标识 */
+export function resolveStudioSettingsSection(
+  rawSection: string | null | undefined,
+  profile: PetProfile,
+  options?: PetFeatureFilterOptions
+): StudioSectionId {
+  return resolveSettingsRoute(rawSection, profile, options).section;
+}
+
+/**
+ * 把目标分区收窄到当前角色可见的范围（兼容旧版 8 分区导航）
  *
  * 切换角色后原来停在专属分区、或从直达链接带进来的分区可能已经不属于当前角色，
  * 统一回落到「行为与互动」——那是这些功能最相关的公共分区，而不是一个空页面。
  */
 export function resolveVisibleSettingsSection(
   section: SettingsSection,
-  profile: PetProfile
+  profile: PetProfile,
+  options?: PetFeatureFilterOptions
 ): SettingsSection {
-  if (isSettingsSectionVisible(section, profile)) {
+  if (isSettingsSectionVisible(section, profile, options)) {
     return section;
   }
   return isPetFeatureSection(section) ? "behavior" : "general";
 }
 
-/** 运行时判定某角色是否具备并可使用指定专属功能（受目录一致性闸门约束） */
+/** 运行时判定某角色是否具备并可使用指定专属功能（受目录一致性闸门与后端清单约束） */
 export function isPetFeatureRuntimeReady(
   profile: PetProfile,
-  featureId: string
+  featureId: string,
+  options?: PetFeatureFilterOptions
 ): boolean {
-  return getPetFeatureDescriptors(profile).some(
+  return getPetFeatureDescriptors(profile, options).some(
     (descriptor) => descriptor.id === featureId
   );
 }
