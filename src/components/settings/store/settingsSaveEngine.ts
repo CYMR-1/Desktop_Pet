@@ -266,7 +266,7 @@ export class SettingsSaveEngine {
     this.debounceMs = options.debounceMs ?? 120;
     this.savedIndicatorMs = options.savedIndicatorMs ?? 1800;
     this.serverSnapshot = options.initialSettings ?? DEFAULT_APP_SETTINGS;
-    this.appVersion = options.defaultAppVersion ?? "0.15.0";
+    this.appVersion = options.defaultAppVersion ?? "0.15.1";
     this.featurePreviewCache[this.serverSnapshot.petId] = cloneFeatureMap(
       this.serverSnapshot.petFeatures
     );
