@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   INITIAL_PET_CLICK_SEQUENCE,
   isDoubleClickConfirmed,
+  isPixelFormToggleGesture,
   resolvePetClick,
 } from "./petGesture";
 
@@ -51,5 +52,19 @@ describe("resolvePetClick", () => {
     const first = resolvePetClick(INITIAL_PET_CLICK_SEQUENCE, 2000, 500);
     const second = resolvePetClick(first.sequence, 1500, 500);
     expect(second.kind).toBe("single");
+  });
+});
+
+describe("isPixelFormToggleGesture", () => {
+  it("鼠标中键或 Alt+左键命中像素形态手动切换手势", () => {
+    expect(isPixelFormToggleGesture({ button: 1, altKey: false })).toBe(true);
+    expect(isPixelFormToggleGesture({ button: 1, altKey: true })).toBe(true);
+    expect(isPixelFormToggleGesture({ button: 0, altKey: true })).toBe(true);
+  });
+
+  it("普通左键、右键与其他修饰组合不误触", () => {
+    expect(isPixelFormToggleGesture({ button: 0, altKey: false })).toBe(false);
+    expect(isPixelFormToggleGesture({ button: 2, altKey: false })).toBe(false);
+    expect(isPixelFormToggleGesture({ button: 2, altKey: true })).toBe(false);
   });
 });

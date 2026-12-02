@@ -194,6 +194,17 @@ export type PetForm = "human" | "pixel";
  */
 export type PetFormPhase = "none" | "toPixel" | "toHuman";
 
+/** 主窗口向设置窗口同步的像素形态实时运行状态 */
+export interface PixelFormRuntimeState {
+  petId: PetId;
+  form: PetForm;
+  formPhase: PetFormPhase;
+  flying: boolean;
+}
+
+/** 设置窗口发往主窗口的像素形态手动控制动作 */
+export type PixelFormCommandAction = "toggleForm" | "toggleFlight";
+
 /** 自主漫步撞到屏幕工作区边缘后的行为 */
 export type EdgeBehavior = "bounce" | "dock";
 

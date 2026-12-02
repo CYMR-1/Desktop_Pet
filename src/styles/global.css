@@ -621,8 +621,13 @@ html[data-window="pet"] .speech-bubble-capsule-actions {
   transition: background-color 120ms ease;
 }
 
-.context-menu-item:hover {
+.context-menu-item:hover:not(:disabled) {
   background: rgba(255, 255, 255, 0.11);
+}
+
+.context-menu-item:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .context-menu-item.is-active {

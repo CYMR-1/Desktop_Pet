@@ -6,7 +6,7 @@ import {
   getPetProfile,
   getPetsByCategory,
 } from "../core/petRegistry";
-import type { PetCategoryId, PetId } from "../core/types";
+import type { PetCategoryId, PetForm, PetFormPhase, PetId } from "../core/types";
 
 interface PetContextMenuProps {
   open: boolean;
@@ -24,6 +24,13 @@ interface PetContextMenuProps {
   lockPosition: boolean;
   autoWalkEnabled: boolean;
   llmEnabled: boolean;
+  /** 当前角色是否支持像素形态（决定是否展示像素形态控制项） */
+  supportsPixelForm?: boolean;
+  pixelForm?: PetForm;
+  pixelFormPhase?: PetFormPhase;
+  pixelFlying?: boolean;
+  onTogglePixelForm?: () => void;
+  onTogglePixelFlight?: () => void;
   onSwitchPet: (petId: PetId) => void;
   onToggleAlwaysOnTop: () => void;
   onTogglePassthrough: () => void;
@@ -84,6 +91,12 @@ export const PetContextMenu = forwardRef<HTMLDivElement, PetContextMenuProps>(
       lockPosition,
       autoWalkEnabled,
       llmEnabled,
+      supportsPixelForm = false,
+      pixelForm = "human",
+      pixelFormPhase = "none",
+      pixelFlying = false,
+      onTogglePixelForm,
+      onTogglePixelFlight,
       onSwitchPet,
       onToggleAlwaysOnTop,
       onTogglePassthrough,
@@ -215,7 +228,18 @@ export const PetContextMenu = forwardRef<HTMLDivElement, PetContextMenuProps>(
           top: next.top,
         };
       });
-    }, [open, x, y, view, selectedCategory, panelSide, panelWidth, getPetRect]);
+    }, [
+      open,
+      x,
+      y,
+      view,
+      selectedCategory,
+      panelSide,
+      panelWidth,
+      getPetRect,
+      supportsPixelForm,
+      pixelForm,
+    ]);
 
     // 布局坐标或子视图变化后立即同步穿透热区
     useLayoutEffect(() => {
@@ -328,6 +352,46 @@ export const PetContextMenu = forwardRef<HTMLDivElement, PetContextMenuProps>(
             </button>
 
             <div className="context-menu-divider" />
+
+            {supportsPixelForm && (
+              <>
+                <button
+                  type="button"
+                  className="context-menu-item"
+                  disabled={pixelFormPhase !== "none"}
+                  onClick={() => {
+                    onTogglePixelForm?.();
+                    onClose();
+                  }}
+                  role="menuitem"
+                >
+                  <span>{pixelForm === "pixel" ? "恢复人形" : "切换像素形态"}</span>
+                  <span className="context-menu-badge">
+                    {pixelFormPhase !== "none" ? "切换中" : pixelForm === "pixel" ? "像素" : "人形"}
+                  </span>
+                </button>
+
+                {pixelForm === "pixel" && (
+                  <button
+                    type="button"
+                    className="context-menu-item"
+                    disabled={pixelFormPhase !== "none" || (!pixelFlying && lockPosition)}
+                    onClick={() => {
+                      onTogglePixelFlight?.();
+                      onClose();
+                    }}
+                    role="menuitem"
+                  >
+                    <span>{pixelFlying ? "像素降落" : "像素起飞"}</span>
+                    <span className="context-menu-badge">
+                      {pixelFlying ? "飞行中" : lockPosition ? "已锁定" : "待机"}
+                    </span>
+                  </button>
+                )}
+
+                <div className="context-menu-divider" />
+              </>
+            )}
 
             <button
               type="button"

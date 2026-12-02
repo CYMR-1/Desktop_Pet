@@ -49,6 +49,7 @@ import {
 import {
   INITIAL_PET_CLICK_SEQUENCE,
   isDoubleClickConfirmed,
+  isPixelFormToggleGesture,
   resolvePetClick,
   type PetClickSequence,
 } from "./core/petGesture";
@@ -72,6 +73,7 @@ import {
   getPetCatalogVersion,
   cancelLlmChat,
   clampWindowPosition,
+  emitPixelFormRuntimeState,
   exitApp,
   getSettings,
   getContextMenuPlacement,
@@ -100,6 +102,8 @@ import {
   subscribeGameCompatChanged,
   subscribeMainWindowResized,
   subscribePetVisibilityChanged,
+  subscribePixelFormCommand,
+  subscribePixelFormStateRequest,
   subscribeSettingsChanged,
   subscribeTrayEvents,
   subscribeWindowBlurred,
@@ -338,8 +342,10 @@ export function App() {
     sayLine,
     sayAmbientLine,
     finishMicroAction,
+    requestFormSwitch,
     beginFormTransition,
     finishFormTransition,
+    startFlying,
     stopFlying,
   } = usePetStateMachine({
     initialPetId: DEFAULT_APP_SETTINGS.petId,
@@ -446,6 +452,13 @@ export function App() {
   const lastContentBoundsRef = useRef<InteractiveRect | null>(null);
   /** 当前贴图是否镜像显示（遮罩坐标需要同步翻转） */
   const petFlippedRef = useRef(false);
+  /** 像素形态与位置锁定实时镜像，供快捷手势与跨窗口事件读取最新值 */
+  const formRef = useRef(form);
+  const formPhaseRef = useRef(formPhase);
+  const lockPositionRef = useRef(lockPosition);
+  const supportsPixelFormRef = useRef(profile.supportsPixelForm);
+  const manualPixelFormHandlerRef = useRef<() => void>(() => {});
+  const manualPixelFlightHandlerRef = useRef<() => void>(() => {});
 
   currentPetIdRef.current = petId;
   rememberPositionRef.current = rememberPosition;
@@ -453,6 +466,10 @@ export function App() {
   screenViewEnabledRef.current = screenViewEnabled;
   stateRef.current = state;
   menuOpenRef.current = menuState.open;
+  formRef.current = form;
+  formPhaseRef.current = formPhase;
+  lockPositionRef.current = lockPosition;
+  supportsPixelFormRef.current = profile.supportsPixelForm;
   passthroughLockedRef.current = passthroughLocked;
   edgeBehaviorRef.current = edgeBehavior;
 
@@ -1007,6 +1024,8 @@ export function App() {
     let unlistenChatDelta: () => void = () => {};
     let unlistenGameCompat: () => void = () => {};
     let unlistenMainResized: () => void = () => {};
+    let unlistenPixelFormCmd: () => void = () => {};
+    let unlistenPixelStateReq: () => void = () => {};
 
     // 启动时读取本地持久化配置
     void getSettings()
@@ -1179,6 +1198,41 @@ export function App() {
         });
     }
 
+    // 响应设置页发来的像素形态手动切换 / 飞行起降指令，以及运行态查询请求
+    void subscribePixelFormCommand((action) => {
+      if (disposed) {
+        return;
+      }
+      if (action === "toggleForm") {
+        manualPixelFormHandlerRef.current();
+      } else {
+        manualPixelFlightHandlerRef.current();
+      }
+    }).then((unlisten) => {
+      if (disposed) {
+        unlisten();
+      } else {
+        unlistenPixelFormCmd = unlisten;
+      }
+    });
+
+    void subscribePixelFormStateRequest(() => {
+      if (!disposed) {
+        void emitPixelFormRuntimeState({
+          petId: currentPetIdRef.current,
+          form: formRef.current,
+          formPhase: formPhaseRef.current,
+          flying: stateRef.current === "pixelFly",
+        });
+      }
+    }).then((unlisten) => {
+      if (disposed) {
+        unlisten();
+      } else {
+        unlistenPixelStateReq = unlisten;
+      }
+    });
+
     return () => {
       disposed = true;
       unlistenSettings();
@@ -1189,6 +1243,8 @@ export function App() {
       unlistenChatDelta();
       unlistenGameCompat();
       unlistenMainResized();
+      unlistenPixelFormCmd();
+      unlistenPixelStateReq();
       cancelActiveBubbleRequest();
       void setBubbleChatOpenRemote(false);
       if (rectSyncRafRef.current !== null) {
@@ -1213,6 +1269,16 @@ export function App() {
     switchPet,
     syncInteractiveRects,
   ]);
+
+  // 每次角色 / 形态 / 飞行态变化后向设置窗口同步运行状态，驱动「像素形态」面板按钮状态
+  useEffect(() => {
+    void emitPixelFormRuntimeState({
+      petId,
+      form,
+      formPhase,
+      flying: state === "pixelFly",
+    });
+  }, [petId, form, formPhase, state]);
 
   // 跨窗口气泡镜像：历史落盘与对话窗口实时增量两条事件，收敛到同一个气泡展示态
   useBubbleChatMirror({
@@ -1997,7 +2063,65 @@ export function App() {
     );
   };
 
+  /**
+   * 手动切换人形 ↔ 像素形态（供右键菜单、设置页与中键 / Alt+左键快捷手势共用）
+   */
+  const handleManualTogglePixelForm = useCallback(() => {
+    if (!supportsPixelFormRef.current || isDraggingRef.current || formPhaseRef.current !== "none") {
+      return;
+    }
+    const target: PetForm = formRef.current === "pixel" ? "human" : "pixel";
+    closeMenu();
+    cancelPendingDoubleClick();
+    wakeUp();
+    requestFormSwitch(target);
+  }, [closeMenu, requestFormSwitch, wakeUp]);
+
+  /**
+   * 手动开始 / 停止像素形态飞行（供右键菜单与设置页按钮共用）
+   */
+  const handleManualTogglePixelFlight = useCallback(() => {
+    if (formRef.current !== "pixel" || formPhaseRef.current !== "none" || isDraggingRef.current) {
+      return;
+    }
+    if (stateRef.current === "pixelFly") {
+      stopFlying();
+      if (rememberPositionRef.current) {
+        void saveCurrentPetPosition().catch(() => {
+          // 落盘失败不影响后续操作
+        });
+      }
+      return;
+    }
+    if (!lockPositionRef.current) {
+      startFlying();
+    }
+  }, [startFlying, stopFlying]);
+
+  manualPixelFormHandlerRef.current = handleManualTogglePixelForm;
+  manualPixelFlightHandlerRef.current = handleManualTogglePixelFlight;
+
   const handlePetPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    // 快捷手势（鼠标中键 / Alt + 左键）：手动切换像素形态，彻底避开左键双击聊天气泡
+    if (isPixelFormToggleGesture(event)) {
+      if (event.button === 1) {
+        event.preventDefault();
+      }
+      if (supportsPixelFormRef.current) {
+        if (!isPointOnPet(event.clientX, event.clientY)) {
+          return;
+        }
+        event.preventDefault();
+        if (!bubbleChatOpenRef.current && !isDraggingRef.current) {
+          handleManualTogglePixelForm();
+        }
+        return;
+      }
+      if (event.button === 1) {
+        return;
+      }
+    }
+
     if (event.button !== 0) {
       return;
     }
@@ -2663,6 +2787,12 @@ export function App() {
         lockPosition={lockPosition}
         autoWalkEnabled={autoWalkEnabled}
         llmEnabled={llmEnabled}
+        supportsPixelForm={profile.supportsPixelForm}
+        pixelForm={form}
+        pixelFormPhase={formPhase}
+        pixelFlying={state === "pixelFly"}
+        onTogglePixelForm={handleManualTogglePixelForm}
+        onTogglePixelFlight={handleManualTogglePixelFlight}
         onSwitchPet={handleSwitchPet}
         onToggleAlwaysOnTop={handleToggleAlwaysOnTop}
         onTogglePassthrough={handleTogglePassthrough}

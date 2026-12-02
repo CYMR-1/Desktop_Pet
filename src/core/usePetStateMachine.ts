@@ -94,7 +94,7 @@ export interface PetStateMachineOptions {
    * 角色专属设置：是否允许「自动切换像素形态」
    *
    * 与 `enableFormAutonomy` 分工不同：后者是运行期时机约束（菜单 / 气泡聊天 / 游戏兼容
-   * 期间不抢跑），本项是用户偏好，关掉后只能手动双击切换。
+   * 期间不抢跑），本项是用户偏好，关掉后只能通过右键菜单、设置页或快捷手势手动切换。
    */
   autoTransformEnabled?: boolean;
   /** 角色专属设置：是否允许「像素形态自动起飞」 */
@@ -631,7 +631,7 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
 
       if (formRef.current === "human") {
         takeoffDeadlineRef.current = null;
-        // 用户关闭了「自动切换像素形态」：不再排期，只能手动双击切换
+        // 用户关闭了「自动切换像素形态」：不再排期，只能通过右键菜单、设置页或快捷手势手动切换
         if (!autoTransformEnabled) {
           pixelSwitchDeadlineRef.current = null;
           return;

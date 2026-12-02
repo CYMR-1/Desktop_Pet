@@ -227,6 +227,17 @@ export const PetSprite = forwardRef<HTMLDivElement, PetSpriteProps>(
           lockedPosition ? "is-position-locked" : ""
         }`}
         onPointerDown={onPointerDown}
+        onMouseDown={(event) => {
+          // 阻止 Windows WebView2 中键点击弹出自动滚动圆标
+          if (event.button === 1) {
+            event.preventDefault();
+          }
+        }}
+        onAuxClick={(event) => {
+          if (event.button === 1) {
+            event.preventDefault();
+          }
+        }}
         onContextMenu={onContextMenu}
         onKeyDown={handleKeyDown}
         role="button"

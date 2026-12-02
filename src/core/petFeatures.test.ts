@@ -101,6 +101,15 @@ describe("角色专属设置分区", () => {
     expect(descriptor?.items.map((item) => item.key)).toEqual(["autoTransform", "autoFly"]);
     expect(PET_FEATURE_DESCRIPTORS).toHaveLength(1);
   });
+
+  it("像素形态设置文案不与左键双击呼出聊天气泡冲突", () => {
+    const descriptor = findPetFeatureDescriptor("pixel-form");
+    const autoTransformItem = descriptor?.items.find((item) => item.key === "autoTransform");
+    expect(autoTransformItem?.description).not.toContain("双击");
+    expect(autoTransformItem?.description).toContain("右键菜单");
+    expect(autoTransformItem?.description).toContain("中键");
+    expect(autoTransformItem?.description).toContain("Alt+左键");
+  });
 });
 
 describe("角色专属设置取值", () => {

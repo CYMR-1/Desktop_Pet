@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { emit, emitTo, listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { isTauriRuntimeEnv, resolvePetAssetUrl } from "./assetUrl";
 import { isValidSettingsSection } from "./petFeatures";
@@ -27,6 +27,8 @@ import {
   type PetFeatureSettingsUpdate,
   type MoveStepOutcome,
   type PetId,
+  type PixelFormCommandAction,
+  type PixelFormRuntimeState,
   type PublicLlmSettings,
   type ScreenCaptureResult,
   type SettingsPayload,
@@ -1019,4 +1021,81 @@ export async function subscribeTrayEvents(handlers: TrayEventHandlers): Promise<
     unlistenPassthrough();
     unlistenAlwaysOnTop();
   };
+}
+
+/** 向主窗口发送像素形态手动控制指令（设置窗口调用） */
+export async function emitPixelFormCommand(action: PixelFormCommandAction): Promise<boolean> {
+  if (!isTauriRuntime()) {
+    return false;
+  }
+  try {
+    await emitTo("main", "pet:pixel-form-command", action);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 订阅来自设置窗口的像素形态手动控制指令（主窗口调用） */
+export async function subscribePixelFormCommand(
+  onCommand: (action: PixelFormCommandAction) => void
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  return safeListen<PixelFormCommandAction>("pet:pixel-form-command", (event) => {
+    if (event.payload === "toggleForm" || event.payload === "toggleFlight") {
+      onCommand(event.payload);
+    }
+  });
+}
+
+/** 广播主窗口当前的像素形态与飞行状态，供设置窗口按钮实时同步 */
+export async function emitPixelFormRuntimeState(state: PixelFormRuntimeState): Promise<void> {
+  if (!isTauriRuntime()) {
+    return;
+  }
+  try {
+    await emit("pet:pixel-form-state", state);
+  } catch {
+    // 同步失败不影响主窗口状态机运行
+  }
+}
+
+/** 订阅主窗口广播的像素形态与飞行实时状态（设置窗口调用） */
+export async function subscribePixelFormRuntimeState(
+  onState: (state: PixelFormRuntimeState) => void
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  return safeListen<PixelFormRuntimeState>("pet:pixel-form-state", (event) => {
+    if (event.payload && typeof event.payload.petId === "string") {
+      onState(event.payload);
+    }
+  });
+}
+
+/** 请求主窗口立即上报一次当前像素形态实时状态（设置窗口打开/切换角色时调用） */
+export async function requestPixelFormRuntimeState(): Promise<void> {
+  if (!isTauriRuntime()) {
+    return;
+  }
+  try {
+    await emitTo("main", "pet:pixel-form-state-request", null);
+  } catch {
+    // 主窗口未就绪时忽略，待主窗口后续状态变化自动同步
+  }
+}
+
+/** 订阅设置窗口发出的像素形态状态查询请求（主窗口调用） */
+export async function subscribePixelFormStateRequest(
+  onRequest: () => void
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  return safeListen("pet:pixel-form-state-request", () => {
+    onRequest();
+  });
 }

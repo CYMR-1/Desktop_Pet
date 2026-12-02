@@ -59,3 +59,13 @@ export function resolvePetClick(
 export function isDoubleClickConfirmed(sequence: PetClickSequence): boolean {
   return sequence.rapidCount === 2;
 }
+
+/**
+ * 判断一次指针按下是否命中「手动切换像素形态」快捷手势
+ *
+ * 使用鼠标中键（`button === 1`）或 `Alt + 左键`（`button === 0 && altKey`），
+ * 完全避开左键单击 / 双击呼出聊天气泡 / 长按摸头 / 拖拽与右键菜单。
+ */
+export function isPixelFormToggleGesture(input: { button: number; altKey: boolean }): boolean {
+  return input.button === 1 || (input.button === 0 && input.altKey);
+}

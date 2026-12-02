@@ -1044,6 +1044,17 @@ html[data-window="settings"] .settings-feature-banner {
   line-height: 1.5;
 }
 
+/* 角色专属功能分区内的次级分组标题 */
+html[data-window="settings"] .settings-feature-group-title {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
 html[data-window="settings"] .settings-btn {
   display: inline-flex;
   align-items: center;

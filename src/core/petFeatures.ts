@@ -53,13 +53,13 @@ export const PET_FEATURE_DESCRIPTORS: PetFeatureDescriptor[] = [
         key: "autoTransform",
         label: "自动切换像素形态",
         description:
-          "宠物待机安静一段时间后自动化为像素形态，过一会儿再自行恢复人形。关闭后仍可双击手动切换",
+          "宠物待机安静一段时间后自动化为像素形态，过一会儿再自行恢复人形。关闭后仍可通过右键菜单、下方手动按钮，或对宠物按鼠标中键 / Alt+左键手动切换",
       },
       {
         key: "autoFly",
         label: "像素形态自动起飞",
         description:
-          "处于像素形态时，待机一段时间后自动起飞漫游并随机穿梭，关闭后只能手动触发飞行",
+          "处于像素形态时，待机一段时间后自动起飞漫游并随机穿梭。关闭后仍可通过右键菜单或下方手动按钮控制起飞与降落",
       },
     ],
     isRuntimeReady: (profile) => profile.supportsPixelForm,

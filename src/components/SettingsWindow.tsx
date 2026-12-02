@@ -16,6 +16,8 @@ import {
   DEFAULT_APP_SETTINGS,
   type AppSettings,
   type AppSettingsPatch,
+  type PixelFormCommandAction,
+  type PixelFormRuntimeState,
   type PublicLlmSettings,
   type SettingsSection,
   type ShortcutActionId,
@@ -24,6 +26,7 @@ import {
 import {
   closeSettingsWindow,
   consumePendingSettingsSection,
+  emitPixelFormCommand,
   exitApp,
   getPetVisibility,
   getSettings,
@@ -33,11 +36,13 @@ import {
   openConfigDir,
   patchSettings,
   patchPetFeatureSettings,
+  requestPixelFormRuntimeState,
   resetPetPosition,
   resetSettings,
   saveLlmSettings,
   setShortcutsPaused,
   subscribePetVisibilityChanged,
+  subscribePixelFormRuntimeState,
   subscribeSettingsChanged,
   subscribeSettingsNavigate,
   testLlmConnection,
@@ -382,6 +387,7 @@ export function SettingsWindow() {
   const [savingLlm, setSavingLlm] = useState(false);
   const [testingLlm, setTestingLlm] = useState(false);
   const [shortcutStatuses, setShortcutStatuses] = useState<Record<string, ShortcutStatusItem>>({});
+  const [pixelRuntimeState, setPixelRuntimeState] = useState<PixelFormRuntimeState | null>(null);
   const [loadWarning, setLoadWarning] = useState<string | null>(null);
 
   const [appVersion, setAppVersion] = useState("0.13.0");
@@ -589,6 +595,7 @@ export function SettingsWindow() {
     let unlistenSettings: () => void = () => {};
     let unlistenVisibility: () => void = () => {};
     let unlistenNavigate: () => void = () => {};
+    let unlistenPixelState: () => void = () => {};
 
     const syncVisibility = () => {
       void getPetVisibility()
@@ -694,6 +701,19 @@ export function SettingsWindow() {
       });
     });
 
+    void subscribePixelFormRuntimeState((runtimeState) => {
+      if (!disposed) {
+        setPixelRuntimeState(runtimeState);
+      }
+    }).then((unlisten) => {
+      if (disposed) {
+        unlisten();
+      } else {
+        unlistenPixelState = unlisten;
+        void requestPixelFormRuntimeState();
+      }
+    });
+
     window.addEventListener("focus", syncVisibility);
 
     return () => {
@@ -701,6 +721,7 @@ export function SettingsWindow() {
       unlistenSettings();
       unlistenVisibility();
       unlistenNavigate();
+      unlistenPixelState();
       window.removeEventListener("focus", syncVisibility);
       if (saveTimerRef.current !== null) {
         window.clearTimeout(saveTimerRef.current);
@@ -733,6 +754,13 @@ export function SettingsWindow() {
     }
     restoreShortcutsIfPaused();
   }, [activeSection, refreshShortcutStatuses, restoreShortcutsIfPaused]);
+
+  // 切入角色专属功能页或切换角色后，主动向主窗口拉取一次当前形态与飞行运行态
+  useEffect(() => {
+    if (activeSection === "feature:pixel-form") {
+      void requestPixelFormRuntimeState();
+    }
+  }, [activeSection, settings.petId]);
 
   // 二次确认恢复默认设置期间按下 Esc 自动取消确认
   useEffect(() => {
@@ -789,6 +817,17 @@ export function SettingsWindow() {
       } catch (error: unknown) {
         const reason = error instanceof Error ? error.message : String(error);
         showToast(reason || "保存角色专属设置失败");
+      }
+    },
+    [showToast]
+  );
+
+  /** 向主窗口下发像素形态手动切换 / 起降控制指令 */
+  const handlePixelFormCommand = useCallback(
+    async (action: PixelFormCommandAction) => {
+      const sent = await emitPixelFormCommand(action);
+      if (!sent) {
+        showToast("请在桌面端窗口中使用实时形态控制");
       }
     },
     [showToast]
@@ -1473,8 +1512,15 @@ export function SettingsWindow() {
             descriptor={activeFeatureDescriptor}
             petName={currentPetProfile.name}
             settings={settings}
+            lockPosition={settings.lockPosition}
+            pixelRuntimeState={
+              pixelRuntimeState?.petId === settings.petId ? pixelRuntimeState : null
+            }
             onToggle={(featureId, key, nextValue) => {
               void handleTogglePetFeature(featureId, key, nextValue);
+            }}
+            onPixelFormCommand={(action) => {
+              void handlePixelFormCommand(action);
             }}
           />
         )}
