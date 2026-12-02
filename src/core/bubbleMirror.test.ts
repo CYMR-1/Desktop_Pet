@@ -94,4 +94,30 @@ describe("reduceBubbleMirror 流式镜像收尾", () => {
     expect(state.streaming).toBe(true);
     expect(state.active).toBe(true);
   });
+
+  it("乱序 done：新流进行中收到旧流迟到的 done（含带 error），不得清空新流回复", () => {
+    const state = applyAll([
+      event({ requestId: "old-req", delta: "旧流半截" }),
+      event({ requestId: "new-req", delta: "新流第一段" }),
+      event({ requestId: "old-req", done: true }),
+      event({ requestId: "old-req", done: true, error: "旧流超时中断" }),
+    ]);
+    expect(state.requestId).toBe("new-req");
+    expect(state.text).toBe("新流第一段");
+    expect(state.streaming).toBe(true);
+    expect(state.active).toBe(true);
+    expect(state.error).toBeNull();
+  });
+
+  it("新流已完成后才到达的旧流纯 done，不得抹掉新流已完成的文本", () => {
+    const state = applyAll([
+      event({ requestId: "old-req", delta: "旧内容" }),
+      event({ requestId: "new-req", delta: "新回复", done: true }),
+      event({ requestId: "old-req", done: true }),
+    ]);
+    expect(state.requestId).toBe("new-req");
+    expect(state.text).toBe("新回复");
+    expect(state.streaming).toBe(false);
+    expect(state.active).toBe(false);
+  });
 });

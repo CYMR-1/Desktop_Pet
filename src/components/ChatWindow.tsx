@@ -115,10 +115,33 @@ export function ChatWindow() {
   const deltaFlushRafRef = useRef<number | null>(null);
   const activeRequestRef = useRef<ActiveChatRequest | null>(null);
   const scrollAnchorRef = useRef<HTMLDivElement | null>(null);
+  const messagesContainerRef = useRef<HTMLElement | null>(null);
+  /** 流式输出期间仅在用户贴底时自动跟随滚动，用户主动上翻查看历史时不抢滚动条 */
+  const isNearBottomRef = useRef<boolean>(true);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const screenFrameCacheRef = useRef<ScreenFrameCache | null>(null);
-  /** 已应用的后端会话修订号：小于等于它的广播（乱序到达）必须丢弃 */
-  const historyRevisionRef = useRef<number>(0);
+  /** 按角色记录的已应用后端会话修订号：同代次下小于它的广播（乱序到达）必须丢弃 */
+  const historyRevisionRef = useRef<Map<string, number>>(new Map());
+  /** 按角色记录的已应用清空代次：用于拦截清空前发起的迟到追加与过期广播 */
+  const clearGenerationRef = useRef<Map<string, number>>(new Map());
+
+  const updateHistorySyncCursor = useCallback(
+    (targetPetId: PetId, revision?: number, clearGeneration?: number) => {
+      if (clearGeneration !== undefined) {
+        const prevGen = clearGenerationRef.current.get(targetPetId) ?? 0;
+        if (clearGeneration > prevGen) {
+          clearGenerationRef.current.set(targetPetId, clearGeneration);
+        }
+      }
+      if (revision !== undefined && revision > 0) {
+        const prevRev = historyRevisionRef.current.get(targetPetId) ?? 0;
+        if (revision > prevRev) {
+          historyRevisionRef.current.set(targetPetId, revision);
+        }
+      }
+    },
+    []
+  );
 
   const cancelPendingDeltaFlush = useCallback(() => {
     if (deltaFlushRafRef.current !== null) {
@@ -186,10 +209,13 @@ export function ChatWindow() {
         cancelPendingDeltaFlush();
         const nextPetId = nextSettings.petId;
         currentPetIdRef.current = nextPetId;
+        screenFrameCacheRef.current = null;
+        isNearBottomRef.current = true;
         streamingTextRef.current = "";
         setStreamingText("");
         setIsStreaming(false);
         setErrorText(null);
+        setScreenViewNotice(null);
         setInputText(draftByPetRef.current[nextPetId] ?? "");
         messagesRef.current = [];
         setMessages([]);
@@ -288,15 +314,22 @@ export function ChatWindow() {
     });
 
     void subscribeChatHistory((event) => {
-      if (disposed || event.petId !== currentPetIdRef.current) {
+      if (disposed) {
         return;
       }
-      // 按修订号丢弃乱序/过期广播：清空与迟到写入交错时不能把旧记录重新贴回界面
-      if (event.revision > 0 && event.revision < historyRevisionRef.current) {
+      const prevRev = historyRevisionRef.current.get(event.petId) ?? 0;
+      const prevClearGen = clearGenerationRef.current.get(event.petId) ?? 0;
+      const eventClearGen = event.clearGeneration ?? prevClearGen;
+      // 按清空代次与修订号丢弃乱序/过期广播：清空与迟到写入交错时不能把旧记录重新贴回界面
+      if (eventClearGen < prevClearGen) {
         return;
       }
-      if (event.revision > 0) {
-        historyRevisionRef.current = event.revision;
+      if (eventClearGen === prevClearGen && event.revision > 0 && event.revision < prevRev) {
+        return;
+      }
+      updateHistorySyncCursor(event.petId, event.revision, event.clearGeneration);
+      if (event.petId !== currentPetIdRef.current) {
+        return;
       }
       // 仅当本窗口自己还有未完成的流式请求时才跳过；否则以历史为准。
       // 气泡聊天或另一端写入的记录属于「外部更新」，需一并解除可能残留的流式态，
@@ -331,169 +364,232 @@ export function ChatWindow() {
         void cancelLlmChat(activeId);
       }
     };
-  }, [cancelPendingDeltaFlush, scheduleDeltaFlush, syncPetContext]);
+  }, [cancelPendingDeltaFlush, scheduleDeltaFlush, syncPetContext, updateHistorySyncCursor]);
 
-  useEffect(() => {
-    scrollAnchorRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [messages, streamingText, errorText]);
-
-  const executeChatRequest = useCallback(async (targetPetId: PetId, history: ChatMessage[]) => {
-    const requestId = createMessageId();
-    const requestContext: ActiveChatRequest = {
-      requestId,
-      petId: targetPetId,
-      cancelled: false,
-      streamError: null,
-    };
-
-    activeRequestRef.current = requestContext;
-    streamingTextRef.current = "";
-    setStreamingText("");
-    setErrorText(null);
-    setIsStreaming(true);
-
-    const requestMessages: ChatRequestMessage[] = history
-      .slice(-MAX_CONTEXT_MESSAGES)
-      .map((item) => ({
-        role: item.role,
-        content: item.content,
-      }));
-
-    // 记录本轮**采集开始前**的配置修订号：采集是异步的，期间设置可能被改动
-    // （例如用户关闭「查看屏幕」）。必须在发送时按旧修订号让后端重新校验，
-    // 不能在采集结束后才读取新修订号，否则会掩盖采集期间的授权变化。
-    const requestRevision = latestRevisionRef.current;
-
-    // 「查看屏幕」指令：仅当用户本轮显式要求且已开启该能力时采集一次画面（失败不阻断文字对话）
-    const screenOutcome = await attachScreenFrameForLatestUserMessage({
-      history,
-      requestMessages,
-      screenViewEnabled: settingsRef.current.llm.screenViewEnabled,
-      frameCache: screenFrameCacheRef.current,
-      setFrameCache: (next) => {
-        screenFrameCacheRef.current = next;
-      },
-      // 采集结束后再次确认授权：功能在采集期间被关闭时本轮画面必须作废
-      isScreenViewEnabled: () => settingsRef.current.llm.screenViewEnabled,
-    });
-    if (screenOutcome.error) {
-      setScreenViewNotice(screenOutcome.error);
-    }
-    if (activeRequestRef.current?.requestId !== requestId) {
+  const handleMessagesScroll = useCallback(() => {
+    const container = messagesContainerRef.current;
+    if (!container) {
       return;
     }
-    // 兜底：即使采集器没有走到作废分支，只要功能已关闭就清空附件与缓存
-    if (!settingsRef.current.llm.screenViewEnabled) {
-      for (const message of requestMessages) {
-        delete message.images;
-      }
-      screenFrameCacheRef.current = null;
-    }
+    const distanceToBottom =
+      container.scrollHeight - container.scrollTop - container.clientHeight;
+    isNearBottomRef.current = distanceToBottom <= 48;
+  }, []);
 
-    try {
-      const fullReply = await sendLlmChat({
+  useEffect(() => {
+    if (!isNearBottomRef.current) {
+      return;
+    }
+    const container = messagesContainerRef.current;
+    if (container) {
+      container.scrollTop = container.scrollHeight;
+    } else {
+      scrollAnchorRef.current?.scrollIntoView({ behavior: "auto", block: "end" });
+    }
+  }, [messages, streamingText, errorText]);
+
+  const executeChatRequest = useCallback(
+    async (
+      targetPetId: PetId,
+      history: ChatMessage[],
+      requestClearGeneration?: number
+    ) => {
+      const requestId = createMessageId();
+      const requestContext: ActiveChatRequest = {
         requestId,
         petId: targetPetId,
-        expectedRevision: requestRevision,
-        messages: requestMessages,
+        cancelled: false,
+        streamError: null,
+      };
+
+      activeRequestRef.current = requestContext;
+      streamingTextRef.current = "";
+      setStreamingText("");
+      setErrorText(null);
+      setIsStreaming(true);
+
+      const requestMessages: ChatRequestMessage[] = history
+        .slice(-MAX_CONTEXT_MESSAGES)
+        .map((item) => ({
+          role: item.role,
+          content: item.content,
+        }));
+
+      // 记录本轮**采集开始前**的配置修订号：采集是异步的，期间设置可能被改动
+      // （例如用户关闭「查看屏幕」）。必须在发送时按旧修订号让后端重新校验，
+      // 不能在采集结束后才读取新修订号，否则会掩盖采集期间的授权变化。
+      const requestRevision = latestRevisionRef.current;
+
+      // 「查看屏幕」指令：仅当用户本轮显式要求且已开启该能力时采集一次画面（失败不阻断文字对话）
+      const screenOutcome = await attachScreenFrameForLatestUserMessage({
+        petId: targetPetId,
+        history,
+        requestMessages,
+        screenViewEnabled: settingsRef.current.llm.screenViewEnabled,
+        frameCache: screenFrameCacheRef.current,
+        setFrameCache: (next) => {
+          screenFrameCacheRef.current = next;
+        },
+        // 采集结束后再次确认授权：功能在采集期间被关闭时本轮画面必须作废
+        isScreenViewEnabled: () => settingsRef.current.llm.screenViewEnabled,
       });
       if (activeRequestRef.current?.requestId !== requestId) {
         return;
       }
-      cancelPendingDeltaFlush();
-      const wasCancelled = requestContext.cancelled;
-      activeRequestRef.current = null;
-      setIsStreaming(false);
-
-      const resolvedContent = (fullReply || streamingTextRef.current).trim();
-      streamingTextRef.current = "";
-      setStreamingText("");
-
-      if (resolvedContent) {
-        const assistantMessage: ChatMessage = {
-          id: createMessageId(),
-          role: "assistant",
-          content: resolvedContent,
-          createdAt: Date.now(),
-        };
-        // 先回显已收到的完整回复，再落盘：落盘失败不应让整轮回复凭空消失
-        if (currentPetIdRef.current === targetPetId) {
-          const optimistic = [...messagesRef.current, assistantMessage];
-          messagesRef.current = optimistic;
-          setMessages(optimistic);
-        }
-        try {
-          // 追加由后端在同一事务内完成（读 → 去重 → 裁剪 → 写），并发窗口不会互相覆盖
-          const appended = await appendChatMessages(targetPetId, [assistantMessage]);
-          historyRevisionRef.current = Math.max(historyRevisionRef.current, appended.revision);
-          if (currentPetIdRef.current === targetPetId) {
-            messagesRef.current = appended.messages;
-            setMessages(appended.messages);
-          }
-        } catch (error: unknown) {
-          // 保留用户输入草稿与已回显回复，并把失败原因显式告知
-          setErrorText(
-            `回复已显示，但未能写入本地聊天记录：${normalizeChatErrorText(error)}`
-          );
-        }
-        // 正文已完整但后端给出了提示（例如回复超长被截断），仍需让用户看到
-        if (requestContext.streamError) {
-          setErrorText(requestContext.streamError);
-        }
-      } else if (!wasCancelled && requestContext.streamError) {
-        setErrorText(requestContext.streamError);
+      if (screenOutcome.error) {
+        setScreenViewNotice(screenOutcome.error);
       }
-    } catch (error: unknown) {
-      // 成功分支已把 ref 置空，此时 ref 为空说明异常来自本请求自身（如后续落盘），
-      // 只有被更新的请求接管时才需要静默返回。
-      if (
-        activeRequestRef.current !== null &&
-        activeRequestRef.current.requestId !== requestId
-      ) {
+      if (requestContext.cancelled) {
+        activeRequestRef.current = null;
+        streamingTextRef.current = "";
+        setStreamingText("");
+        setIsStreaming(false);
         return;
       }
-      cancelPendingDeltaFlush();
-      const wasCancelled = requestContext.cancelled;
-      const streamError = requestContext.streamError;
-      const partialContent = streamingTextRef.current.trim();
-      activeRequestRef.current = null;
-      streamingTextRef.current = "";
-      setStreamingText("");
-      setIsStreaming(false);
+      // 兜底：即使采集器没有走到作废分支，只要功能已关闭就清空附件与缓存
+      if (!settingsRef.current.llm.screenViewEnabled) {
+        for (const message of requestMessages) {
+          delete message.images;
+        }
+        screenFrameCacheRef.current = null;
+      }
 
-      if (wasCancelled) {
-        if (partialContent) {
-          const partialMessage: ChatMessage = {
+      try {
+        const fullReply = await sendLlmChat({
+          requestId,
+          petId: targetPetId,
+          expectedRevision: requestRevision,
+          messages: requestMessages,
+        });
+        if (activeRequestRef.current?.requestId !== requestId) {
+          return;
+        }
+        cancelPendingDeltaFlush();
+        const wasCancelled = requestContext.cancelled;
+        activeRequestRef.current = null;
+        setIsStreaming(false);
+
+        const resolvedContent = (fullReply || streamingTextRef.current).trim();
+        streamingTextRef.current = "";
+        setStreamingText("");
+
+        if (resolvedContent) {
+          const latestClearGen = clearGenerationRef.current.get(targetPetId);
+          if (
+            latestClearGen !== undefined &&
+            requestClearGeneration !== undefined &&
+            latestClearGen > requestClearGeneration
+          ) {
+            return;
+          }
+          const assistantMessage: ChatMessage = {
             id: createMessageId(),
             role: "assistant",
-            content: partialContent,
+            content: resolvedContent,
             createdAt: Date.now(),
           };
+          // 先回显已收到的完整回复，再落盘：落盘失败不应让整轮回复凭空消失
           if (currentPetIdRef.current === targetPetId) {
-            const optimistic = [...messagesRef.current, partialMessage];
+            const optimistic = [...messagesRef.current, assistantMessage];
             messagesRef.current = optimistic;
             setMessages(optimistic);
           }
           try {
-            const appended = await appendChatMessages(targetPetId, [partialMessage]);
-            historyRevisionRef.current = Math.max(
-              historyRevisionRef.current,
-              appended.revision
+            // 追加由后端在同一事务内完成（读 → 去重 → 裁剪 → 写），并发窗口不会互相覆盖
+            const appended = await appendChatMessages(
+              targetPetId,
+              [assistantMessage],
+              requestClearGeneration
+            );
+            updateHistorySyncCursor(
+              targetPetId,
+              appended.revision,
+              appended.clearGeneration
             );
             if (currentPetIdRef.current === targetPetId) {
               messagesRef.current = appended.messages;
               setMessages(appended.messages);
             }
-          } catch {
-            // 中断后的半截回复仅作参考，落盘失败不再追加提示
+          } catch (error: unknown) {
+            // 保留用户输入草稿与已回显回复，并把失败原因显式告知
+            setErrorText(
+              `回复已显示，但未能写入本地聊天记录：${normalizeChatErrorText(error)}`
+            );
           }
+          // 正文已完整但后端给出了提示（例如回复超长被截断），仍需让用户看到
+          if (requestContext.streamError) {
+            setErrorText(requestContext.streamError);
+          }
+        } else if (!wasCancelled && requestContext.streamError) {
+          setErrorText(requestContext.streamError);
         }
-        return;
-      }
+      } catch (error: unknown) {
+        // 成功分支已把 ref 置空，此时 ref 为空说明异常来自本请求自身（如后续落盘），
+        // 只有被更新的请求接管或已切角时才需要静默返回。
+        if (
+          currentPetIdRef.current !== targetPetId ||
+          (activeRequestRef.current !== null &&
+            activeRequestRef.current.requestId !== requestId)
+        ) {
+          return;
+        }
+        cancelPendingDeltaFlush();
+        const wasCancelled = requestContext.cancelled;
+        const streamError = requestContext.streamError;
+        const partialContent = streamingTextRef.current.trim();
+        activeRequestRef.current = null;
+        streamingTextRef.current = "";
+        setStreamingText("");
+        setIsStreaming(false);
 
-      setErrorText(streamError || normalizeChatErrorText(error));
-    }
-  }, [cancelPendingDeltaFlush]);
+        if (wasCancelled) {
+          if (partialContent) {
+            const latestClearGen = clearGenerationRef.current.get(targetPetId);
+            if (
+              latestClearGen !== undefined &&
+              requestClearGeneration !== undefined &&
+              latestClearGen > requestClearGeneration
+            ) {
+              return;
+            }
+            const partialMessage: ChatMessage = {
+              id: createMessageId(),
+              role: "assistant",
+              content: partialContent,
+              createdAt: Date.now(),
+            };
+            if (currentPetIdRef.current === targetPetId) {
+              const optimistic = [...messagesRef.current, partialMessage];
+              messagesRef.current = optimistic;
+              setMessages(optimistic);
+            }
+            try {
+              const appended = await appendChatMessages(
+                targetPetId,
+                [partialMessage],
+                requestClearGeneration
+              );
+              updateHistorySyncCursor(
+                targetPetId,
+                appended.revision,
+                appended.clearGeneration
+              );
+              if (currentPetIdRef.current === targetPetId) {
+                messagesRef.current = appended.messages;
+                setMessages(appended.messages);
+              }
+            } catch {
+              // 中断后的半截回复仅作参考，落盘失败不再追加提示
+            }
+          }
+          return;
+        }
+
+        setErrorText(streamError || normalizeChatErrorText(error));
+      }
+    },
+    [cancelPendingDeltaFlush, updateHistorySyncCursor]
+  );
 
   const handleSendText = useCallback(
     async (rawContent: string) => {
@@ -502,7 +598,9 @@ export function ChatWindow() {
         return;
       }
       sendingLockRef.current = true;
+      isNearBottomRef.current = true;
       const targetPetId = currentPetIdRef.current;
+      const expectedClearGeneration = clearGenerationRef.current.get(targetPetId);
       try {
         const userMessage: ChatMessage = {
           id: createMessageId(),
@@ -512,16 +610,31 @@ export function ChatWindow() {
         };
         // 追加由后端在同一事务内完成（读 → 去重 → 裁剪 → 写），
         // 两个窗口并发发送时不会再拿各自的旧快照互相覆盖
-        const appended = await appendChatMessages(targetPetId, [userMessage]);
-        historyRevisionRef.current = Math.max(historyRevisionRef.current, appended.revision);
+        const appended = await appendChatMessages(
+          targetPetId,
+          [userMessage],
+          expectedClearGeneration
+        );
+        updateHistorySyncCursor(
+          targetPetId,
+          appended.revision,
+          appended.clearGeneration
+        );
         if (currentPetIdRef.current !== targetPetId) {
           return;
         }
         messagesRef.current = appended.messages;
         setMessages(appended.messages);
+        if (appended.discardedStale) {
+          return;
+        }
         draftByPetRef.current[targetPetId] = "";
         setInputText("");
-        void executeChatRequest(targetPetId, appended.messages);
+        void executeChatRequest(
+          targetPetId,
+          appended.messages,
+          appended.clearGeneration ?? expectedClearGeneration
+        );
       } catch (error: unknown) {
         // 写入失败时保留输入草稿，避免用户重打的这条消息直接丢失
         setErrorText(`发送失败：${normalizeChatErrorText(error)}`);
@@ -529,7 +642,7 @@ export function ChatWindow() {
         sendingLockRef.current = false;
       }
     },
-    [executeChatRequest, isLlmReady, isStreaming]
+    [executeChatRequest, isLlmReady, isStreaming, updateHistorySyncCursor]
   );
 
   const handleStopGenerating = useCallback(() => {
@@ -549,9 +662,15 @@ export function ChatWindow() {
     if (currentHistory.length === 0) {
       return;
     }
+    const targetPetId = currentPetIdRef.current;
     const lastMessage = currentHistory[currentHistory.length - 1];
     if (lastMessage.role === "user") {
-      void executeChatRequest(currentPetIdRef.current, currentHistory);
+      isNearBottomRef.current = true;
+      void executeChatRequest(
+        targetPetId,
+        currentHistory,
+        clearGenerationRef.current.get(targetPetId)
+      );
       return;
     }
     // 若最后一条不是用户消息，提取最近一条用户提问作为新一轮续聊
@@ -566,18 +685,29 @@ export function ChatWindow() {
       return;
     }
     const targetPetId = currentPetIdRef.current;
-    await clearChatHistory(targetPetId);
-    if (currentPetIdRef.current !== targetPetId) {
-      return;
+    try {
+      await clearChatHistory(targetPetId);
+      if (currentPetIdRef.current !== targetPetId) {
+        return;
+      }
+      messagesRef.current = [];
+      setMessages([]);
+      setErrorText(null);
+      textareaRef.current?.focus();
+    } catch (error: unknown) {
+      if (currentPetIdRef.current === targetPetId) {
+        setErrorText(`清空对话记录失败：${normalizeChatErrorText(error)}`);
+      }
     }
-    messagesRef.current = [];
-    setMessages([]);
-    setErrorText(null);
-    textareaRef.current?.focus();
   }, [isStreaming]);
 
   const handleComposerKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+    if (
+      event.key === "Enter" &&
+      !event.shiftKey &&
+      !event.nativeEvent.isComposing &&
+      event.keyCode !== 229
+    ) {
       event.preventDefault();
       void handleSendText(inputText);
     }
@@ -633,7 +763,12 @@ export function ChatWindow() {
         </div>
       </header>
 
-      <main className="chat-messages" aria-live="polite">
+      <main
+        ref={messagesContainerRef}
+        className="chat-messages"
+        aria-live="polite"
+        onScroll={handleMessagesScroll}
+      >
         {!isLlmReady && (
           <section className="chat-setup-card" aria-label="AI 配置引导">
             <div className="chat-setup-badge">

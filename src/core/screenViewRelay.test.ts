@@ -31,8 +31,14 @@ function captureResult(displayId: string, marker: string): ScreenCaptureResult {
 }
 
 /** 构造缓存画面 */
-function cacheFor(displayId: string, marker: string, capturedAt = Date.now()): ScreenFrameCache {
+function cacheFor(
+  displayId: string,
+  marker: string,
+  capturedAt = Date.now(),
+  petId?: string
+): ScreenFrameCache {
   return {
+    ...(petId !== undefined ? { petId } : {}),
     displayId,
     imageBase64: `b64-${marker}`,
     width: 1920,
@@ -43,6 +49,7 @@ function cacheFor(displayId: string, marker: string, capturedAt = Date.now()): S
 
 /** 组装一次调用的公共参数 */
 function buildOptions(params: {
+  petId?: string;
   text: string;
   cache?: ScreenFrameCache | null;
   capture: () => Promise<ScreenCaptureResult>;
@@ -60,6 +67,7 @@ function buildOptions(params: {
     requestMessages,
     setFrameCache,
     options: {
+      ...(params.petId !== undefined ? { petId: params.petId } : {}),
       history,
       requestMessages,
       screenViewEnabled: params.enabled ?? true,
@@ -143,6 +151,71 @@ describe("attachScreenFrameForLatestUserMessage 采集与复用", () => {
 
     await attachScreenFrameForLatestUserMessage(built.options);
     expect(capture).toHaveBeenCalledTimes(1);
+  });
+
+  it("时钟回拨导致缓存年龄小于 0 时判过期并重新采集", async () => {
+    const capture = vi.fn(async () => captureResult("A", "re-captured"));
+    const queryDisplayId = vi.fn(async () => "A");
+    const built = buildOptions({
+      petId: "aemeath",
+      text: "帮我看看我的屏幕",
+      // 模拟系统时间回调：缓存时间戳落在当前时间之后
+      cache: cacheFor("A", "future-cached", Date.now() + 60_000, "aemeath"),
+      capture,
+      queryDisplayId,
+    });
+
+    const outcome = await attachScreenFrameForLatestUserMessage(built.options);
+
+    expect(outcome.usedCache).toBe(false);
+    expect(queryDisplayId).not.toHaveBeenCalled();
+    expect(capture).toHaveBeenCalledTimes(1);
+    expect(built.requestMessages[0].images?.[0].dataBase64).toBe("b64-re-captured");
+  });
+
+  it("切角后不得复用上一个角色的缓存画面（petId + displayId 双重隔离）", async () => {
+    const capture = vi.fn(async () => captureResult("A", "hutao-fresh"));
+    const queryDisplayId = vi.fn(async () => "A");
+    const built = buildOptions({
+      petId: "hutao",
+      text: "帮我看看我的屏幕",
+      cache: cacheFor("A", "aemeath-cached", Date.now(), "aemeath"),
+      capture,
+      queryDisplayId,
+    });
+
+    const outcome = await attachScreenFrameForLatestUserMessage(built.options);
+
+    expect(outcome.usedCache).toBe(false);
+    expect(queryDisplayId).not.toHaveBeenCalled();
+    expect(capture).toHaveBeenCalledTimes(1);
+    expect(built.requestMessages[0].images?.[0].dataBase64).toBe("b64-hutao-fresh");
+    expect(built.setFrameCache).toHaveBeenCalledWith(
+      expect.objectContaining({ petId: "hutao", displayId: "A" })
+    );
+  });
+
+  it("queryDisplayId 异步返回期间关闭开关时，进入 capture 前直接作废不截屏", async () => {
+    let enabled = true;
+    const capture = vi.fn(async () => captureResult("A", "should-not-capture"));
+    const built = buildOptions({
+      petId: "aemeath",
+      text: "帮我看看我的屏幕",
+      cache: cacheFor("A", "cached", Date.now(), "aemeath"),
+      capture,
+      queryDisplayId: async () => {
+        // 换屏触发需要重采，且同时关闭查看屏幕开关
+        enabled = false;
+        return "B";
+      },
+      isScreenViewEnabled: () => enabled,
+    });
+
+    const outcome = await attachScreenFrameForLatestUserMessage(built.options);
+
+    expect(outcome.revoked).toBe(true);
+    expect(capture).not.toHaveBeenCalled();
+    expect(built.setFrameCache).toHaveBeenCalledWith(null);
   });
 });
 

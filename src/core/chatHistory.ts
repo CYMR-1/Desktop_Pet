@@ -10,6 +10,7 @@ import {
   clearChatHistoryRemote,
   getChatHistoryRemote,
   isTauriRuntime,
+  migrateChatHistoryRemote,
   saveChatHistoryRemote,
   subscribeChatHistoryChanged,
 } from "./windowController";
@@ -102,7 +103,8 @@ function writePreviewLocalStorageHistory(petId: PetId, messages: ChatMessage[]):
 /**
  * 读取指定角色的本地对话历史（最多 60 条）：
  * - Tauri 桌面端从用户本机 `%APPDATA%` 目录 `chat_history/` 读取；
- * - 若本机文件为空且检测到旧版 localStorage 缓存，则自动一次性迁移并清理旧键；
+ * - 若检测到旧版 localStorage 缓存，则通过原子迁移接口按 id 合并并清理旧键
+ *   （避免「先读空再整表覆盖」冲掉另一窗口并发写入的新消息）；
  * - 浏览器预览模式降级读写 localStorage。
  */
 export async function loadChatHistory(petId: PetId): Promise<ChatMessage[]> {
@@ -110,19 +112,14 @@ export async function loadChatHistory(petId: PetId): Promise<ChatMessage[]> {
     return readLegacyLocalStorageHistory(petId);
   }
 
-  const remote = parseChatMessages(await getChatHistoryRemote(petId));
-  if (remote.length > 0) {
-    return remote;
-  }
-
   const legacy = readLegacyLocalStorageHistory(petId);
   if (legacy.length > 0) {
-    const migrated = parseChatMessages(await saveChatHistoryRemote(petId, legacy));
+    const migrated = await migrateChatHistoryRemote(petId, legacy);
     removeLegacyLocalStorageHistory(petId);
-    return migrated;
+    return parseChatMessages(migrated.messages);
   }
 
-  return [];
+  return parseChatMessages(await getChatHistoryRemote(petId));
 }
 
 /** 保存指定角色的本地对话历史（仅保留最近 60 条，桌面端自动原子写盘并跨窗口广播） */
@@ -145,7 +142,8 @@ export async function saveChatHistory(
  */
 export async function appendChatMessages(
   petId: PetId,
-  messages: ChatMessage[]
+  messages: ChatMessage[],
+  expectedClearGeneration?: number | null
 ): Promise<ChatHistoryAppendResult> {
   if (!isTauriRuntime()) {
     const merged = [...readLegacyLocalStorageHistory(petId), ...messages];
@@ -160,8 +158,17 @@ export async function appendChatMessages(
     }
     return { messages: writePreviewLocalStorageHistory(petId, deduped), revision: 0 };
   }
-  const result = await appendChatMessagesRemote(petId, messages);
-  return { messages: parseChatMessages(result.messages), revision: result.revision };
+  const result = await appendChatMessagesRemote(petId, messages, expectedClearGeneration);
+  return {
+    messages: parseChatMessages(result.messages),
+    revision: result.revision,
+    ...(result.clearGeneration !== undefined
+      ? { clearGeneration: result.clearGeneration }
+      : {}),
+    ...(result.discardedStale !== undefined
+      ? { discardedStale: result.discardedStale }
+      : {}),
+  };
 }
 
 /** 清空指定角色的本地对话历史 */
@@ -182,6 +189,9 @@ export async function subscribeChatHistory(
       onChange({
         petId: event.petId,
         revision: event.revision,
+        ...(event.clearGeneration !== undefined
+          ? { clearGeneration: event.clearGeneration }
+          : {}),
         messages: parseChatMessages(event.messages),
       });
     });

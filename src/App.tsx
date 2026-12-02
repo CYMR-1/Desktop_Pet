@@ -17,9 +17,12 @@ import {
   resolveRenderAsset,
   shouldFlipForDock,
   shouldFlipForWalk,
-  CATALOG_VERSION,
 } from "./core/petRegistry";
-import { getPetFeatureBoolean, setCatalogConsistent } from "./core/petFeatures";
+import {
+  getPetFeatureBoolean,
+  isPetFeatureRuntimeReady,
+  useCatalogConsistent,
+} from "./core/petFeatures";
 import { useCursorLook } from "./core/useCursorLook";
 import { useProactiveChat } from "./core/useProactiveChat";
 import { useBubbleChatMirror, type ActiveBubbleChatRequest } from "./core/useBubbleChatMirror";
@@ -70,7 +73,6 @@ import {
 } from "./core/types";
 import { usePetStateMachine } from "./core/usePetStateMachine";
 import {
-  getPetCatalogVersion,
   cancelLlmChat,
   clampWindowPosition,
   emitPixelFormRuntimeState,
@@ -112,6 +114,7 @@ import {
   updateInteractiveRects,
   updatePetVisualBounds,
   updateWindowContentBounds,
+  verifyCatalogConsistency,
 } from "./core/windowController";
 
 import {
@@ -231,6 +234,8 @@ export function App() {
    * 表现为「菜单压住角色或被裁切」且无法自愈。异步回调只允许按这个**最新意图**收尾。
    */
   const menuOpenDesiredRef = useRef(false);
+  /** 右键菜单异步开合会话序号，用于丢弃旧会话迟到的缩放回调 */
+  const menuSessionRef = useRef<number>(0);
   /**
    * 正在进行中的「气泡聊天展开/收起」后端同步 Promise
    *
@@ -389,8 +394,12 @@ export function App() {
   const bubbleReplyReceivedRef = useRef<boolean>(false);
   const screenViewEnabledRef = useRef<boolean>(DEFAULT_APP_SETTINGS.llm.screenViewEnabled);
   const screenFrameCacheRef = useRef<ScreenFrameCache | null>(null);
-  /** 已应用的后端会话修订号：小于它的广播（乱序到达）必须丢弃 */
-  const bubbleHistoryRevisionRef = useRef<number>(0);
+  /** 按角色记录的已应用后端会话修订号：同代次下小于它的广播（乱序到达）必须丢弃 */
+  const bubbleHistoryRevisionRef = useRef<Map<string, number>>(new Map());
+  /** 按角色记录的已应用清空代次：用于拦截清空前发起的迟到追加 */
+  const bubbleClearGenerationRef = useRef<Map<string, number>>(new Map());
+  /** 气泡发送/重试令牌：在 appendChatMessages 之前递增，关闭/切角/扩窗时立即失效 */
+  const bubbleSendTokenRef = useRef<number>(0);
   /** 独立对话窗口的流式镜像是否正在进行（期间不允许历史同步覆盖实时文本） */
   const mirrorStreamActiveRef = useRef(false);
   /** 气泡镜像状态机（请求 ID / 文本 / 流式态 / 错误） */
@@ -460,6 +469,10 @@ export function App() {
   const manualPixelFormHandlerRef = useRef<() => void>(() => {});
   const manualPixelFlightHandlerRef = useRef<() => void>(() => {});
 
+  const catalogConsistent = useCatalogConsistent();
+  const supportsPixelFormRuntime =
+    catalogConsistent && isPetFeatureRuntimeReady(profile, "pixel-form");
+
   currentPetIdRef.current = petId;
   rememberPositionRef.current = rememberPosition;
   bubbleChatOpenRef.current = bubbleChatOpen;
@@ -469,7 +482,7 @@ export function App() {
   formRef.current = form;
   formPhaseRef.current = formPhase;
   lockPositionRef.current = lockPosition;
-  supportsPixelFormRef.current = profile.supportsPixelForm;
+  supportsPixelFormRef.current = supportsPixelFormRuntime;
   passthroughLockedRef.current = passthroughLocked;
   edgeBehaviorRef.current = edgeBehavior;
 
@@ -499,13 +512,12 @@ export function App() {
   // （角色专属功能、官方人设），避免「界面能点、后端拒绝」的错配。
   useEffect(() => {
     let cancelled = false;
-    void getPetCatalogVersion().then((version) => {
-      if (cancelled || version === null || version === CATALOG_VERSION) {
+    void verifyCatalogConsistency().then(({ consistent, remoteVersion, localVersion }) => {
+      if (cancelled || consistent || remoteVersion === null) {
         return;
       }
-      setCatalogConsistent(false);
       setBubbleErrorText(
-        `本机角色目录版本 v${version} 与应用内置版本 v${CATALOG_VERSION} 不一致，` +
+        `本机角色目录版本 v${remoteVersion} 与应用内置版本 v${localVersion} 不一致，` +
           "角色专属功能已停用；请重新安装应用或同步 resources/petCatalog.json"
       );
     });
@@ -569,16 +581,34 @@ export function App() {
     });
   }, []);
 
+  const updateBubbleHistorySyncCursor = useCallback(
+    (targetPetId: PetId, revision?: number, clearGeneration?: number) => {
+      if (clearGeneration !== undefined) {
+        const prevGen = bubbleClearGenerationRef.current.get(targetPetId) ?? 0;
+        if (clearGeneration > prevGen) {
+          bubbleClearGenerationRef.current.set(targetPetId, clearGeneration);
+        }
+      }
+      if (revision !== undefined && revision > 0) {
+        const prevRev = bubbleHistoryRevisionRef.current.get(targetPetId) ?? 0;
+        if (revision > prevRev) {
+          bubbleHistoryRevisionRef.current.set(targetPetId, revision);
+        }
+      }
+    },
+    []
+  );
+
   const cancelActiveBubbleRequest = useCallback(() => {
+    bubbleSendTokenRef.current += 1;
     const active = activeBubbleReqRef.current;
     if (active) {
+      // 仅置取消标志并通知后端中断，不提前清空 activeBubbleReqRef 与 bubbleStreamingTextRef，
+      // 以便 catch 分支完成半截回复的保存与回显。
       active.cancelled = true;
-      activeBubbleReqRef.current = null;
       void cancelLlmChat(active.requestId);
     }
     cancelBubbleDeltaFlush();
-    bubbleStreamingTextRef.current = "";
-    setBubbleStreaming(false);
     // 截屏缓存（单张全屏 PNG 数 MB）随本轮对话结束一起释放，不长期驻留
     screenFrameCacheRef.current = null;
   }, [cancelBubbleDeltaFlush]);
@@ -603,6 +633,7 @@ export function App() {
   }, []);
 
   const closeMenu = useCallback(() => {
+    menuSessionRef.current += 1;
     menuOpenDesiredRef.current = false;
     setMenuState((prev) => (prev.open ? { ...prev, open: false } : prev));
   }, []);
@@ -858,6 +889,10 @@ export function App() {
       if (bubbleNode && bubbleNode.contains(event.target as Node)) {
         return;
       }
+      // 刚打开气泡聊天后的极短保护窗内忽略外部点击，防止双击连点导致闪开闪关
+      if (Date.now() - bubbleChatOpenedAtRef.current < CHAT_OPEN_GUARD_MS) {
+        return;
+      }
       cancelActiveBubbleRequest();
       setBubbleChatOpen(false);
       // 本轮已收到的回复在关闭后仍按原有胶囊样式继续展示，不重复弹出
@@ -874,7 +909,24 @@ export function App() {
     syncInteractiveRects();
     // 结构性变化（气泡/菜单出现与消失、角色与状态切换）后立即重算热区；
     // 文本增量引起的尺寸变化由下方的 ResizeObserver 负责，避免流式期间反复重建观察器。
-  }, [syncInteractiveRects, bubbleText, bubbleChatOpen, menuState.open, menuState.x, menuState.y, petId, state, form, scale, walkDirection, flipHorizontal]);
+  }, [
+    syncInteractiveRects,
+    bubbleText,
+    bubbleChatOpen,
+    menuState.open,
+    menuState.x,
+    menuState.y,
+    petId,
+    state,
+    form,
+    formPhase,
+    dockPhase,
+    dockEdge,
+    flightFacingLeft,
+    scale,
+    walkDirection,
+    flipHorizontal,
+  ]);
 
   // 当前状态对应的贴图地址（用于跟踪 alpha 遮罩来源）
   // 停靠状态要按当前停靠阶段取素材：出现 / 常驻 / 眨眼 / 消失是四张不同贴图，
@@ -882,6 +934,11 @@ export function App() {
   const petRenderAsset = resolveRenderAsset(profile, state, dockPhase, formPhase, form);
   const petAssetSrc = petRenderAsset.src;
   const isPetVideo = petAssetSrc.toLowerCase().endsWith(".webm");
+  const isAnimatedImage =
+    !isPetVideo &&
+    (state === "walk" ||
+      (state === "dock" && dockPhase !== "stay") ||
+      (form === "pixel" && formPhase === "none"));
   // rAF 回调里要判断「遮罩是否属于当前贴图」，渲染期同步更新（回调总是晚于本次渲染）
   petAssetSrcRef.current = petAssetSrc;
   petRenderAssetRef.current = petRenderAsset;
@@ -940,29 +997,31 @@ export function App() {
         cancelled = true;
       };
     }
-    // 动态 WebP 的逐帧边界会变化：持续跟随当前可见帧，而不是按 URL 只采样一次。
-    // 采样失败（临时解码失败）时不清空缓存，下一帧继续重试。
-    const stopWatchingMask = watchPetImageAlphaMask(image, (mask) => {
-      if (mask) {
-        petMaskCacheRef.current.set(petAssetSrc, mask);
-        petAlphaMaskRef.current = mask;
-        petAlphaMaskSrcRef.current = petAssetSrc;
-      } else {
-        petAlphaMaskRef.current = null;
-        petAlphaMaskSrcRef.current = null;
-      }
-      // 轮廓变化后立即按当前可见帧重报热区与碰撞边界
-      syncInteractiveRects();
-    });
+    // 静态图只采样一次，动态 WebP 以小画布 + 定时节流持续跟随当前可见帧。
+    // 采样失败（临时解码失败）时不清空缓存，下一轮继续重试。
+    const stopWatchingMask = watchPetImageAlphaMask(
+      image,
+      (mask) => {
+        if (mask) {
+          petMaskCacheRef.current.set(petAssetSrc, mask);
+          petAlphaMaskRef.current = mask;
+          petAlphaMaskSrcRef.current = petAssetSrc;
+        } else {
+          petAlphaMaskRef.current = null;
+          petAlphaMaskSrcRef.current = null;
+        }
+        // 轮廓变化后立即按当前可见帧重报热区与碰撞边界
+        syncInteractiveRects();
+      },
+      { animated: isAnimatedImage }
+    );
     return () => {
       cancelled = true;
       stopWatchingMask();
     };
-  }, [isPetVideo, petAssetSrc, syncInteractiveRects]);
+  }, [isAnimatedImage, isPetVideo, petAssetSrc, syncInteractiveRects]);
 
-  // 一次性片段素材预热：贴边四段、像素待机 / 飞行、形态过渡片段都是「撞到才加载」的，
-  // 首次切换时现下载解析会出现「角色先消失一下」的空档。切换到该角色后立即以
-  // crossOrigin 方式预取（与 <img>/<video> 同源缓存键），之后切换接近零延迟。
+  // 一次性片段素材预热：贴边四段与像素待机等图片素材按需预取（跳过 .webm 视频避免无效解码错误）
   useEffect(() => {
     if (typeof Image === "undefined") {
       return;
@@ -976,7 +1035,12 @@ export function App() {
           assets.pixelFly?.src,
           formAssets.toPixel?.src,
           formAssets.toHuman?.src,
-        ].filter((src): src is string => Boolean(src))
+        ].filter(
+          (src): src is string =>
+            typeof src === "string" &&
+            src.length > 0 &&
+            !src.toLowerCase().endsWith(".webm")
+        )
       )
     );
     sources.forEach((src) => {
@@ -1270,15 +1334,19 @@ export function App() {
     syncInteractiveRects,
   ]);
 
+  const isPixelFlying = state === "pixelFly";
   // 每次角色 / 形态 / 飞行态变化后向设置窗口同步运行状态，驱动「像素形态」面板按钮状态
   useEffect(() => {
+    if (!supportsPixelFormRuntime) {
+      return;
+    }
     void emitPixelFormRuntimeState({
       petId,
       form,
       formPhase,
-      flying: state === "pixelFly",
+      flying: isPixelFlying,
     });
-  }, [petId, form, formPhase, state]);
+  }, [petId, form, formPhase, isPixelFlying, supportsPixelFormRuntime]);
 
   // 跨窗口气泡镜像：历史落盘与对话窗口实时增量两条事件，收敛到同一个气泡展示态
   useBubbleChatMirror({
@@ -1286,6 +1354,7 @@ export function App() {
     lastInteractionAtRef,
     activeBubbleReqRef,
     bubbleHistoryRevisionRef,
+    bubbleClearGenerationRef,
     bubbleMirrorRef,
     mirrorStreamActiveRef,
     bubbleStreamingTextRef,
@@ -1303,9 +1372,15 @@ export function App() {
     },
   });
 
-  // 切换角色时取消旧气泡流式请求，并切换到新角色的输入草稿与最近会话摘要
+  // 切换角色时取消旧气泡流式请求，重置镜像态与截屏缓存，并切换到新角色的输入草稿与最近会话摘要
   useEffect(() => {
     cancelActiveBubbleRequest();
+    activeBubbleReqRef.current = null;
+    bubbleStreamingTextRef.current = "";
+    setBubbleStreaming(false);
+    mirrorStreamActiveRef.current = false;
+    bubbleMirrorRef.current = EMPTY_BUBBLE_MIRROR;
+    screenFrameCacheRef.current = null;
     bubbleReplyReceivedRef.current = false;
     setBubbleErrorText(null);
     setBubbleLastUserText("");
@@ -1582,18 +1657,25 @@ export function App() {
 
     // 停靠贴边：等停靠贴图的 alpha 轮廓就绪后，把轮廓交给后端一次性算出落位。
     // 轮廓缺失（贴图刚切换 / 遮罩还在解码）时逐帧重试，最多 DOCK_ALIGN_MAX_ATTEMPTS 帧，
-    // 覆盖「首帧延迟」而不需要任何固定延时。
+    // 覆盖「首帧延迟」而不需要任何固定延时；后端返回 snapped:false 或失败时不再重置计数，防止死循环。
     const alignDockToEdge = (side: "left" | "right") => {
       let attempts = 0;
-      /** 重新给足重试帧数再排下一帧（贴图加载 / 后端抖动恢复后继续尝试落位） */
       const scheduleAttempt = () => {
-        if (cancelled || stateRef.current !== "dock" || dockAlignRafRef.current !== null) {
+        if (
+          cancelled ||
+          stateRef.current !== "dock" ||
+          dockAlignRafRef.current !== null ||
+          attempts >= DOCK_ALIGN_MAX_ATTEMPTS
+        ) {
           return;
         }
         dockAlignRafRef.current = window.requestAnimationFrame(attempt);
       };
-      const retry = () => {
-        attempts = 0;
+      // 常驻轮廓异步加载完成时最多保留一次落位机会，仍受 DOCK_ALIGN_MAX_ATTEMPTS 上限约束
+      const retryOnMaskReady = () => {
+        if (attempts >= DOCK_ALIGN_MAX_ATTEMPTS) {
+          attempts = DOCK_ALIGN_MAX_ATTEMPTS - 1;
+        }
         scheduleAttempt();
       };
 
@@ -1606,22 +1688,22 @@ export function App() {
         const imageBox = measureLayoutBox(
           petRef.current?.querySelector<HTMLElement>("img, video") ?? null
         );
-        const mask = isDockSegmentRendered() ? resolveDockAlignMask(retry) : null;
+        const mask = isDockSegmentRendered() ? resolveDockAlignMask(retryOnMaskReady) : null;
         if (!mask || !imageBox) {
-          if (attempts <= DOCK_ALIGN_MAX_ATTEMPTS) {
-            dockAlignRafRef.current = window.requestAnimationFrame(attempt);
-          }
+          scheduleAttempt();
           return;
         }
         const bounds = maskContentRect(mask, imageBox, petFlippedRef.current);
         void dockPetToEdge(side, bounds)
           .then((outcome) => {
-            // snapped=false 说明轮廓尺寸不可用（例如贴图尚未布局完成），下一帧再试
+            // snapped=false 说明轮廓尺寸不可用（例如贴图尚未布局完成），在剩余上限内再试
             if (!outcome.snapped) {
-              retry();
+              scheduleAttempt();
             }
           })
-          .catch(retry);
+          .catch(() => {
+            scheduleAttempt();
+          });
       }
 
       attempt();
@@ -1768,6 +1850,7 @@ export function App() {
       formPhase !== "none" ||
       state !== "pixelFly" ||
       lockPosition ||
+      passthroughLocked ||
       menuState.open ||
       bubbleChatOpen ||
       gameCompatActive
@@ -1889,6 +1972,7 @@ export function App() {
     gameCompatActive,
     lockPosition,
     menuState.open,
+    passthroughLocked,
     state,
     stopFlying,
   ]);
@@ -1909,6 +1993,7 @@ export function App() {
 
   useEffect(() => {
     if (!menuState.open) {
+      const session = (menuSessionRef.current += 1);
       menuOpenDesiredRef.current = false;
       setMenuLayout(null);
       // 收起顺序很关键：先清掉菜单渲染，再让后端收缩窗口。
@@ -1920,8 +2005,8 @@ export function App() {
         } catch {
           // 收缩失败最多让窗口多留一块透明区域，关闭菜单本身不受影响
         }
-        // 期间若已重新打开菜单，净空归新会话所有，绝不能在这里清掉
-        if (!menuOpenDesiredRef.current) {
+        // 期间若已重新打开菜单或开启了更新的会话，净空归新会话所有，绝不能在这里清掉
+        if (menuSessionRef.current === session && !menuOpenDesiredRef.current) {
           applyMenuPanelToStage("none", 0);
         }
       })();
@@ -1929,7 +2014,10 @@ export function App() {
     }
 
     let disposed = false;
+    const session = (menuSessionRef.current += 1);
     let unlistenBlur: () => void = () => {};
+    const isStaleSession = () =>
+      disposed || menuSessionRef.current !== session || !menuOpenDesiredRef.current;
 
     // 打开顺序同样关键：
     // 1) 先向后端查询「菜单该放哪一侧 + 未展开时的窗口宽度」（纯查询，不改窗口）；
@@ -1942,25 +2030,27 @@ export function App() {
         const pendingBubbleSync = pendingBubbleSyncRef.current;
         if (pendingBubbleSync) {
           await pendingBubbleSync;
-          if (disposed || !menuOpenDesiredRef.current) {
+          if (isStaleSession()) {
             return;
           }
         }
         const placement = await getContextMenuPlacement();
-        if (disposed || !menuOpenDesiredRef.current) {
+        if (isStaleSession()) {
           return;
         }
         applyMenuPanelToStage(placement.side, placement.nominalWidth);
         const layout = await setContextMenuOpen(true);
-        if (disposed || !menuOpenDesiredRef.current) {
-          // 期间菜单确实被关闭了：把这次展开的净空收回去，避免窗口卡在展开尺寸
-          try {
-            await setContextMenuOpen(false);
-          } catch {
-            // 忽略：窗口大小最多多留一块透明区域
-          }
+        if (isStaleSession()) {
+          // 只有当前确实不再期望打开菜单时才收窗；若新会话已重新打开，绝不能把新会话的净空缩回
           if (!menuOpenDesiredRef.current) {
-            applyMenuPanelToStage("none", 0);
+            try {
+              await setContextMenuOpen(false);
+            } catch {
+              // 忽略：窗口大小最多多留一块透明区域
+            }
+            if (!menuOpenDesiredRef.current) {
+              applyMenuPanelToStage("none", 0);
+            }
           }
           return;
         }
@@ -1973,7 +2063,7 @@ export function App() {
         }
         setMenuLayout(layout);
       } catch {
-        if (disposed || !menuOpenDesiredRef.current) {
+        if (isStaleSession()) {
           return;
         }
         // 后端不可用时退回「按光标位置显示」的旧行为；同时把可能已展开的净空收回
@@ -2044,23 +2134,17 @@ export function App() {
   /**
    * 屏幕坐标是否落在角色实际轮廓内
    *
-   * 后端按遮罩热区放行穿透，但遮罩可能滞后于动画帧；前端再兜底判定一次，
-   * 确保点击贴图空白区域不会触发拖拽、点击或右键菜单。
+   * 统一使用 `measureLayoutBox`（与后端热区口径一致，不受 CSS transform / 视线微动影响）；
+   * 遮罩尚未就绪时不静默吞掉点击，待首帧遮罩采样完成后再按像素轮廓精细裁决。
    */
   const isPointOnPet = (x: number, y: number): boolean => {
     const mask = currentAlphaMask();
-    const visual = petRef.current?.querySelector("img, video");
-    const rect = visual?.getBoundingClientRect();
-    if (!mask || !rect || rect.width <= 0 || rect.height <= 0) {
-      return !(visual instanceof HTMLVideoElement);
+    const visual = petRef.current?.querySelector<HTMLElement>("img, video") ?? null;
+    const box = measureLayoutBox(visual);
+    if (!mask || !box) {
+      return true;
     }
-    return isPointInPetMask(
-      mask,
-      { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
-      x,
-      y,
-      petFlippedRef.current
-    );
+    return isPointInPetMask(mask, box, x, y, petFlippedRef.current);
   };
 
   /**
@@ -2285,7 +2369,8 @@ export function App() {
     }
     stopActiveWalkRef.current();
     wakeUp();
-    // 记录最新意图：后续异步收尾（扩窗 / 清内边距）都要以它为准
+    // 记录最新意图与会话号：后续异步收尾（扩窗 / 清内边距）都要以它为准
+    menuSessionRef.current += 1;
     menuOpenDesiredRef.current = true;
     setMenuState({
       open: true,
@@ -2367,7 +2452,20 @@ export function App() {
   };
 
   const executeBubbleChatRequest = useCallback(
-    async (targetPetId: PetId, history: ChatMessage[]) => {
+    async (
+      targetPetId: PetId,
+      history: ChatMessage[],
+      sendToken: number,
+      requestClearGeneration?: number
+    ) => {
+      if (
+        currentPetIdRef.current !== targetPetId ||
+        bubbleSendTokenRef.current !== sendToken ||
+        !bubbleChatOpenRef.current
+      ) {
+        return;
+      }
+
       const requestId = createMessageId();
       const requestContext: ActiveBubbleChatRequest = {
         requestId,
@@ -2398,6 +2496,7 @@ export function App() {
 
       // 「查看屏幕」指令：仅当用户本轮显式要求且已开启该能力时采集一次画面（失败不阻断文字对话）
       const screenOutcome = await attachScreenFrameForLatestUserMessage({
+        petId: targetPetId,
         history,
         requestMessages,
         screenViewEnabled: screenViewEnabledRef.current,
@@ -2408,11 +2507,21 @@ export function App() {
         // 采集结束后再次确认授权：功能在采集期间被关闭时本轮画面必须作废
         isScreenViewEnabled: () => screenViewEnabledRef.current,
       });
-      if (screenOutcome.error && activeBubbleReqRef.current?.requestId === requestId) {
-        setBubbleErrorText(screenOutcome.error);
-      }
-      if (activeBubbleReqRef.current?.requestId !== requestId) {
+      if (
+        activeBubbleReqRef.current?.requestId !== requestId ||
+        requestContext.cancelled ||
+        bubbleSendTokenRef.current !== sendToken ||
+        currentPetIdRef.current !== targetPetId
+      ) {
+        if (activeBubbleReqRef.current?.requestId === requestId) {
+          activeBubbleReqRef.current = null;
+          bubbleStreamingTextRef.current = "";
+          setBubbleStreaming(false);
+        }
         return;
+      }
+      if (screenOutcome.error) {
+        setBubbleErrorText(screenOutcome.error);
       }
       // 兜底：功能已关闭时清空附件与缓存，避免任何路径把画面发出去
       if (!screenViewEnabledRef.current) {
@@ -2441,6 +2550,14 @@ export function App() {
         bubbleStreamingTextRef.current = "";
 
         if (resolvedContent) {
+          const latestClearGen = bubbleClearGenerationRef.current.get(targetPetId);
+          if (
+            latestClearGen !== undefined &&
+            requestClearGeneration !== undefined &&
+            latestClearGen > requestClearGeneration
+          ) {
+            return;
+          }
           // 先回显已收到的完整回复，再落盘：落盘失败（磁盘满/权限）绝不能让用户看到空白
           if (currentPetIdRef.current === targetPetId) {
             setBubbleReplyText(resolvedContent);
@@ -2455,10 +2572,15 @@ export function App() {
           };
           try {
             // 追加去重裁剪由后端同一事务完成，避免与独立对话窗口互相覆盖
-            const appended = await appendChatMessages(targetPetId, [assistantMessage]);
-            bubbleHistoryRevisionRef.current = Math.max(
-              bubbleHistoryRevisionRef.current,
-              appended.revision
+            const appended = await appendChatMessages(
+              targetPetId,
+              [assistantMessage],
+              requestClearGeneration
+            );
+            updateBubbleHistorySyncCursor(
+              targetPetId,
+              appended.revision,
+              appended.clearGeneration
             );
           } catch (error: unknown) {
             // 落盘失败只影响历史记录，不影响本轮回复展示
@@ -2469,18 +2591,19 @@ export function App() {
             }
           }
           // 正文已完整但后端给出了提示（例如回复超长被截断），仍需让用户看到
-          if (requestContext.streamError) {
+          if (requestContext.streamError && currentPetIdRef.current === targetPetId) {
             setBubbleErrorText(requestContext.streamError);
           }
-        } else if (!wasCancelled && requestContext.streamError) {
+        } else if (!wasCancelled && requestContext.streamError && currentPetIdRef.current === targetPetId) {
           setBubbleErrorText(requestContext.streamError);
         }
       } catch (error: unknown) {
         // 成功分支已把 ref 置空，此时 ref 为空说明失败来自本请求自身（落盘等后续步骤），
-        // 只有被更新的请求接管时才需要静默返回。
+        // 只有被更新的请求接管或已切角时才需要静默返回。
         if (
-          activeBubbleReqRef.current !== null &&
-          activeBubbleReqRef.current.requestId !== requestId
+          currentPetIdRef.current !== targetPetId ||
+          (activeBubbleReqRef.current !== null &&
+            activeBubbleReqRef.current.requestId !== requestId)
         ) {
           return;
         }
@@ -2494,6 +2617,14 @@ export function App() {
 
         if (wasCancelled) {
           if (partialContent) {
+            const latestClearGen = bubbleClearGenerationRef.current.get(targetPetId);
+            if (
+              latestClearGen !== undefined &&
+              requestClearGeneration !== undefined &&
+              latestClearGen > requestClearGeneration
+            ) {
+              return;
+            }
             if (currentPetIdRef.current === targetPetId) {
               setBubbleReplyText(partialContent);
               bubbleReplyReceivedRef.current = true;
@@ -2505,10 +2636,15 @@ export function App() {
               createdAt: Date.now(),
             };
             try {
-              const appended = await appendChatMessages(targetPetId, [partialMessage]);
-              bubbleHistoryRevisionRef.current = Math.max(
-                bubbleHistoryRevisionRef.current,
-                appended.revision
+              const appended = await appendChatMessages(
+                targetPetId,
+                [partialMessage],
+                requestClearGeneration
+              );
+              updateBubbleHistorySyncCursor(
+                targetPetId,
+                appended.revision,
+                appended.clearGeneration
               );
             } catch {
               // 中断后的半截回复仅作参考，落盘失败不再追加提示
@@ -2520,7 +2656,7 @@ export function App() {
         setBubbleErrorText(streamError || normalizeChatErrorText(error));
       }
     },
-    [cancelBubbleDeltaFlush, sayLine]
+    [cancelBubbleDeltaFlush, sayLine, updateBubbleHistorySyncCursor]
   );
 
   const handleOpenBubbleChat = useCallback(() => {
@@ -2540,6 +2676,7 @@ export function App() {
   }, [closeMenu, syncBubblePreviewFromHistory, wakeUp]);
 
   const handleCloseBubbleChat = useCallback(() => {
+    bubbleSendTokenRef.current += 1;
     cancelActiveBubbleRequest();
     setBubbleChatOpen(false);
     // 若本轮气泡会话已收到新回复，关闭输入胶囊后以同一胶囊样式延续展示该回复
@@ -2550,6 +2687,7 @@ export function App() {
   }, [bubbleReplyText, cancelActiveBubbleRequest, sayLine]);
 
   const handleExpandBubbleToWindow = useCallback(() => {
+    bubbleSendTokenRef.current += 1;
     cancelActiveBubbleRequest();
     bubbleReplyReceivedRef.current = false;
     setBubbleChatOpen(false);
@@ -2575,9 +2713,13 @@ export function App() {
       return;
     }
     bubbleSendingLockRef.current = true;
+    // 在 appendChatMessages 之前即生成请求令牌：若落盘期间气泡关闭 / 切角 / 扩窗，
+    // 令牌会立即失效，从而阻断落盘后的截屏与模型请求。
+    const sendToken = (bubbleSendTokenRef.current += 1);
     stopActiveWalkRef.current();
     wakeUp();
     const targetPetId = currentPetIdRef.current;
+    const expectedClearGeneration = bubbleClearGenerationRef.current.get(targetPetId);
     try {
       const userMessage: ChatMessage = {
         id: createMessageId(),
@@ -2586,19 +2728,36 @@ export function App() {
         createdAt: Date.now(),
       };
       // 追加在同一事务内完成（读 → 去重 → 裁剪 → 写），并发窗口不会互相覆盖
-      const appended = await appendChatMessages(targetPetId, [userMessage]);
-      bubbleHistoryRevisionRef.current = Math.max(
-        bubbleHistoryRevisionRef.current,
-        appended.revision
+      const appended = await appendChatMessages(
+        targetPetId,
+        [userMessage],
+        expectedClearGeneration
       );
-      if (currentPetIdRef.current !== targetPetId) {
+      updateBubbleHistorySyncCursor(
+        targetPetId,
+        appended.revision,
+        appended.clearGeneration
+      );
+      if (appended.discardedStale) {
         return;
       }
       bubbleDraftByPetRef.current[targetPetId] = "";
+      if (
+        currentPetIdRef.current !== targetPetId ||
+        bubbleSendTokenRef.current !== sendToken ||
+        !bubbleChatOpenRef.current
+      ) {
+        return;
+      }
       bubbleReplyReceivedRef.current = false;
       setBubbleInput("");
       setBubbleLastUserText(content);
-      void executeBubbleChatRequest(targetPetId, appended.messages);
+      void executeBubbleChatRequest(
+        targetPetId,
+        appended.messages,
+        sendToken,
+        appended.clearGeneration ?? expectedClearGeneration
+      );
     } catch (error: unknown) {
       // 写入失败时保留气泡输入草稿并说明原因
       if (currentPetIdRef.current === targetPetId) {
@@ -2607,23 +2766,42 @@ export function App() {
     } finally {
       bubbleSendingLockRef.current = false;
     }
-  }, [bubbleInput, bubbleStreaming, executeBubbleChatRequest, llmConfigured, wakeUp]);
+  }, [
+    bubbleInput,
+    bubbleStreaming,
+    executeBubbleChatRequest,
+    llmConfigured,
+    updateBubbleHistorySyncCursor,
+    wakeUp,
+  ]);
 
   const handleBubbleRetry = useCallback(async () => {
     if (bubbleStreaming || bubbleSendingLockRef.current || !llmConfigured) {
       return;
     }
     bubbleSendingLockRef.current = true;
+    // 与发送共用令牌守卫：异步读盘 / 追加期间若关闭气泡、切角或扩窗，立即阻断后续截屏与请求
+    const sendToken = (bubbleSendTokenRef.current += 1);
     const targetPetId = currentPetIdRef.current;
+    const expectedClearGeneration = bubbleClearGenerationRef.current.get(targetPetId);
     try {
       const currentHistory = await loadChatHistory(targetPetId);
-      if (currentPetIdRef.current !== targetPetId) {
+      if (
+        currentPetIdRef.current !== targetPetId ||
+        bubbleSendTokenRef.current !== sendToken ||
+        !bubbleChatOpenRef.current
+      ) {
         return;
       }
       const lastMsg = currentHistory[currentHistory.length - 1];
       if (lastMsg && lastMsg.role === "user") {
         setBubbleLastUserText(lastMsg.content);
-        void executeBubbleChatRequest(targetPetId, currentHistory);
+        void executeBubbleChatRequest(
+          targetPetId,
+          currentHistory,
+          sendToken,
+          expectedClearGeneration
+        );
         return;
       }
       const fallbackText = bubbleLastUserText.trim();
@@ -2637,15 +2815,30 @@ export function App() {
         createdAt: Date.now(),
       };
       // 重试同样走后端事务追加，避免覆盖另一窗口刚写入的消息
-      const appended = await appendChatMessages(targetPetId, [retryUserMsg]);
-      bubbleHistoryRevisionRef.current = Math.max(
-        bubbleHistoryRevisionRef.current,
-        appended.revision
+      const appended = await appendChatMessages(
+        targetPetId,
+        [retryUserMsg],
+        expectedClearGeneration
       );
-      if (currentPetIdRef.current !== targetPetId) {
+      updateBubbleHistorySyncCursor(
+        targetPetId,
+        appended.revision,
+        appended.clearGeneration
+      );
+      if (
+        appended.discardedStale ||
+        currentPetIdRef.current !== targetPetId ||
+        bubbleSendTokenRef.current !== sendToken ||
+        !bubbleChatOpenRef.current
+      ) {
         return;
       }
-      void executeBubbleChatRequest(targetPetId, appended.messages);
+      void executeBubbleChatRequest(
+        targetPetId,
+        appended.messages,
+        sendToken,
+        appended.clearGeneration ?? expectedClearGeneration
+      );
     } catch (error: unknown) {
       if (currentPetIdRef.current === targetPetId) {
         setBubbleErrorText(`重试失败：${normalizeChatErrorText(error)}`);
@@ -2653,7 +2846,13 @@ export function App() {
     } finally {
       bubbleSendingLockRef.current = false;
     }
-  }, [bubbleLastUserText, bubbleStreaming, executeBubbleChatRequest, llmConfigured]);
+  }, [
+    bubbleLastUserText,
+    bubbleStreaming,
+    executeBubbleChatRequest,
+    llmConfigured,
+    updateBubbleHistorySyncCursor,
+  ]);
 
   const handleOpenSettings = () => {
     void openSettingsWindow().catch((error: unknown) => {
@@ -2787,7 +2986,7 @@ export function App() {
         lockPosition={lockPosition}
         autoWalkEnabled={autoWalkEnabled}
         llmEnabled={llmEnabled}
-        supportsPixelForm={profile.supportsPixelForm}
+        supportsPixelForm={supportsPixelFormRuntime}
         pixelForm={form}
         pixelFormPhase={formPhase}
         pixelFlying={state === "pixelFly"}

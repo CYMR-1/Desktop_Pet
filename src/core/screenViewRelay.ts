@@ -12,6 +12,7 @@
 import {
   type ChatMessage,
   type ChatRequestMessage,
+  type PetId,
   type ScreenCaptureResult,
 } from "./types";
 import { capturePetScreen, getPetDisplayId } from "./windowController";
@@ -65,6 +66,7 @@ export const SCREEN_VIEW_REVOKED_NOTICE = "已在设置中关闭「查看屏幕�
  * @param deps            测试注入点
  */
 export async function attachScreenFrameForLatestUserMessage(options: {
+  petId?: PetId;
   history: ChatMessage[];
   requestMessages: ChatRequestMessage[];
   screenViewEnabled: boolean;
@@ -74,6 +76,7 @@ export async function attachScreenFrameForLatestUserMessage(options: {
   deps?: ScreenViewRelayDeps;
 }): Promise<ScreenViewOutcome> {
   const {
+    petId,
     history,
     requestMessages,
     screenViewEnabled,
@@ -124,21 +127,32 @@ export async function attachScreenFrameForLatestUserMessage(options: {
 
   try {
     // 先尝试复用最近一次画面：命中则完全跳过后端截屏，避免重复采集与重复计费
-    if (frame && isScreenFrameFresh(frame)) {
+    if (frame && isScreenFrameFresh(frame, Date.now(), petId)) {
       // 复用前核验宠物当前所在显示器：换屏后旧画面已经不代表「当前屏幕」
       const displayId = await queryDisplayId(latestUserText);
-      if (displayId && isScreenFrameReusable(frame, displayId)) {
+      if (displayId && isScreenFrameReusable(frame, displayId, Date.now(), petId)) {
         usedCache = true;
       } else {
         // 换屏或无法确认显示器：旧缓存一律作废，重新采集
         frame = null;
       }
     } else if (frame) {
-      // 超过建议有效期：直接丢弃，避免拿着过期画面继续追问
+      // 超过建议有效期、时钟回拨或已切换角色：直接丢弃，避免拿着过期/他角画面继续追问
       frame = null;
     }
 
     if (!usedCache) {
+      // 查询显示器是异步的：真正发起截屏前必须再次复核授权，避免期间关闭开关仍多截一帧
+      if (!stillEnabled()) {
+        setFrameCache(null);
+        return {
+          requested: true,
+          injectedIndex: -1,
+          usedCache: false,
+          error: SCREEN_VIEW_REVOKED_NOTICE,
+          revoked: true,
+        };
+      }
       const captured = await capture(latestUserText);
       // 采集是异步的：期间用户可能已在设置里关闭该功能，此时画面必须作废
       if (!stillEnabled()) {
@@ -152,6 +166,7 @@ export async function attachScreenFrameForLatestUserMessage(options: {
         };
       }
       frame = {
+        ...(petId !== undefined ? { petId } : {}),
         displayId: captured.displayId,
         imageBase64: captured.imageBase64,
         width: captured.width,

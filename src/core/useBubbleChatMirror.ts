@@ -46,8 +46,10 @@ export interface BubbleChatMirrorOptions {
   /** 收到会话事件说明用户正在对话，需刷新空闲计时 */
   lastInteractionAtRef: RefObject<number>;
   activeBubbleReqRef: RefObject<ActiveBubbleChatRequest | null>;
-  /** 已应用的历史修订号，用于丢弃乱序广播 */
-  bubbleHistoryRevisionRef: RefObject<number>;
+  /** 按角色记录的已应用历史修订号，用于丢弃乱序广播 */
+  bubbleHistoryRevisionRef: RefObject<Map<string, number>>;
+  /** 按角色记录的已应用清空代次，用于拦截清空前的过期广播与追加 */
+  bubbleClearGenerationRef?: RefObject<Map<string, number>>;
   bubbleMirrorRef: RefObject<BubbleMirrorState>;
   /** 对话窗口的实时镜像是否正在进行 */
   mirrorStreamActiveRef: RefObject<boolean>;
@@ -64,6 +66,7 @@ export function useBubbleChatMirror({
   lastInteractionAtRef,
   activeBubbleReqRef,
   bubbleHistoryRevisionRef,
+  bubbleClearGenerationRef,
   bubbleMirrorRef,
   mirrorStreamActiveRef,
   bubbleStreamingTextRef,
@@ -88,20 +91,44 @@ export function useBubbleChatMirror({
       if (!disposed) {
         lastInteractionAtRef.current = Date.now();
       }
-      if (disposed || event.petId !== currentPetIdRef.current) {
+      if (disposed) {
         return;
       }
-      // 按修订号丢弃乱序广播：清空与迟到写入交错时不能把旧记录重新贴回气泡
-      if (event.revision > 0 && event.revision < bubbleHistoryRevisionRef.current) {
+
+      const prevRevision = bubbleHistoryRevisionRef.current.get(event.petId) ?? 0;
+      const prevClearGen = bubbleClearGenerationRef?.current?.get(event.petId) ?? 0;
+      const eventClearGen = event.clearGeneration ?? prevClearGen;
+
+      // 清空代次回退，或同代次下修订号回退：属于乱序/过期广播，直接丢弃
+      if (eventClearGen < prevClearGen) {
         return;
+      }
+      if (eventClearGen === prevClearGen && event.revision > 0 && event.revision < prevRevision) {
+        return;
+      }
+      if (event.clearGeneration !== undefined) {
+        bubbleClearGenerationRef?.current?.set(
+          event.petId,
+          Math.max(prevClearGen, event.clearGeneration)
+        );
       }
       if (event.revision > 0) {
-        bubbleHistoryRevisionRef.current = event.revision;
+        bubbleHistoryRevisionRef.current.set(
+          event.petId,
+          Math.max(prevRevision, event.revision)
+        );
       }
-      // 仅当本窗口自己还有未完成的流式请求时才跳过；否则一律以历史为准。
+
+      if (event.petId !== currentPetIdRef.current) {
+        return;
+      }
+      // 仅当本窗口自己还有未完成的同角色流式请求时才跳过；否则一律以历史为准。
       // 对话窗口的会话属于「外部更新」，若此时仍残留气泡流式态（如请求被中断后未复位），
       // 必须解除流式态，否则气泡会一直停留在「正在思考」而看不到任何回复。
-      if (activeBubbleReqRef.current !== null) {
+      if (
+        activeBubbleReqRef.current !== null &&
+        activeBubbleReqRef.current.petId === currentPetIdRef.current
+      ) {
         return;
       }
       // 对话窗口的实时镜像正在进行时，历史落盘事件可能先于最后一段增量到达，
@@ -161,6 +188,7 @@ export function useBubbleChatMirror({
     };
   }, [
     activeBubbleReqRef,
+    bubbleClearGenerationRef,
     bubbleHistoryRevisionRef,
     bubbleMirrorRef,
     bubbleStreamingTextRef,

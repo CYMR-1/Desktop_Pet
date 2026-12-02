@@ -40,7 +40,7 @@ const ALPHA_THRESHOLD = 20;
 
 /** 采样画布的最长边，避免超大贴图带来无谓的解码与遍历开销 */
 const MAX_SAMPLE_EDGE = 512;
-const VIDEO_SAMPLE_EDGE = 168;
+const DYNAMIC_SAMPLE_EDGE = 168;
 
 function loadImage(src: string): Promise<HTMLImageElement | null> {
   return new Promise((resolve) => {
@@ -108,17 +108,26 @@ export function watchPetVideoAlphaMask(
   video: HTMLVideoElement,
   onMask: (mask: PetAlphaMask | null) => void
 ): () => void {
+  if (typeof document === "undefined" || typeof video.requestVideoFrameCallback !== "function") {
+    return () => {};
+  }
   const canvas = document.createElement("canvas");
   const context = canvas.getContext("2d", { willReadFrequently: true });
   if (!context) {
     return () => {};
   }
 
+  let disposed = false;
   let lastSample = -Infinity;
   let previous: PetAlphaMask | null | undefined;
+  let frameId: number | null = null;
+  const haveCurrentData =
+    typeof HTMLMediaElement !== "undefined" ? HTMLMediaElement.HAVE_CURRENT_DATA : 2;
+
   const sample = (now: number) => {
     if (
-      video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA ||
+      disposed ||
+      video.readyState < haveCurrentData ||
       video.videoWidth === 0 ||
       video.videoHeight === 0 ||
       now - lastSample < 60
@@ -126,7 +135,10 @@ export function watchPetVideoAlphaMask(
       return;
     }
     lastSample = now;
-    const scale = VIDEO_SAMPLE_EDGE / Math.max(video.videoWidth, video.videoHeight);
+    const scale = Math.min(
+      1,
+      DYNAMIC_SAMPLE_EDGE / Math.max(video.videoWidth, video.videoHeight)
+    );
     const width = Math.max(56, Math.round(video.videoWidth * scale));
     const height = Math.max(56, Math.round(video.videoHeight * scale));
     if (canvas.width !== width || canvas.height !== height) {
@@ -141,14 +153,28 @@ export function watchPetVideoAlphaMask(
     onMask(mask);
   };
 
-  let frameId: number;
   const tick: VideoFrameRequestCallback = (now) => {
+    frameId = null;
+    if (disposed) {
+      return;
+    }
     sample(now);
+    if (disposed) {
+      return;
+    }
     frameId = video.requestVideoFrameCallback(tick);
   };
   sample(performance.now());
-  frameId = video.requestVideoFrameCallback(tick);
-  return () => video.cancelVideoFrameCallback(frameId);
+  if (!disposed) {
+    frameId = video.requestVideoFrameCallback(tick);
+  }
+  return () => {
+    disposed = true;
+    if (frameId !== null) {
+      video.cancelVideoFrameCallback(frameId);
+      frameId = null;
+    }
+  };
 }
 
 /** 判断两帧 alpha 网格是否完全一致（用于逐帧采样去重，避免无谓上报） */
@@ -169,17 +195,17 @@ export function isSameAlphaMask(
 export const IMAGE_MASK_SAMPLE_MS = 150;
 
 /**
- * 持续跟随 `<img>` 当前可见帧的 alpha 轮廓
+ * 跟随 `<img>` 当前可见帧的 alpha 轮廓
  *
- * 动态 WebP 由浏览器原生逐帧播放，只在加载时采样一次会把某一帧的边界当成整段动画的轮廓
- * （实测胡桃步行动画左边界在 27–68 物理像素间变化）。这里按固定节流重复采样当前帧：
+ * - `animated === false`（静态 WebP / PNG）：仅在就绪后采样一次即止，不挂任何轮询定时器；
+ * - `animated === true`（动态 WebP）：将采样边长上限降至 `168`，并用节流定时器替代 60Hz 空转 rAF；
  * - 采样结果与上次一致时不回调，避免无谓上报；
- * - 采样失败（画布未就绪 / 临时解码失败）返回 null，但**不缓存失败结果**，下一次继续重试。
+ * - 采样失败（画布未就绪 / 临时解码失败）返回 null，且不缓存失败结果。
  */
 export function watchPetImageAlphaMask(
   image: HTMLImageElement,
   onMask: (mask: PetAlphaMask | null) => void,
-  options: { intervalMs?: number; cols?: number; rows?: number } = {}
+  options: { intervalMs?: number; cols?: number; rows?: number; animated?: boolean } = {}
 ): () => void {
   if (typeof document === "undefined") {
     return () => {};
@@ -191,22 +217,34 @@ export function watchPetImageAlphaMask(
   }
   const cols = options.cols ?? 56;
   const rows = options.rows ?? 56;
+  const animated = options.animated ?? true;
   const interval = Math.max(50, options.intervalMs ?? IMAGE_MASK_SAMPLE_MS);
+  const sampleEdgeLimit = animated ? DYNAMIC_SAMPLE_EDGE : MAX_SAMPLE_EDGE;
   let lastSample = -Infinity;
   let previous: PetAlphaMask | null | undefined;
   let disposed = false;
+  let timerId: number | null = null;
+  let staticCompleted = false;
 
-  const sample = (now: number) => {
-    if (disposed || now - lastSample < interval) {
-      return;
+  const stopTimer = () => {
+    if (timerId !== null) {
+      window.clearTimeout(timerId);
+      timerId = null;
     }
-    lastSample = now;
+  };
+
+  const sample = (now: number, force = false): boolean => {
+    if (disposed || (!force && now - lastSample < interval)) {
+      return false;
+    }
     const naturalWidth = image.naturalWidth || image.width;
     const naturalHeight = image.naturalHeight || image.height;
     if (!image.complete || naturalWidth <= 0 || naturalHeight <= 0) {
-      return;
+      return false;
     }
-    const sampleScale = Math.min(1, MAX_SAMPLE_EDGE / Math.max(naturalWidth, naturalHeight));
+    // 确认图片已完成解码后再推进节流时间戳，避免未就绪时被误计为已采样而白等一个周期
+    lastSample = now;
+    const sampleScale = Math.min(1, sampleEdgeLimit / Math.max(naturalWidth, naturalHeight));
     const width = Math.max(cols, Math.round(naturalWidth * sampleScale));
     const height = Math.max(rows, Math.round(naturalHeight * sampleScale));
     if (canvas.width !== width || canvas.height !== height) {
@@ -220,25 +258,65 @@ export function watchPetImageAlphaMask(
         previous = null;
         onMask(null);
       }
-      return;
+      return true;
     }
-    if (isSameAlphaMask(previous, mask)) {
-      return;
+    if (!isSameAlphaMask(previous, mask)) {
+      previous = mask;
+      onMask(mask);
     }
-    previous = mask;
-    onMask(mask);
+    return true;
   };
 
-  let frameId = 0;
-  const tick = (now: number) => {
-    sample(now);
-    frameId = window.requestAnimationFrame(tick);
+  const scheduleNext = () => {
+    if (disposed || !animated || timerId !== null) {
+      return;
+    }
+    timerId = window.setTimeout(() => {
+      timerId = null;
+      if (disposed) {
+        return;
+      }
+      sample(performance.now());
+      if (disposed) {
+        return;
+      }
+      scheduleNext();
+    }, interval);
   };
-  sample(performance.now());
-  frameId = window.requestAnimationFrame(tick);
+
+  const handleLoad = () => {
+    if (disposed) {
+      return;
+    }
+    const sampled = sample(performance.now(), true);
+    if (!animated && sampled) {
+      staticCompleted = true;
+      image.removeEventListener("load", handleLoad);
+    }
+  };
+
+  const initialSampled = sample(performance.now(), true);
+  if (!disposed) {
+    if (!animated) {
+      if (initialSampled) {
+        staticCompleted = true;
+      } else {
+        image.addEventListener("load", handleLoad);
+      }
+    } else {
+      if (!initialSampled) {
+        image.addEventListener("load", handleLoad);
+      }
+      scheduleNext();
+    }
+  }
+
   return () => {
     disposed = true;
-    window.cancelAnimationFrame(frameId);
+    stopTimer();
+    if (!staticCompleted) {
+      image.removeEventListener("load", handleLoad);
+    }
   };
 }
 

@@ -2,8 +2,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { emit, emitTo, listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { isTauriRuntimeEnv, resolvePetAssetUrl } from "./assetUrl";
-import { isValidSettingsSection } from "./petFeatures";
-import { isValidPetId } from "./petRegistry";
+import { isValidSettingsSection, setCatalogConsistent } from "./petFeatures";
+import { CATALOG_VERSION, getPetProfile, isValidPetId, resolvePetId } from "./petRegistry";
 import {
   DEFAULT_APP_SETTINGS,
   type AppSettings,
@@ -99,9 +99,12 @@ function sanitizePreviewGameCompatBehavior(raw: unknown): GameCompatBehavior {
  * 各自的设置不互相覆盖（必须按角色分开存）。因此持久化用嵌套结构，读的时候再投影。
  */
 type PreviewPetFeaturesByPet = Record<string, Record<string, Record<string, unknown>>>;
+type PreviewPetSystemPromptsByPet = Record<string, string>;
 
 /** 预览存储里嵌套结构所在键（与 AppSettings 契约分开，避免污染设置形状） */
 const PREVIEW_PET_FEATURES_KEY = "petFeaturesByPet";
+/** 预览存储里按角色隔离的 AI 人设提示词映射表（对齐后端 schemaVersion=3 语义） */
+const PREVIEW_PET_SYSTEM_PROMPTS_KEY = "petSystemPromptsByPet";
 
 function readPreviewPetFeaturesByPet(): PreviewPetFeaturesByPet {
   if (typeof window === "undefined") {
@@ -121,6 +124,51 @@ function readPreviewPetFeaturesByPet(): PreviewPetFeaturesByPet {
   } catch {
     return {};
   }
+}
+
+function readPreviewPetSystemPromptsByPet(): PreviewPetSystemPromptsByPet {
+  if (typeof window === "undefined") {
+    return {};
+  }
+  try {
+    const raw = window.localStorage.getItem(LOCAL_PREVIEW_STORAGE_KEY);
+    if (!raw) {
+      return {};
+    }
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const stored = parsed[PREVIEW_PET_SYSTEM_PROMPTS_KEY];
+    if (stored && typeof stored === "object" && !Array.isArray(stored)) {
+      const result: PreviewPetSystemPromptsByPet = {};
+      for (const [key, value] of Object.entries(stored)) {
+        if (typeof value === "string" && value.trim().length > 0) {
+          result[key] = value;
+        }
+      }
+      return result;
+    }
+    // 兼容历史预览数据：尚未建立映射表时，从旧 llm.systemPrompt 迁移到当时选中的角色
+    const legacyPetId = resolvePetId(typeof parsed.petId === "string" ? parsed.petId : undefined);
+    const legacyPrompt = (parsed.llm as Partial<PublicLlmSettings> | undefined)?.systemPrompt;
+    if (typeof legacyPrompt === "string" && legacyPrompt.trim().length > 0) {
+      return { [legacyPetId]: legacyPrompt };
+    }
+    return {};
+  } catch {
+    return {};
+  }
+}
+
+/** 投影指定角色的人设提示词（缺失时回退到该角色的官方人设） */
+function projectPreviewSystemPrompt(
+  byPetPrompts: PreviewPetSystemPromptsByPet,
+  petId: string | undefined
+): string {
+  const resolvedPetId = resolvePetId(petId);
+  const custom = byPetPrompts[resolvedPetId];
+  if (typeof custom === "string" && custom.trim().length > 0) {
+    return custom;
+  }
+  return getPetProfile(resolvedPetId).defaultSystemPrompt;
 }
 
 /** 把嵌套存储投影成后端 `to_public` 的形状：只给当前角色那一片 */
@@ -161,11 +209,15 @@ function readLocalPreviewSettings(): AppSettings {
       return DEFAULT_APP_SETTINGS;
     }
     const parsed = JSON.parse(raw) as Partial<AppSettings>;
+    const resolvedPetId = resolvePetId(parsed.petId);
+    const byPetPrompts = readPreviewPetSystemPromptsByPet();
+    const sanitizedLlm = sanitizePreviewLlmSettings(parsed.llm);
     return {
       ...DEFAULT_APP_SETTINGS,
       ...parsed,
+      petId: resolvedPetId,
       // 嵌套存储负责「按角色分开存」，投影负责「让界面看到与真机一致的扁平切片」
-      petFeatures: projectPreviewPetFeatures(readPreviewPetFeaturesByPet(), parsed.petId),
+      petFeatures: projectPreviewPetFeatures(readPreviewPetFeaturesByPet(), resolvedPetId),
       revision:
         typeof parsed.revision === "number" && Number.isFinite(parsed.revision)
           ? Math.max(0, Math.floor(parsed.revision))
@@ -182,40 +234,49 @@ function readLocalPreviewSettings(): AppSettings {
           ...(parsed.shortcuts?.bindings ?? {}),
         },
       },
-      llm: sanitizePreviewLlmSettings(parsed.llm),
+      llm: {
+        ...sanitizedLlm,
+        systemPrompt: projectPreviewSystemPrompt(byPetPrompts, resolvedPetId),
+      },
     };
   } catch {
     return DEFAULT_APP_SETTINGS;
   }
 }
 
-function persistPreviewSettings(settings: AppSettings, byPet: PreviewPetFeaturesByPet): void {
+function persistPreviewSettings(
+  settings: AppSettings,
+  byPetFeatures: PreviewPetFeaturesByPet,
+  byPetPrompts: PreviewPetSystemPromptsByPet
+): void {
   if (typeof window === "undefined") {
     return;
   }
   try {
+    const resolvedPetId = resolvePetId(settings.petId);
     const sanitized: AppSettings = {
       ...settings,
+      petId: resolvedPetId,
       // 界面上承载的永远是当前角色的扁平切片，嵌套结构单独存
-      petFeatures: projectPreviewPetFeatures(byPet, settings.petId),
+      petFeatures: projectPreviewPetFeatures(byPetFeatures, resolvedPetId),
       gameCompatMode: Boolean(settings.gameCompatMode),
       gameCompatBehavior: sanitizePreviewGameCompatBehavior(settings.gameCompatBehavior),
-      llm: sanitizePreviewLlmSettings(settings.llm),
+      llm: {
+        ...sanitizePreviewLlmSettings(settings.llm),
+        systemPrompt: projectPreviewSystemPrompt(byPetPrompts, resolvedPetId),
+      },
     };
     window.localStorage.setItem(
       LOCAL_PREVIEW_STORAGE_KEY,
-      JSON.stringify({ ...sanitized, [PREVIEW_PET_FEATURES_KEY]: byPet })
+      JSON.stringify({
+        ...sanitized,
+        [PREVIEW_PET_FEATURES_KEY]: byPetFeatures,
+        [PREVIEW_PET_SYSTEM_PROMPTS_KEY]: byPetPrompts,
+      })
     );
   } catch {
     // 浏览器预览环境忽略存储受限错误
   }
-}
-
-function writeLocalPreviewSettings(settings: AppSettings): void {
-  // 注意：这里**不写**功能存储。通用设置写入（含切换角色）时，`settings.petFeatures`
-  // 仍是上一个角色的投影，若按新的 `petId` 归属就会把 A 的设置写到 B 名下。
-  // 角色专属设置只允许经 `patchPetFeatureSettings` 按显式 owner 写入。
-  persistPreviewSettings(settings, readPreviewPetFeaturesByPet());
 }
 /** 启动原生无边框窗口拖拽 */
 export async function startWindowDragging(): Promise<void> {
@@ -398,6 +459,18 @@ export async function getPetCatalogVersion(): Promise<number | null> {
   }
 }
 
+/** 校验并同步当前窗口的角色目录一致性状态（供主窗口与设置窗口各自调用） */
+export async function verifyCatalogConsistency(): Promise<{
+  consistent: boolean;
+  remoteVersion: number | null;
+  localVersion: number;
+}> {
+  const remoteVersion = await getPetCatalogVersion();
+  const consistent = remoteVersion === null || remoteVersion === CATALOG_VERSION;
+  setCatalogConsistent(consistent);
+  return { consistent, remoteVersion, localVersion: CATALOG_VERSION };
+}
+
 /**
  * 采集宠物当前所在显示器画面（主窗口与独立对话窗口均可调用）
  * 返回 base64 编码的 PNG 与画面尺寸，用于驱动 AI「查看屏幕」多模态问答
@@ -527,12 +600,20 @@ export async function openConfigDir(): Promise<void> {
 export async function setCurrentPet(petId: PetId): Promise<AppSettings> {
   if (!isTauriRuntime()) {
     const current = readLocalPreviewSettings();
+    const resolvedPetId = resolvePetId(petId);
+    const byPetFeatures = readPreviewPetFeaturesByPet();
+    const byPetPrompts = readPreviewPetSystemPromptsByPet();
     const next: AppSettings = {
       ...current,
-      petId,
+      petId: resolvedPetId,
+      petFeatures: projectPreviewPetFeatures(byPetFeatures, resolvedPetId),
+      llm: {
+        ...current.llm,
+        systemPrompt: projectPreviewSystemPrompt(byPetPrompts, resolvedPetId),
+      },
       revision: current.revision + 1,
     };
-    writeLocalPreviewSettings(next);
+    persistPreviewSettings(next, byPetFeatures, byPetPrompts);
     return next;
   }
   return invoke<AppSettings>("set_current_pet", { petId });
@@ -695,16 +776,26 @@ export async function getSettings(): Promise<SettingsPayload> {
 export async function patchSettings(patch: AppSettingsPatch): Promise<AppSettings> {
   if (!isTauriRuntime()) {
     const current = readLocalPreviewSettings();
-    const nextPetId = patch.petId ?? current.petId;
+    const nextPetId = patch.petId === undefined ? current.petId : resolvePetId(patch.petId);
+    const byPetFeatures = readPreviewPetFeaturesByPet();
+    const byPetPrompts = readPreviewPetSystemPromptsByPet();
     const next: AppSettings = {
       ...current,
       ...patch,
-      // 切角后必须按新角色重新投影：`current.petFeatures` 仍是上一个角色的切片，
-      // 直接沿用会让界面显示成「别人的设置」（真机由后端投影，不会出现这个问题）
+      petId: nextPetId,
+      // 切角后必须按新角色重新投影：`current.petFeatures` / `current.llm.systemPrompt`
+      // 仍是上一个角色的切片，直接沿用会让界面显示成「别人的设置」
       petFeatures:
         patch.petId === undefined
           ? current.petFeatures
-          : projectPreviewPetFeatures(readPreviewPetFeaturesByPet(), nextPetId),
+          : projectPreviewPetFeatures(byPetFeatures, nextPetId),
+      llm:
+        patch.petId === undefined
+          ? current.llm
+          : {
+              ...current.llm,
+              systemPrompt: projectPreviewSystemPrompt(byPetPrompts, nextPetId),
+            },
       shortcuts: patch.shortcuts
         ? {
             enabled: patch.shortcuts.enabled,
@@ -713,7 +804,7 @@ export async function patchSettings(patch: AppSettingsPatch): Promise<AppSetting
         : current.shortcuts,
       revision: current.revision + 1,
     };
-    writeLocalPreviewSettings(next);
+    persistPreviewSettings(next, byPetFeatures, byPetPrompts);
     return next;
   }
   return invoke<AppSettings>("patch_settings", { patch });
@@ -737,12 +828,13 @@ export async function patchPetFeatureSettings(
       update.featureId,
       update.patch
     );
+    const byPetPrompts = readPreviewPetSystemPromptsByPet();
     const next: AppSettings = {
       ...current,
       petFeatures: projectPreviewPetFeatures(byPet, current.petId),
       revision: current.revision + 1,
     };
-    persistPreviewSettings(next, byPet);
+    persistPreviewSettings(next, byPet, byPetPrompts);
     return next;
   }
   return invoke<AppSettings>("patch_pet_feature_settings", { update });
@@ -752,6 +844,16 @@ export async function patchPetFeatureSettings(
 export async function saveLlmSettings(update: LlmSettingsUpdate): Promise<AppSettings> {
   if (!isTauriRuntime()) {
     const current = readLocalPreviewSettings();
+    const byPetFeatures = readPreviewPetFeaturesByPet();
+    const byPetPrompts = { ...readPreviewPetSystemPromptsByPet() };
+    const targetPetId = resolvePetId(update.expectedPetId ?? current.petId);
+    if (update.systemPromptTouched) {
+      if (update.systemPrompt.trim().length > 0) {
+        byPetPrompts[targetPetId] = update.systemPrompt;
+      } else {
+        delete byPetPrompts[targetPetId];
+      }
+    }
     const nextHasApiKey =
       update.apiKeyUpdate === ""
         ? false
@@ -766,12 +868,12 @@ export async function saveLlmSettings(update: LlmSettingsUpdate): Promise<AppSet
         baseUrl: update.baseUrl,
         model: update.model,
         hasApiKey: nextHasApiKey,
-        systemPrompt: update.systemPrompt,
+        systemPrompt: projectPreviewSystemPrompt(byPetPrompts, current.petId),
         screenViewEnabled:
           update.screenViewEnabled ?? current.llm.screenViewEnabled ?? false,
       },
     };
-    writeLocalPreviewSettings(next);
+    persistPreviewSettings(next, byPetFeatures, byPetPrompts);
     return next;
   }
   return invoke<AppSettings>("save_llm_settings", { update });
@@ -785,7 +887,8 @@ export async function resetSettings(): Promise<AppSettings> {
       ...DEFAULT_APP_SETTINGS,
       revision: current.revision + 1,
     };
-    writeLocalPreviewSettings(next);
+    // 重置时同步清空所有角色专属配置与自定义人设，避免恢复默认后残留旧角色数据
+    persistPreviewSettings(next, {}, {});
     return next;
   }
   return invoke<AppSettings>("reset_settings");
@@ -950,12 +1053,68 @@ export async function saveChatHistoryRemote(
  */
 export async function appendChatMessagesRemote(
   petId: PetId,
-  messages: ChatMessage[]
+  messages: ChatMessage[],
+  expectedClearGeneration?: number | null
 ): Promise<ChatHistoryAppendResult> {
   if (!isTauriRuntime()) {
     return { messages, revision: 0 };
   }
-  return invoke<ChatHistoryAppendResult>("append_chat_messages", { petId, messages });
+  return invoke<ChatHistoryAppendResult>("append_chat_messages", {
+    petId,
+    messages,
+    expectedClearGeneration: expectedClearGeneration ?? null,
+  });
+}
+
+/**
+ * 原子迁移旧版 localStorage 对话历史到后端持久层
+ *
+ * 后端在同一临界区内读取当前记录并按 id 去重合并，保留并发窗口已写入的新消息；
+ * 浏览器预览模式则走本地按 id 合并并写回 localStorage。
+ */
+export async function migrateChatHistoryRemote(
+  petId: PetId,
+  legacyMessages: ChatMessage[]
+): Promise<ChatHistoryAppendResult> {
+  if (!isTauriRuntime()) {
+    const storageKey = `desktop-pet.chat-history.${petId}`;
+    let existing: ChatMessage[] = [];
+    if (typeof window !== "undefined") {
+      try {
+        const raw = window.localStorage.getItem(storageKey);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) {
+            existing = parsed as ChatMessage[];
+          }
+        }
+      } catch {
+        existing = [];
+      }
+    }
+    const merged: ChatMessage[] = [];
+    const seen = new Set<string>();
+    for (const item of [...existing, ...legacyMessages]) {
+      if (!item || typeof item.id !== "string" || seen.has(item.id)) {
+        continue;
+      }
+      seen.add(item.id);
+      merged.push(item);
+    }
+    const trimmed = merged.slice(-60);
+    if (typeof window !== "undefined") {
+      try {
+        window.localStorage.setItem(storageKey, JSON.stringify(trimmed));
+      } catch {
+        // 忽略浏览器预览存储空间受限异常
+      }
+    }
+    return { messages: trimmed, revision: 0 };
+  }
+  return invoke<ChatHistoryAppendResult>("migrate_chat_history", {
+    petId,
+    legacyMessages,
+  });
 }
 
 /** 清空本机配置目录中指定角色的 AI 会话历史 */

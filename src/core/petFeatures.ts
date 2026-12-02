@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from "react";
 import { SETTINGS_NAV_ITEMS, type SettingsNavItem } from "./features";
 import type { AppSettings, PetProfile, SettingsSection } from "./types";
 
@@ -87,15 +88,39 @@ export const PET_FEATURE_DEFAULT_VALUES: Record<string, Record<string, unknown>>
  * 「界面能点、后端拒绝写入」的错配。此时统一停用这些功能并给出可诊断提示。
  */
 let catalogConsistent = true;
+const catalogConsistencyListeners = new Set<() => void>();
 
-/** 由启动校验写入目录一致性结果 */
+/** 由启动校验写入目录一致性结果，并通知所有响应式订阅方 */
 export function setCatalogConsistent(consistent: boolean): void {
+  if (catalogConsistent === consistent) {
+    return;
+  }
   catalogConsistent = consistent;
+  for (const listener of catalogConsistencyListeners) {
+    listener();
+  }
 }
 
 /** 当前目录是否与后端生效目录一致 */
 export function isCatalogConsistent(): boolean {
   return catalogConsistent;
+}
+
+/** 订阅角色目录一致性状态变更（供主窗口与设置窗口各自同步） */
+export function subscribeCatalogConsistency(listener: () => void): () => void {
+  catalogConsistencyListeners.add(listener);
+  return () => {
+    catalogConsistencyListeners.delete(listener);
+  };
+}
+
+/** 响应式读取角色目录一致性状态 */
+export function useCatalogConsistent(): boolean {
+  return useSyncExternalStore(
+    subscribeCatalogConsistency,
+    isCatalogConsistent,
+    isCatalogConsistent
+  );
 }
 
 /** 判断分区标识是否为角色专属功能分区 */
@@ -213,6 +238,16 @@ export function resolveVisibleSettingsSection(
   return isPetFeatureSection(section) ? "behavior" : "general";
 }
 
+/** 运行时判定某角色是否具备并可使用指定专属功能（受目录一致性闸门约束） */
+export function isPetFeatureRuntimeReady(
+  profile: PetProfile,
+  featureId: string
+): boolean {
+  return getPetFeatureDescriptors(profile).some(
+    (descriptor) => descriptor.id === featureId
+  );
+}
+
 /** 读取某功能的生效设置（后端已补齐默认值，这里再做一次兜底） */
 export function getPetFeatureValues(
   settings: Pick<AppSettings, "petFeatures">,
@@ -224,13 +259,16 @@ export function getPetFeatureValues(
   };
 }
 
-/** 读取某功能里的布尔开关，缺失或类型不符时使用兜底值 */
+/** 读取某功能里的布尔开关；目录版本不一致时统一停用返回 false，缺失或类型不符时使用兜底值 */
 export function getPetFeatureBoolean(
   settings: Pick<AppSettings, "petFeatures">,
   featureId: string,
   key: string,
   fallback = true
 ): boolean {
+  if (!catalogConsistent) {
+    return false;
+  }
   const raw = getPetFeatureValues(settings, featureId)[key];
   return typeof raw === "boolean" ? raw : fallback;
 }

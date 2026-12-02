@@ -377,6 +377,9 @@ html[data-window="pet"] .speech-bubble-capsule-actions {
 .pet-video.is-calibrated {
   width: var(--pet-media-width);
   height: var(--pet-media-height);
+  max-width: none;
+  max-height: none;
+  flex-shrink: 0;
   position: relative;
   left: var(--pet-media-dx, 0px);
   top: var(--pet-media-dy, 0px);
@@ -501,7 +504,7 @@ html[data-window="pet"] .speech-bubble-capsule-actions {
   --dock-shift: 0px;
 }
 
-:is(.pet-state-yawn, .pet-state-stretch, .pet-state-look, .pet-state-dock) > .pet-video[loop] {
+:is(.pet-state-yawn, .pet-state-stretch, .pet-state-look, .pet-state-dock) > .pet-video {
   translate: none;
   transition: none;
 }
@@ -631,8 +634,9 @@ html[data-window="pet"] .speech-bubble-capsule-actions {
 }
 
 .context-menu-item.is-active {
-  background: rgba(255, 138, 101, 0.22);
-  color: #ffd8cb;
+  background: var(--accent-soft, rgba(124, 138, 165, 0.22));
+  box-shadow: inset 0 0 0 1px var(--accent-border, rgba(124, 138, 165, 0.54));
+  color: #ffffff;
 }
 
 .context-menu-item.is-danger {
@@ -724,9 +728,9 @@ html[data-window="pet"] .speech-bubble-capsule-actions {
 }
 
 .context-menu-pill.is-active {
-  background: rgba(255, 138, 101, 0.24);
-  border-color: rgba(255, 138, 101, 0.56);
-  color: #ffe2d7;
+  background: var(--accent-soft, rgba(124, 138, 165, 0.22));
+  border-color: var(--accent-border, rgba(124, 138, 165, 0.54));
+  color: #ffffff;
 }
 
 .context-menu-pet-list {

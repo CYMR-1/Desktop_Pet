@@ -32,8 +32,8 @@ const REQUEST_MARKER_PATTERN =
 const NEGATION_PATTERN =
   /(不要|不用|不需要|不必|没必要|别|甭|无需|勿|禁止|不能|不可以|不准|不想|没让你|不用你)/;
 
-/** 询问/选择类短语本身含「不要」，比较否定时先剔除，避免把「要不要看看」误判为拒绝 */
-const QUESTION_TOKEN_PATTERN = /(要不要|是不是|可不可以|能不能|用不用|该不该)/;
+/** 询问/选择类短语本身含「不要」，比较否定时先全量剔除，避免把「是不是要不要看看」误判为拒绝 */
+const QUESTION_TOKEN_PATTERN = /(要不要|是不是|可不可以|能不能|用不用|该不该)/g;
 
 /** 过去时/回顾语气：说明用户是在陈述已经看过，而不是请求现在截图 */
 const PAST_TENSE_PATTERN =
@@ -127,6 +127,8 @@ export function isScreenViewRequest(text: string): boolean {
 
 /** 已缓存的屏幕画面（用于后续追问复用，避免每轮重复采集） */
 export interface ScreenFrameCache {
+  /** 采集归属角色 ID，防止切角后复用上一个角色的缓存画面 */
+  petId?: string;
   displayId: string;
   imageBase64: string;
   width: number;
@@ -134,31 +136,41 @@ export interface ScreenFrameCache {
   capturedAt: number;
 }
 
-/** 判断缓存画面是否仍可复用：显示器一致、未超过有效期，且采集时该能力处于开启状态 */
+/** 判断缓存画面是否仍可复用：角色一致、显示器一致、未出现时钟回拨且未超过有效期 */
 export function isScreenFrameReusable(
   cache: ScreenFrameCache | null,
   displayId: string,
-  now: number = Date.now()
+  now: number = Date.now(),
+  petId?: string
 ): boolean {
   if (!cache) {
+    return false;
+  }
+  if (petId !== undefined && cache.petId !== petId) {
     return false;
   }
   // 显示器标识必须真实一致：仅凭时间无法保证缓存画面仍属于宠物当前所在屏幕
   if (!displayId || cache.displayId !== displayId) {
     return false;
   }
-  return now - cache.capturedAt <= SCREEN_CAPTURE_REUSE_MS;
+  const ageMs = now - cache.capturedAt;
+  return Number.isFinite(ageMs) && ageMs >= 0 && ageMs <= SCREEN_CAPTURE_REUSE_MS;
 }
 
-/** 仅按时间判断缓存画面是否仍在建议有效期内（不校验显示器，用于同一显示器内的追问复用） */
+/** 按时间与角色归属判断缓存画面是否仍在建议有效期内（年龄 < 0 视作时钟回拨直接判过期） */
 export function isScreenFrameFresh(
   cache: ScreenFrameCache | null,
-  now: number = Date.now()
+  now: number = Date.now(),
+  petId?: string
 ): boolean {
   if (!cache) {
     return false;
   }
-  return now - cache.capturedAt <= SCREEN_CAPTURE_REUSE_MS;
+  if (petId !== undefined && cache.petId !== petId) {
+    return false;
+  }
+  const ageMs = now - cache.capturedAt;
+  return Number.isFinite(ageMs) && ageMs >= 0 && ageMs <= SCREEN_CAPTURE_REUSE_MS;
 }
 
 /** 组装喂给多模态模型的数据 URI（前端只做拼接，不解析图像像素） */

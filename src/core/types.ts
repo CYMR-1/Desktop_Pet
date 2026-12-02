@@ -88,13 +88,18 @@ export interface ChatHistoryChangedEvent {
    * 前端据此丢弃乱序到达的旧广播，避免两个窗口并发写入时画面回退。
    */
   revision: number;
+  /** 清空代次：每次执行清空历史后递增，用于拦截清空前发起的迟到追加 */
+  clearGeneration?: number;
   messages: ChatMessage[];
 }
 
-/** 后端「追加消息」结果：追加去重裁剪后的完整记录与本次提交修订号 */
+/** 后端「追加 / 迁移消息」结果：合并去重裁剪后的完整记录、提交修订号与清空代次 */
 export interface ChatHistoryAppendResult {
   messages: ChatMessage[];
   revision: number;
+  clearGeneration?: number;
+  /** 若携带的 expectedClearGeneration 落后于当前代次，后端会丢弃本次过期写入并置 true */
+  discardedStale?: boolean;
 }
 
 /** 发送给后端大模型接口的消息体 */

@@ -54,6 +54,17 @@ export function reduceBubbleMirror(
     return state;
   }
 
+  // 旧流迟到的结束/报错包（无新增 delta 但带 done）若与当前状态所属请求不同，直接忽略，
+  // 防止旧流把新流正在生成或刚刚完成的回复清空。
+  if (
+    event.done &&
+    !event.delta &&
+    state.requestId !== null &&
+    state.requestId !== event.requestId
+  ) {
+    return state;
+  }
+
   // 新一轮请求（requestId 变化）从空白开始，避免上一轮内容残留
   const base: BubbleMirrorState =
     state.requestId === event.requestId

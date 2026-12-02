@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   PET_FEATURE_DESCRIPTORS,
@@ -8,12 +8,14 @@ import {
   getPetFeatureDescriptors,
   getPetFeatureValues,
   getVisibleSettingsNavItems,
-  setCatalogConsistent,
+  isCatalogConsistent,
+  isPetFeatureRuntimeReady,
   isPetFeatureSection,
   isSettingsSectionVisible,
-  isCatalogConsistent,
   isValidSettingsSection,
   resolveVisibleSettingsSection,
+  setCatalogConsistent,
+  subscribeCatalogConsistency,
 } from "./petFeatures";
 import { getPetProfile } from "./petRegistry";
 import { SETTINGS_NAV_ITEMS } from "./features";
@@ -147,17 +149,32 @@ describe("角色目录一致性闸门", () => {
     expect(getPetFeatureDescriptors(aemeath)).toHaveLength(1);
 
     // 后端外置目录与编译进包的版本不一致：宁可停用，也不让界面与后端各说各话
+    const listener = vi.fn();
+    const unlisten = subscribeCatalogConsistency(listener);
     setCatalogConsistent(false);
     try {
+      expect(listener).toHaveBeenCalledTimes(1);
       expect(isCatalogConsistent()).toBe(false);
       expect(getPetFeatureDescriptors(aemeath)).toHaveLength(0);
+      expect(isPetFeatureRuntimeReady(aemeath, "pixel-form")).toBe(false);
+      expect(
+        getPetFeatureBoolean(
+          { petFeatures: { "pixel-form": { autoTransform: true } } },
+          "pixel-form",
+          "autoTransform",
+          true
+        )
+      ).toBe(false);
       expect(isSettingsSectionVisible("feature:pixel-form", aemeath)).toBe(false);
       const navIds = getVisibleSettingsNavItems(aemeath).map((item) => item.id);
       expect(navIds).not.toContain("feature:pixel-form");
     } finally {
       setCatalogConsistent(true);
+      unlisten();
     }
 
+    expect(listener).toHaveBeenCalledTimes(2);
+    expect(isPetFeatureRuntimeReady(aemeath, "pixel-form")).toBe(true);
     expect(getPetFeatureDescriptors(aemeath)).toHaveLength(1);
   });
 });
