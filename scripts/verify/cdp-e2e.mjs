@@ -204,6 +204,19 @@ async function waitFor(cdp, sessionId, expression, timeoutMs = 20_000, label = e
   throw new Error(`等待条件超时: ${label}（最后结果: ${JSON.stringify(last)}）`);
 }
 
+async function pressEscape(cdp, sessionId) {
+  await cdp.send(
+    "Input.dispatchKeyEvent",
+    { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 },
+    sessionId
+  );
+  await cdp.send(
+    "Input.dispatchKeyEvent",
+    { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 },
+    sessionId
+  );
+}
+
 /* ------------------------------ 场景实现 ------------------------------ */
 
 const STUDIO_COMMON_SECTIONS = [
@@ -283,9 +296,203 @@ async function scenarioSettingsPreview(cdp, sessionId) {
     check(`分区可渲染：${item.label}`, rendered);
   }
 
-  // 专属功能分区与开关写入 localStorage
+  await cdp.send("Page.bringToFront", {}, sessionId).catch(() => {});
+
+  // 1) 角色库卡片尺寸固定 + 单行工具栏 + 展开式搜索框
+  await clickSettingsNavBySection(cdp, sessionId, "pets");
+  const galleryInitial = await evaluate(
+    cdp,
+    sessionId,
+    `(() => {
+      const toolbar = document.querySelector('.pet-gallery-toolbar');
+      const filters = document.querySelector('.pet-gallery-filters');
+      const search = document.querySelector('.pet-gallery-search');
+      const cards = Array.from(document.querySelectorAll('.pet-gallery-card'));
+      if (!toolbar || !filters || !search || cards.length === 0) return null;
+      const toolbarRect = toolbar.getBoundingClientRect();
+      const searchRect = search.getBoundingClientRect();
+      const cardSizes = cards.map((card) => {
+        const rect = card.getBoundingClientRect();
+        return { w: Math.round(rect.width), h: Math.round(rect.height) };
+      });
+      return {
+        toolbarFlexWrap: getComputedStyle(toolbar).flexWrap,
+        toolbarHeight: Math.round(toolbarRect.height),
+        filtersFlexWrap: getComputedStyle(filters).flexWrap,
+        searchWidth: Math.round(searchRect.width),
+        searchExpanded: search.classList.contains('is-expanded'),
+        cardCount: cards.length,
+        cardSizes,
+      };
+    })()`
+  );
+  check(
+    "角色库单行工具栏与收起态搜索图标",
+    Boolean(
+      galleryInitial &&
+        galleryInitial.toolbarFlexWrap === "nowrap" &&
+        galleryInitial.filtersFlexWrap === "nowrap" &&
+        galleryInitial.toolbarHeight <= 56 &&
+        !galleryInitial.searchExpanded &&
+        galleryInitial.searchWidth <= 44
+    ),
+    JSON.stringify(galleryInitial)
+  );
+  check(
+    "角色库卡片尺寸固定一致（196×252）",
+    Boolean(
+      galleryInitial &&
+        galleryInitial.cardCount > 0 &&
+        galleryInitial.cardSizes.every((s) => s.w === 196 && s.h === 252)
+    ),
+    JSON.stringify(galleryInitial?.cardSizes)
+  );
+
+  await evaluate(cdp, sessionId, `document.querySelector('.pet-gallery-search-toggle')?.click()`);
+  const searchExpandedInfo = await waitFor(
+    cdp,
+    sessionId,
+    `(() => {
+      const search = document.querySelector('.pet-gallery-search.is-expanded');
+      const input = document.querySelector('.pet-gallery-search-input');
+      if (!search || !input) return null;
+      const width = search.getBoundingClientRect().width;
+      if (width < 150) return null;
+      return { width: Math.round(width), focused: document.activeElement === input };
+    })()`,
+    10_000,
+    "角色库搜索框展开并聚焦"
+  );
+  check(
+    "角色库搜索框点击展开（≥150px）且输入框可聚焦",
+    Boolean(searchExpandedInfo && searchExpandedInfo.width >= 150 && searchExpandedInfo.focused),
+    JSON.stringify(searchExpandedInfo)
+  );
+  await pressEscape(cdp, sessionId);
+  const searchCollapsedAfterEsc = await waitFor(
+    cdp,
+    sessionId,
+    `(() => {
+      const search = document.querySelector('.pet-gallery-search');
+      if (!search || search.classList.contains('is-expanded')) return null;
+      const width = Math.round(search.getBoundingClientRect().width);
+      return width <= 44 ? { width } : null;
+    })()`,
+    10_000,
+    "角色库搜索框按 Esc 收起"
+  );
+  check("角色库搜索框按 Esc 收起回图标态", Boolean(searchCollapsedAfterEsc), JSON.stringify(searchCollapsedAfterEsc));
+
+  // 2) 自定义快捷键可正常进入录制态 + 像素形态专属快捷键
+  await clickSettingsNavBySection(cdp, sessionId, "shortcuts");
+  await evaluate(
+    cdp,
+    sessionId,
+    `(() => {
+      const trigger = document.querySelector('.settings-content .shortcut-recorder-trigger');
+      trigger?.click();
+      return !!trigger;
+    })()`
+  );
+  const recordingState = await waitFor(
+    cdp,
+    sessionId,
+    `(() => {
+      const rec = document.querySelector('.shortcut-recorder.is-recording');
+      if (!rec) return null;
+      const text = (rec.textContent || '').trim();
+      return text.includes('按下组合键') ? { text } : null;
+    })()`,
+    10_000,
+    "快捷键录制态进入"
+  );
+  check("自定义快捷键点击后进入录制态并提示「按下组合键」", Boolean(recordingState), JSON.stringify(recordingState));
+  await pressEscape(cdp, sessionId);
+  const recordingExited = await waitFor(
+    cdp,
+    sessionId,
+    `!document.querySelector('.shortcut-recorder.is-recording')`,
+    10_000,
+    "快捷键按 Esc 退出录制态"
+  );
+  check("快捷键录制按 Esc 正常退出", Boolean(recordingExited));
+
+  const pixelShortcutVisibility = await evaluate(
+    cdp,
+    sessionId,
+    `({
+      hasTogglePixelForm: !!document.querySelector('[data-setting-id="shortcut-togglePixelForm"]'),
+      hasTogglePixelFlight: !!document.querySelector('[data-setting-id="shortcut-togglePixelFlight"]'),
+    })`
+  );
+  check(
+    "默认角色（爱弥斯）快捷键页显示像素形态专属快捷键",
+    Boolean(pixelShortcutVisibility?.hasTogglePixelForm && pixelShortcutVisibility?.hasTogglePixelFlight),
+    JSON.stringify(pixelShortcutVisibility)
+  );
+
+  // 4) 人设提示词输入框默认高度增高 + 上下双向手柄
+  await clickSettingsNavBySection(cdp, sessionId, "llm");
+  const resizableInfo = await evaluate(
+    cdp,
+    sessionId,
+    `(() => {
+      const box = document.querySelector('.settings-resizable-textarea');
+      const textarea = box?.querySelector('textarea');
+      const topHandle = box?.querySelector('.settings-resize-handle-top');
+      const bottomHandle = box?.querySelector('.settings-resize-handle-bottom');
+      if (!box || !textarea) return null;
+      return {
+        height: Math.round(textarea.getBoundingClientRect().height),
+        hasTopHandle: !!topHandle,
+        hasBottomHandle: !!bottomHandle,
+      };
+    })()`
+  );
+  check(
+    "人设提示词输入框高度 ≥200px 且含上下双向调节手柄",
+    Boolean(
+      resizableInfo &&
+        resizableInfo.height >= 200 &&
+        resizableInfo.hasTopHandle &&
+        resizableInfo.hasBottomHandle
+    ),
+    JSON.stringify(resizableInfo)
+  );
+
+  // 5) 通用与维护显示远程仓库
+  await clickSettingsNavBySection(cdp, sessionId, "general");
+  const repoInfo = await evaluate(
+    cdp,
+    sessionId,
+    `(() => {
+      const row = document.querySelector('[data-setting-id="project-repo"]');
+      if (!row) return null;
+      return { text: (row.textContent || '').trim() };
+    })()`
+  );
+  check(
+    "通用与维护显示远程仓库 https://github.com/CYMR-1/Desktop_Pet",
+    Boolean(repoInfo && repoInfo.text.includes("https://github.com/CYMR-1/Desktop_Pet")),
+    JSON.stringify(repoInfo)
+  );
+
+  // 3) 专属功能分区与开关写入 localStorage + 专属快捷键卡片
   await clickSettingsNavBySection(cdp, sessionId, "feature:pixel-form");
   await waitFor(cdp, sessionId, `!!document.querySelector('.settings-feature-banner')`, 10_000, ".settings-feature-banner");
+  const featureShortcuts = await evaluate(
+    cdp,
+    sessionId,
+    `({
+      hasTogglePixelFormRecorder: !!document.querySelector('[data-setting-id="shortcut-togglePixelForm"] .shortcut-recorder-trigger'),
+      hasTogglePixelFlightRecorder: !!document.querySelector('[data-setting-id="shortcut-togglePixelFlight"] .shortcut-recorder-trigger'),
+    })`
+  );
+  check(
+    "像素形态专属功能页含专属快捷键录制入口",
+    Boolean(featureShortcuts?.hasTogglePixelFormRecorder && featureShortcuts?.hasTogglePixelFlightRecorder),
+    JSON.stringify(featureShortcuts)
+  );
   const switchCount = await evaluate(
     cdp,
     sessionId,
@@ -528,6 +735,21 @@ async function scenarioFeatureIsolation(cdp, sessionId) {
     !(storeHutao?.petFeatures && Object.prototype.hasOwnProperty.call(storeHutao.petFeatures, "pixel-form")),
     JSON.stringify(storeHutao?.petFeatures ?? null)
   );
+  await clickNav("shortcuts");
+  const hutaoPixelShortcuts = await evaluate(
+    cdp,
+    sessionId,
+    `({
+      hasTogglePixelForm: !!document.querySelector('[data-setting-id="shortcut-togglePixelForm"]'),
+      hasTogglePixelFlight: !!document.querySelector('[data-setting-id="shortcut-togglePixelFlight"]'),
+    })`
+  );
+  check(
+    "切到胡桃后快捷键页不再展示像素形态专属快捷键",
+    hutaoPixelShortcuts?.hasTogglePixelForm === false &&
+      hutaoPixelShortcuts?.hasTogglePixelFlight === false,
+    JSON.stringify(hutaoPixelShortcuts)
+  );
 
   // 4. 切回爱弥斯：分区回来且取值仍是刚才改过的
   await choosePet("爱弥斯");
@@ -536,6 +758,21 @@ async function scenarioFeatureIsolation(cdp, sessionId) {
     "切回爱弥斯后专属分区恢复",
     backNav.some((n) => n.section === "feature:pixel-form" && n.label === "像素形态"),
     backNav.map((n) => `${n.section}(${n.label})`).join("/")
+  );
+  await clickNav("shortcuts");
+  const backPixelShortcuts = await evaluate(
+    cdp,
+    sessionId,
+    `({
+      hasTogglePixelForm: !!document.querySelector('[data-setting-id="shortcut-togglePixelForm"]'),
+      hasTogglePixelFlight: !!document.querySelector('[data-setting-id="shortcut-togglePixelFlight"]'),
+    })`
+  );
+  check(
+    "切回爱弥斯后快捷键页恢复像素形态专属快捷键",
+    backPixelShortcuts?.hasTogglePixelForm === true &&
+      backPixelShortcuts?.hasTogglePixelFlight === true,
+    JSON.stringify(backPixelShortcuts)
   );
   await clickNav("feature:pixel-form");
   const firstSwitchChecked = await evaluate(

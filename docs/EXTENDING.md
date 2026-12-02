@@ -26,7 +26,7 @@
   - `src/core/useProactiveChat.ts`：空闲主动搭话 Hook。交互计时、窗口隐藏补偿、打扰场景跳过（拖拽 / 菜单 / 聊天 / 隐藏）与台词去重都在这里，阈值非法或为 0 时整体关闭。
   - `src/components/settings/`：按职责拆分为 6 个子目录的 Studio 设置工作台：
     - `store/`：`SettingsContext.tsx`（按状态 / 动作 / LLM 草稿 / 快捷键 / 目录一致性拆分的 Context Hook）、`settingsSaveEngine.ts`（三通道并发保存引擎：120ms 防抖增量 / 串行即时 / LLM 事务草稿）、`llmDraftState.ts`、`useLlmDraftController.ts`、`shortcutCoordinator.ts`、`useShortcutController.ts`、`useCatalogConsistency.ts`；
-    - `primitives/`：`SettingGroup`、`SettingRow`、`SettingField`、`SettingSwitch`、`SettingSlider`、`SettingSelect`、`SettingSegmented`、`InlineConfirmButton` 等基础表单原语；
+    - `primitives/`：`SettingGroup`、`SettingRow`、`SettingField`、`SettingSwitch`、`SettingSlider`、`SettingSelect`、`SettingSegmented`、`InlineConfirmButton`、`ResizableTextarea`（`src/components/settings/primitives/ResizableTextarea.tsx`，默认高度 `220px`，支持鼠标顶部/底部双边手柄拖拽调节与双击复位）等基础表单原语；
     - `chrome/`：`SettingsSidebar`（角色名片 + 搜索入口 + 分组导航 + 实时保存胶囊）、`SettingsHeader`、`SettingsSearchModal`（`Ctrl+K` 全局检索弹窗）、`LlmDirtyBar`；
     - `registry/`：`sectionRegistry.tsx`（中英文同义检索索引 `SEARCH_INDEX`、WCAG 对比度计算 `computeAccentThemeVars`、`SectionIcon`、`renderSectionContent`）与 `featureExtensions.tsx`（角色专属功能运行时交互扩展卡注册表）；
     - `panels/`：6 个 Studio 公共工作区面板（`PetsPanel`、`AppearancePanel`、`BehaviorPanel`、`LlmPanel`、`ShortcutsPanel`、`GeneralPanel`）与通用专属功能面板 `PetFeaturePanel`（按元数据自动渲染 `bool / number / text / enum` 并挂载扩展运行卡）；
@@ -51,9 +51,9 @@
   - `src-tauri/src/game_compat.rs`：Windows 全屏 / 无边框全屏游戏检测（`SHQueryUserNotificationState` + 前景窗口几何/样式判定）、`WS_EX_NOACTIVATE` 防抢焦点样式切换与 `HWND_TOPMOST` 游戏上方显示保活。
   - `src-tauri/src/llm.rs`：OpenAI 兼容接口流式 SSE（跨块 UTF-8 与 `\r\n` 处理）及非流式 JSON 对话请求、取消令牌管理、连通性测试与主宠物气泡摘要广播。
   - `src-tauri/src/settings.rs`：配置结构（含 `game_compat_mode`、`game_compat_behavior`、`ShortcutSettings`、`LlmSettings`）、参数归一化（含空人设自动补全官方人设）与 `%APPDATA%` 本地磁盘持久化。
-  - `src-tauri/src/shortcuts.rs`：基于 `tauri-plugin-global-shortcut` 的 6 项全局热键同步注册、重复冲突检测、录制期暂停与动作分发。
+  - `src-tauri/src/shortcuts.rs`：基于 `tauri-plugin-global-shortcut` 的 6 项公共快捷键 + 按角色专属功能条件注册的像素形态快捷键（`togglePixelForm` / `togglePixelFlight`）同步注册、重复冲突检测、录制期暂停与动作分发。
   - `src-tauri/src/window_math.rs`：鼠标穿透热区命中检测、工作区边界夹紧、漫步步进与尺寸变化的窗口定位计算（`compute_anchored_resize_position` 底部中心锚点、`compute_menu_resize_position` 右键菜单面板锚点）。
-  - `src-tauri/src/lib.rs`：组合根——应用状态定义、窗口来源校验、设置分区归一化、un() 装配与单元测试；其余职责已按域拆出：`motion.rs`（漫步 / 飞行 / 贴边 / 落位重置）、`position.rs`（布局像素 ↔ 屏幕物理像素换算与工作区夹紧）、`window_size.rs`（尺寸与缩放）、`settings_commit.rs`（写锁 / 原子落盘 / 自启补偿 / 位置记忆）、`settings_commands.rs`（设置读写命令）、`window_lifecycle.rs`（设置与对话窗口）、`hit_test.rs`（穿透轮询与游戏兼容检测）、`menu_panel.rs`（右键菜单净空）、`rects.rs`（热区上报）、`interaction_commands.rs`（可见性 / 鼠标 / 屏幕采集）、`tray.rs`（系统托盘）、`pet_features.rs`（角色专属功能注册表）。
+  - `src-tauri/src/lib.rs`：组合根——应用状态定义、窗口来源校验、设置分区归一化、un() 装配与单元测试；其余职责已按域拆出：`motion.rs`（漫步 / 飞行 / 贴边 / 落位重置）、`position.rs`（布局像素 ↔ 屏幕物理像素换算与工作区夹紧）、`window_size.rs`（尺寸与缩放）、`settings_commit.rs`（写锁 / 原子落盘 / 自启补偿 / 位置记忆）、`settings_commands.rs`（设置读写命令）、`window_lifecycle.rs`（设置与对话窗口生命周期及 `open_project_repository` 打开 `https://github.com/CYMR-1/Desktop_Pet`）、`hit_test.rs`（穿透轮询与游戏兼容检测）、`menu_panel.rs`（右键菜单净空）、`rects.rs`（热区上报）、`interaction_commands.rs`（可见性 / 鼠标 / 屏幕采集）、`tray.rs`（系统托盘）、`pet_features.rs`（角色专属功能注册表）。
 
 ---
 
@@ -452,7 +452,8 @@ export const PET_ASSET_BUNDLES: Record<string, PetAssetBundle> = {
 | `src-tauri/src/screen_capture.rs` | 「查看屏幕」能力：Windows GDI 截取宠物所在显示器画面并编码为 base64 PNG（本机内存处理，不落盘；按字节预算自动降采样）；提供不采集画面的显示器标识查询供缓存校验 | `ScreenCaptureResult`、`CaptureError`、`MAX_CAPTURE_PIXELS`、`MAX_CAPTURE_PNG_BYTES`、`is_capture_size_allowed`、`format_display_id`、`current_display_id`、`base64_encode`、`capture_screen` |
 | `src-tauri/src/secret.rs` | 敏感配置静态加密与脱敏：API Key 经 Windows DPAPI 以当前用户凭据加解密（失败自动回退），损坏配置备份前剥离密钥字段 | `encrypt_secret`、`decrypt_secret`、`serialize_api_key`、`deserialize_api_key`、`redact_secret_fields` |
 | `src-tauri/src/settings.rs` | 配置结构定义（含按角色隔离的 `petFeatures` / `petSystemPrompts` 与未知字段原样保留）、对外脱敏转换、增量补丁、结构迁移、参数归一化与原子落盘读写 | `SETTINGS_FILE_NAME`、`CURRENT_SCHEMA_VERSION`、`ShortcutBindings`、`ShortcutSettings`、`LlmSettings`、`PublicLlmSettings`、`AppSettings`、`PublicAppSettings`、`AppSettingsPatch`、`LlmSettingsUpdate`、`PetFeatureSettingsUpdate`、`SettingsPayload`、`resolve_persisted_position`、`resolve_settings_path`、`load_settings_from_disk`、`save_settings_to_disk` |
-| `src-tauri/src/shortcuts.rs` | 基于 `tauri-plugin-global-shortcut` 的 6 项全局快捷键注册、冲突检测、暂停与动作分发 | `ShortcutStatusItem`、`ShortcutRuntimeState`、`sync_shortcuts`、`handle_shortcut_triggered`、`get_shortcut_statuses`、`set_shortcuts_paused` |
+| `src-tauri/src/shortcuts.rs` | 基于 `tauri-plugin-global-shortcut` 的 6 项公共快捷键 + 按角色专属功能条件注册的像素形态快捷键（`togglePixelForm` / `togglePixelFlight`）同步注册、冲突检测、暂停与动作分发 | `ShortcutStatusItem`、`ShortcutRuntimeState`、`sync_shortcuts`、`handle_shortcut_triggered`、`get_shortcut_statuses`、`set_shortcuts_paused` |
+| `src-tauri/src/window_lifecycle.rs` | 设置与独立 AI 对话窗口异步创建、隐藏复用与直达导航，以及 `open_project_repository` 安全打开开源仓库（`https://github.com/CYMR-1/Desktop_Pet`） | `PROJECT_REPOSITORY_URL`、`open_project_repository`、`create_or_focus_settings_window`、`create_or_focus_chat_window` |
 | `src-tauri/src/window_math.rs` | 无副作用几何算法：热区命中、多屏工作区夹紧、漫步步进、二维飞行步进、按轮廓贴边的停靠落位、锚定尺寸变化定位与贴边抖动抑制 | `InteractiveRect`、`PhysicalBounds`、`BORDERLESS_SHADOW_MARGIN`、`visible_content_size`、`EDGE_SNAP_TOLERANCE_PX`、`should_apply_position_change`、`is_point_in_rects`、`clamp_position_to_work_area`、`compute_walk_step`、`compute_move_step`、`MoveStepResult`、`compute_content_center_range`、`compute_dock_snap`、`DockSide`、`DockSnapResult`、`compute_anchored_resize_position` |
 | `src-tauri/src/lib.rs` | 组合根：应用状态、窗口来源校验、设置分区归一化、命令注册与测试（生命周期→`window_lifecycle.rs`、运动→`motion.rs`、位置→`position.rs`、尺寸→`window_size.rs`、设置提交→`settings_commit.rs`、热区轮询→`hit_test.rs`、托盘→`tray.rs`） | `PetWindowState`、`WalkStepResult`、`MoveStepOutcome`、`DockSnapOutcome`、`normalize_settings_section`、`create_or_focus_chat_window`、`create_or_focus_settings_window`、`toggle_main_window_visibility`、`update_settings_and_apply`、`set_bubble_chat_open`、`capture_pet_screen`、`dock_pet_to_edge`、`step_pet_move`、`run` 及全部 `#[tauri::command]` |
 
