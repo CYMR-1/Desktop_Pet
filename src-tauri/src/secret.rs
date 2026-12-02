@@ -14,6 +14,9 @@ const DPAPI_PREFIX: &str = "dpapi:v1:";
 static SECRET_DECRYPT_FAILED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
+#[cfg(test)]
+static SECRET_DECRYPT_TEST_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// 读取并复位「解密失败」标记
 pub fn take_decrypt_failure_flag() -> bool {
     SECRET_DECRYPT_FAILED.swap(false, std::sync::atomic::Ordering::SeqCst)
@@ -409,6 +412,9 @@ mod tests {
 
     #[test]
     fn undecryptable_ciphertext_is_reported_instead_of_silently_lost() {
+        let _guard = super::SECRET_DECRYPT_TEST_MUTEX
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let _ = take_decrypt_failure_flag();
         let probe: Probe =
             serde_json::from_str(r#"{"apiKey":"dpapi:v1:bm90LWEtdmFsaWQtY2lwaGVy"}"#)
@@ -535,6 +541,9 @@ mod tests {
 
     #[test]
     fn undecryptable_ciphertext_preservation_survives_reencode_until_replaced() {
+        let _guard = super::SECRET_DECRYPT_TEST_MUTEX
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let _ = take_decrypt_failure_flag();
         let raw_cipher = "dpapi:v1:bm90LWEtdmFsaWQtY2lwaGVy";
         let (plain, preserved) = decode_api_key_with_preservation(raw_cipher);
