@@ -33,12 +33,13 @@ const DOCK_BLINK_MAX_DELAY_MS = 9_000;
 /**
  * 单次停靠片段（出现 / 眨眼 / 消失）结束后的兜底余量（毫秒）
  *
- * 片段是「只播一次并停在末帧」的动态 WebP，末帧与常驻姿态一致，
- * 因此计时略晚一点也不会看出跳帧；留余量是为了让最后一帧真正绘制出来。
+ * 片段是「只播一次并停在末帧」的动态 WebP，留余量让最后一帧真正绘制出来。
  */
 const DOCK_PHASE_TAIL_MS = 160;
 /** 形态过渡片段的兜底余量：`ended` 事件没按时到达时，最多再等这么久就按成功推进 */
 const FORM_TRANSITION_TAIL_MS = 800;
+/** 单次微动作给视频加载留出余量，解码异常时仍能回到待机。 */
+const MICRO_ACTION_VIDEO_TAIL_MS = 1_000;
 /** 人形待机随机多久后自己变成像素形态（毫秒） */
 const PIXEL_SWITCH_MIN_DELAY_MS = 45_000;
 const PIXEL_SWITCH_MAX_DELAY_MS = 110_000;
@@ -289,7 +290,8 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
       if (!bubbleTextRef.current && Math.random() < MICRO_ACTION_LINE_CHANCE) {
         showBubble(pickPetLine(profile, mood));
       }
-      const duration = getPetAsset(profile, mood).durationMs ?? (
+      const asset = getPetAsset(profile, mood);
+      const duration = asset.durationMs ?? (
         MICRO_ACTION_MIN_DURATION_MS +
         Math.floor(
           Math.random() * (MICRO_ACTION_MAX_DURATION_MS - MICRO_ACTION_MIN_DURATION_MS)
@@ -300,9 +302,23 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
           setState((prev) => (prev === mood ? "idle" : prev));
         }
         stateResetTimerRef.current = null;
-      }, duration);
+      }, duration + (asset.singleShot ? MICRO_ACTION_VIDEO_TAIL_MS : 0));
     }, delay);
   }, [showBubble]);
+
+  const finishMicroAction = useCallback((ownerPetId: PetId, mood: PetState) => {
+    if (
+      petIdRef.current !== ownerPetId ||
+      stateRef.current !== mood ||
+      formPhaseRef.current !== "none" ||
+      isDraggingRef.current ||
+      !getPetAsset(getPetProfile(ownerPetId), mood).singleShot
+    ) {
+      return;
+    }
+    clearTimer(stateResetTimerRef);
+    setState((prev) => (prev === mood ? "idle" : prev));
+  }, []);
 
   // 仅在待机态排期微动作：进入其它状态（漫步 / 拖拽 / 睡眠 / 互动 / 形态过渡）立即停表
   useEffect(() => {
@@ -911,12 +927,16 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
             : mood;
         setState(appliedMood);
         if (!pixelMood && mood !== "idle" && mood !== "sleep") {
+          const asset = getPetAsset(getPetProfile(petIdRef.current), mood);
+          const duration = asset.singleShot
+            ? (asset.durationMs ?? 2_400) + MICRO_ACTION_VIDEO_TAIL_MS
+            : 2_400;
           stateResetTimerRef.current = window.setTimeout(() => {
             if (!isDraggingRef.current) {
               setState((prev) => (prev === mood ? "idle" : prev));
             }
             stateResetTimerRef.current = null;
-          }, 2400);
+          }, duration);
         }
       }
       showBubble(normalized);
@@ -974,6 +994,7 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
     wakeUp,
     sayLine,
     sayAmbientLine,
+    finishMicroAction,
     /** 形态：请求切换 / 开始过渡 / 过渡结束 / 中断 / 起飞 / 降落 */
     requestFormSwitch,
     beginFormTransition,

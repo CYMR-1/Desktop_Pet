@@ -10,13 +10,24 @@ export const AEMEATH_ASSET_BUNDLE: PetAssetBundle = {
     happy: { src: resolvePetAssetUrl("pets/aemeath/happy.webp"), alt: "爱弥斯开心" },
     sleep: { src: resolvePetAssetUrl("pets/aemeath/sleep.webp"), alt: "爱弥斯犯困" },
     angry: { src: resolvePetAssetUrl("pets/aemeath/angry.webp"), alt: "爱弥斯生气" },
-    yawn: { src: resolvePetAssetUrl("pets/aemeath/yawn.webm"), alt: "爱弥斯打哈欠", durationMs: 4_000 },
+    yawn: {
+      src: resolvePetAssetUrl("pets/aemeath/yawn.webm"),
+      alt: "爱弥斯打哈欠",
+      durationMs: 4_500,
+      singleShot: true,
+    },
     stretch: {
       src: resolvePetAssetUrl("pets/aemeath/stretch.webm"),
       alt: "爱弥斯伸懒腰",
-      durationMs: 4_000,
+      durationMs: 4_500,
+      singleShot: true,
     },
-    look: { src: resolvePetAssetUrl("pets/aemeath/look.webm"), alt: "爱弥斯张望", durationMs: 4_000 },
+    look: {
+      src: resolvePetAssetUrl("pets/aemeath/look.webm"),
+      alt: "爱弥斯张望",
+      durationMs: 4_000,
+      singleShot: true,
+    },
     // 摸头暂以开心表情作占位（后续可替换为专属 pat.webp，无需改代码）
     pat: { src: resolvePetAssetUrl("pets/aemeath/happy.webp"), alt: "爱弥斯被摸头" },
     // 停在左缘时播放原片（素材把角色画在画布左边缘），停在右缘时自动镜像。
@@ -49,12 +60,12 @@ export const AEMEATH_ASSET_BUNDLE: PetAssetBundle = {
   // 贴边停靠拆成四段交替播放：出现 → 常驻（随机穿插眨眼）→ 消失。
   // 素材画布统一为 720×826、角色贴左边缘绘制，因此四段共用 `edgeAnchor: "left"`；
   // 出现 / 眨眼 / 消失都是「只播一次并停在末帧」的动态 WebP（转换时用 `--loop 1`），
-  // 由状态机按 `durationMs` 计时切换，末帧与常驻姿态一致，切换时不会跳帧。
+  // 出现末帧、眨眼首尾帧和消失首帧直接复用常驻图。
   dockSegments: {
     appear: {
       src: resolvePetAssetUrl("pets/aemeath/dock-appear.webp"),
       alt: "爱弥斯贴边出现",
-      durationMs: 1_950,
+      durationMs: 1_980,
       edgeAnchor: "left",
     },
     stay: {
@@ -65,13 +76,13 @@ export const AEMEATH_ASSET_BUNDLE: PetAssetBundle = {
     blink: {
       src: resolvePetAssetUrl("pets/aemeath/dock-blink.webp"),
       alt: "爱弥斯贴边眨眼",
-      durationMs: 570,
+      durationMs: 561,
       edgeAnchor: "left",
     },
     vanish: {
       src: resolvePetAssetUrl("pets/aemeath/dock-vanish.webp"),
       alt: "爱弥斯贴边消失",
-      durationMs: 2_000,
+      durationMs: 1_980,
       edgeAnchor: "left",
     },
   },

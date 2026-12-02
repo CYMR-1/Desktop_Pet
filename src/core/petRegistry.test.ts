@@ -121,9 +121,9 @@ describe("贴边停靠分段素材", () => {
   });
 
   it("单次片段时长取素材声明值，常驻段不参与计时", () => {
-    expect(getDockPhaseDurationMs(aemeath, "appear")).toBe(1_950);
-    expect(getDockPhaseDurationMs(aemeath, "blink")).toBe(570);
-    expect(getDockPhaseDurationMs(aemeath, "vanish")).toBe(2_000);
+    expect(getDockPhaseDurationMs(aemeath, "appear")).toBe(1_980);
+    expect(getDockPhaseDurationMs(aemeath, "blink")).toBe(561);
+    expect(getDockPhaseDurationMs(aemeath, "vanish")).toBe(1_980);
     expect(getDockPhaseDurationMs(aemeath, "stay")).toBe(0);
   });
 

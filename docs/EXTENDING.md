@@ -101,7 +101,7 @@ src/assets/pets/example_pet/
 >
 > 静态图用 `--quality 90`（透明通道默认 100），动图用 `--quality 85` 并保留原帧率与无限循环；转换后删除原 PNG / GIF。帧数极多、体积仍偏大的循环动画可改用带 alpha 通道的 WebM（VP9 + `yuva420p`，由 `<video autoplay loop muted playsinline>` 播放，`PetSprite` 会按 `.webm` 扩展名自动切换渲染分支）。
 
-打哈欠、伸懒腰和张望等长版微动作可在角色资源包的对应条目填写 `durationMs`，让状态机按动画时长返回待机。爱弥斯的这三个动作使用 4 秒、24 FPS 的透明 WebM。贴边素材的原生裁切方向要与停靠时的镜像规则一致。
+打哈欠、伸懒腰和张望等长版微动作可在角色资源包的对应条目填写 `durationMs`。透明 WebM 可同时设置 `singleShot: true`，视频加载时显示待机图，播完后由 `ended` 事件切回待机。媒体报错时立即复位，事件未到达时按 `durationMs` 加 1 秒兜底。爱弥斯的三个动作均为 24 FPS，首尾与待机图对齐，打哈欠和伸懒腰各 4.5 秒，张望 4 秒。
 
 #### 贴边停靠的四段动作（可选增强）
 
@@ -109,14 +109,14 @@ src/assets/pets/example_pet/
 
 | 阶段 | 素材字段 | 播放时机 | 时长 |
 | --- | --- | --- | --- |
-| `appear` | `dockSegments.appear` | 漫步撞到边缘、刚进入停靠 | `durationMs`（1950 ms） |
+| `appear` | `dockSegments.appear` | 漫步撞到边缘、刚进入停靠 | `durationMs`（1980 ms） |
 | `stay` | `dockSegments.stay` | 出现播完后的常驻姿态，停留期间一直展示 | 不计时 |
-| `blink` | `dockSegments.blink` | 常驻期间随机 4–9 秒穿插一次眨眼 | `durationMs`（570 ms） |
-| `vanish` | `dockSegments.vanish` | 离开停靠（继续漫步）前缩回屏幕边缘 | `durationMs`（2000 ms） |
+| `blink` | `dockSegments.blink` | 常驻期间随机 4–9 秒穿插一次眨眼 | `durationMs`（561 ms） |
+| `vanish` | `dockSegments.vanish` | 离开停靠（继续漫步）前缩回屏幕边缘 | `durationMs`（1980 ms） |
 
 实现约定：
 
-- 三段一次性片段必须是**只播一次并停在末帧**的动态 WebP（转换脚本加 `--loop 1`）：`<img>` 无法上报播放结束，状态机按 `durationMs` 计时切换，计时略微滞后也只是停在末帧，不会「播完又从第一帧重播」。末帧要与 `stay` 姿态一致，切换阶段才看不出跳帧。
+- 三段一次性片段使用**只播一次并停在末帧**的动态 WebP（转换脚本加 `--loop 1`）。`<img>` 由状态机按 `durationMs` 计时切换。出现末帧、眨眼首尾帧和消失首帧与 `stay` 对齐，出现首帧和消失末帧对应完全退到屏幕外的姿态。
 - 源素材若没有逐帧时长（ANMF 里 `duration=0` 时浏览器会按 100 ms/帧兜底，动作被拉长近三倍），转换时用 `--fps 30` 按原帧率重排：
 
   ```powershell
@@ -124,7 +124,7 @@ src/assets/pets/example_pet/
       "素材/dock出现.webp" src/assets/pets/aemeath/dock-appear.webp --quality 85 --fps 30 --loop 1
   ```
 
-- 四段必须共用同一张画布尺寸与角色绘制位置（爱弥斯均为 720×826、角色贴左边缘），否则切换阶段时角色会跳位。贴边落位用的是**常驻段**的 alpha 轮廓——出现 / 消失的过渡帧只有贴着边缘的一条细边（实测出现首帧 15×90 像素），拿它贴边会把窗口放到错误位置。
+- 四段必须共用同一张画布尺寸与角色绘制位置（爱弥斯均为 720×826、角色贴左边缘）。贴边落位使用**常驻段**的 alpha 轮廓，分段模式关闭常驻摆动以保持交接位置一致。出现和消失的过渡帧可能只露出角色的一小部分。
 - 缺省回退顺序为「当前阶段 → 常驻段 → `assets.dock` → `idle`」，并且**没有登记某段就不播该段**：只放一张 `dock.webp` 的胡桃 / 奥黛塔直接进入常驻、离场也不播消失，行为与拆分前完全一致。
 - 镜像是 `edgeAnchor`：四段共用画布，只需在 `stay`（或 `assets.dock`）声明一次，由 `getDockEdgeAnchor` 读取；停左缘不镜像、停右缘镜像。
 

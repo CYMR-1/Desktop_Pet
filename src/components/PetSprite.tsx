@@ -1,5 +1,5 @@
 import { forwardRef, useMemo, type CSSProperties, type ReactNode } from "react";
-import { getPixelDisplayReference, resolveRenderAsset } from "../core/petRegistry";
+import { getPetAsset, getPixelDisplayReference, resolveRenderAsset } from "../core/petRegistry";
 import {
   PET_MEDIA_AREA,
   isNaturalMediaBox,
@@ -25,7 +25,7 @@ interface PetSpriteProps {
   lockedPosition?: boolean;
   /** 贴边停靠时靠住的一侧，用于播放对应方向的倚靠动画 */
   dockEdge?: "left" | "right" | null;
-  /** 单次播放片段（形态过渡）自然播完后回调，由状态机推进下一步 */
+  /** 单次播放片段自然播完后回调，由状态机推进下一步 */
   onSingleShotEnd?: () => void;
   /** 视频 / 图片加载或解码失败，由状态机兜底回到安全形态 */
   onMediaError?: () => void;
@@ -73,7 +73,7 @@ function renderImagePet(
   asset: PetAssetConfig,
   profile: PetProfile,
   flipped: boolean,
-  callbacks: { onSingleShotEnd?: () => void; onMediaError?: () => void }
+  callbacks: { onSingleShotEnd?: () => void; onMediaError?: () => void; poster?: string }
 ): ReactNode {
   const flippedClass = flipped ? "is-flipped" : "";
   const { style: mediaStyle, calibrated: hasCalibration } = buildMediaStyle(
@@ -91,9 +91,10 @@ function renderImagePet(
         crossOrigin="anonymous"
         style={mediaStyle}
         src={asset.src}
+        poster={callbacks.poster}
         aria-label={asset.alt}
         autoPlay
-        // 单次播放的过渡片段必须停在末帧，由 ended 事件驱动形态切换
+        // 单次播放片段停在末帧，由 ended 事件推进状态。
         loop={!asset.singleShot}
         muted
         playsInline
@@ -125,7 +126,7 @@ function renderPetVisual(
   asset: PetAssetConfig,
   profile: PetProfile,
   flipped: boolean,
-  callbacks: { onSingleShotEnd?: () => void; onMediaError?: () => void }
+  callbacks: { onSingleShotEnd?: () => void; onMediaError?: () => void; poster?: string }
 ): ReactNode {
   switch (profile.renderer) {
     case "spritesheet":
@@ -202,15 +203,19 @@ export const PetSprite = forwardRef<HTMLDivElement, PetSpriteProps>(
       state === "dock"
         ? `pet-dock-phase-${dockPhase} ${dockEdge ? `pet-dock-${dockEdge}` : ""}`
         : "";
+    const { appear, blink, vanish } = profile.dockSegments;
+    const segmentedDock = state === "dock" && Boolean(appear || blink || vanish);
+    const poster =
+      formPhase === "none" && asset.singleShot ? getPetAsset(profile, "idle").src : undefined;
     const mediaCallbacks = useMemo(
-      () => ({ onSingleShotEnd, onMediaError }),
-      [onSingleShotEnd, onMediaError]
+      () => ({ onSingleShotEnd, onMediaError, poster }),
+      [onSingleShotEnd, onMediaError, poster]
     );
 
     return (
       <div
         ref={ref}
-        className={`pet-hit-area pet-state-${state} ${dockClass} ${
+        className={`pet-hit-area pet-state-${state} ${dockClass} ${segmentedDock ? "pet-dock-segmented" : ""} ${
           lockedPosition ? "is-position-locked" : ""
         }`}
         onPointerDown={onPointerDown}

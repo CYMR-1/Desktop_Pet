@@ -331,6 +331,7 @@ export function App() {
     wakeUp,
     sayLine,
     sayAmbientLine,
+    finishMicroAction,
     requestFormSwitch,
     beginFormTransition,
     finishFormTransition,
@@ -2638,11 +2639,18 @@ export function App() {
         flipped={effectiveFlipped}
         lockedPosition={lockPosition}
         dockEdge={dockEdge}
-        // 过渡片段真正播完才切形态：令牌随片段一起传回，旧片段的迟到回调会被丢弃
-        onSingleShotEnd={() => finishFormTransition(formToken, true)}
+        onSingleShotEnd={() => {
+          if (formPhase !== "none") {
+            finishFormTransition(formToken, true);
+          } else {
+            finishMicroAction(petId, state);
+          }
+        }}
         onMediaError={() => {
           if (formPhase !== "none") {
             finishFormTransition(formToken, false);
+          } else {
+            finishMicroAction(petId, state);
           }
         }}
         onPointerDown={handlePetPointerDown}

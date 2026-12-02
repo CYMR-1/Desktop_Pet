@@ -476,7 +476,8 @@ html[data-window="pet"] .speech-bubble-capsule-actions {
   --dock-shift: 0px;
 }
 
-.pet-state-dock.pet-dock-phase-stay {
+/* 分段贴边直接衔接常驻帧，四段共用同一显示位置。 */
+.pet-state-dock.pet-dock-phase-stay:not(.pet-dock-segmented) {
   animation: pet-dock-settle 3.4s ease-in-out infinite;
 }
 
@@ -498,7 +499,7 @@ html[data-window="pet"] .speech-bubble-capsule-actions {
   --dock-shift: 0px;
 }
 
-:is(.pet-state-yawn, .pet-state-stretch, .pet-state-look, .pet-state-dock) > .pet-video {
+:is(.pet-state-yawn, .pet-state-stretch, .pet-state-look, .pet-state-dock) > .pet-video[loop] {
   translate: none;
   transition: none;
 }
