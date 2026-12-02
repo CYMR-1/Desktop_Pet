@@ -43,7 +43,7 @@ interface PetContextMenuProps {
 type MenuView = "main" | "pets";
 
 const MENU_ESTIMATED_WIDTH = 176;
-const MENU_ESTIMATED_HEIGHT = 332;
+const MENU_ESTIMATED_HEIGHT = 384;
 
 /** 以当前视口尺寸调用纯定位函数（视口尺寸只在浏览器环境可得） */
 function computeMenuPosition(

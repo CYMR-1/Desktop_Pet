@@ -92,6 +92,29 @@ describe("resolveMenuPosition", () => {
       makeInput().viewportHeight - makeInput().height - MENU_VIEWPORT_PADDING
     );
   });
+
+  it("404px 常态视口下 384px 主菜单可无滚动完整容纳并安全夹紧", () => {
+    // 窗口不因展开菜单而增高（恒定 404px）：无论右键点在宠物上沿还是下沿，
+    // 主菜单（384px）都完整落在 [8, 396] 内且不溢出
+    const base = makeInput({
+      width: 176,
+      height: 384,
+      viewportWidth: 452,
+      viewportHeight: 404,
+      panelSide: "right",
+      panelWidth: 192,
+      petRect: { left: 37, width: 186 },
+    });
+
+    const clickTop = resolveMenuPosition({ ...base, cursorY: 0 });
+    expect(clickTop.top).toBe(MENU_VIEWPORT_PADDING);
+    expect(clickTop.top + base.height).toBeLessThanOrEqual(base.viewportHeight - MENU_VIEWPORT_PADDING);
+
+    const clickPetBody = resolveMenuPosition({ ...base, cursorY: 260 });
+    expect(clickPetBody.top).toBe(404 - 384 - MENU_VIEWPORT_PADDING);
+    expect(clickPetBody.top + base.height).toBe(404 - MENU_VIEWPORT_PADDING);
+    expect(clickPetBody.left).toBe(37 + 186 + MENU_PET_GAP);
+  });
 });
 
 describe("clampMenuPosition", () => {

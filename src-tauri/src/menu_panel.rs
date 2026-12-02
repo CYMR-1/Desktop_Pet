@@ -1,7 +1,9 @@
 //! 右键菜单净空与展开
 //!
-//! 菜单不能盖住角色：展开时需要在角色旁边为窗口长出一块专属净空，窗口变宽/变高，
-//! 收起时再还原。这里集中处理「往哪一侧长、长多少、什么时候收」，
+//! 菜单不能盖住角色：展开时仅在角色旁边的**水平方向**为窗口长出一块专属净空，
+//! 收起时再还原；窗口高度与纵坐标全程保持不变（常态最小高度已覆盖完整主菜单），
+//! 从根源避免 Win32 向上扩高与 WebView2 异步重排之间的上下闪烁。
+//! 这里集中处理「往哪一侧长、长多少、什么时候收」，
 //! 避免同一套净空计算散落在命令、事件回调与尺寸回收逻辑里。
 //!
 //! 两条硬性约束：
@@ -14,8 +16,7 @@ use tauri::{AppHandle, Manager, State, WebviewWindow};
 use crate::window_math::MenuPanelSide;
 use crate::{
     apply_main_window_scale, compute_main_window_logical_size, ensure_window_label,
-    refresh_main_window_no_activate, PetWindowState, MENU_PANEL_EDGE_MARGIN,
-    MENU_PANEL_MIN_HEIGHT, MENU_PANEL_WIDTH,
+    refresh_main_window_no_activate, PetWindowState, MENU_PANEL_EDGE_MARGIN, MENU_PANEL_WIDTH,
 };
 
 /// 右键菜单展开布局（返回给前端）
@@ -55,15 +56,10 @@ pub struct ContextMenuPlacement {
 
 /// 按当前显示器工作区的可用空间决定菜单面板展开侧（优先右侧，其次左侧）
 ///
-/// 同时计算窗口需要补到的高度：菜单约 370 逻辑像素高，而常态窗口只有 330，
-/// 因此需要在窗口上方（底边固定，向上生长）补出差额；补多少受「窗口上方到工作区顶部」
-/// 的可用空间限制，放不下的部分由菜单自身滚动兜底，绝不把角色顶出屏幕。
-pub(crate) fn resolve_menu_panel_layout(
-    window: &WebviewWindow,
-    pet_scale: f64,
-) -> (MenuPanelSide, f64, f64) {
+/// 只在水平方向申请净空，不改动窗口高度与顶边坐标，避免开/关右键菜单时宠物上下闪烁。
+pub(crate) fn resolve_menu_panel_layout(window: &WebviewWindow) -> (MenuPanelSide, f64) {
     let (Ok(pos), Ok(size)) = (window.outer_position(), window.outer_size()) else {
-        return (MenuPanelSide::None, 0.0, 0.0);
+        return (MenuPanelSide::None, 0.0);
     };
     let monitor = window
         .current_monitor()
@@ -71,21 +67,13 @@ pub(crate) fn resolve_menu_panel_layout(
         .flatten()
         .or_else(|| window.primary_monitor().ok().flatten());
     let Some(monitor) = monitor else {
-        return (MenuPanelSide::None, 0.0, 0.0);
+        return (MenuPanelSide::None, 0.0);
     };
 
-    // 这里有两套完全无关的「缩放」，绝不能混用：
-    // - `pet_scale`：角色视觉缩放（0.2–1.8），只影响窗口的逻辑尺寸；
-    // - `dpi`：显示器缩放因子，负责物理像素 ↔ 逻辑像素换算。
-    // 工作区与窗口位置都是物理像素，因此比较空间必须用 dpi 折算。
+    // 工作区与窗口位置均为物理像素，比较可用横向空间需按显示器 DPI 折算逻辑净空。
     let dpi_scale = window.scale_factor().unwrap_or(1.0);
     let safe_dpi = if dpi_scale.is_finite() && dpi_scale > 0.0 {
         dpi_scale
-    } else {
-        1.0
-    };
-    let safe_pet_scale = if pet_scale.is_finite() && pet_scale > 0.0 {
-        pet_scale
     } else {
         1.0
     };
@@ -94,7 +82,6 @@ pub(crate) fn resolve_menu_panel_layout(
 
     let area = monitor.work_area();
     let work_left = i64::from(area.position.x);
-    let work_top = i64::from(area.position.y);
     let work_right = work_left + i64::from(area.size.width);
     let window_left = i64::from(pos.x);
     let window_right = window_left + i64::from(size.width);
@@ -109,16 +96,10 @@ pub(crate) fn resolve_menu_panel_layout(
         MenuPanelSide::None
     };
     if side == MenuPanelSide::None {
-        return (MenuPanelSide::None, 0.0, 0.0);
+        return (MenuPanelSide::None, 0.0);
     }
 
-    // 高度：常态窗口高度与菜单下限的差额，最多补到「窗口上方可用空间」为止
-    let normal_height = compute_main_window_logical_size(safe_pet_scale, false, 0.0, 0.0).1;
-    let deficit = (MENU_PANEL_MIN_HEIGHT - normal_height).max(0.0);
-    let room_above = (i64::from(pos.y) - work_top - margin_px).max(0) as f64 / safe_dpi;
-    let min_height = normal_height + deficit.min(room_above);
-
-    (side, MENU_PANEL_WIDTH, min_height)
+    (side, MENU_PANEL_WIDTH)
 }
 
 /// 收起右键菜单面板并把窗口尺寸还原（失焦 / 隐藏等被动关闭路径共用）
@@ -126,7 +107,7 @@ pub(crate) fn resolve_menu_panel_layout(
 /// 返回是否实际执行了一次尺寸回收（调用方可据此避免重复 apply）。
 pub(crate) fn collapse_menu_panel(app: &AppHandle, window: &WebviewWindow) -> bool {
     let state = app.state::<PetWindowState>();
-    let (panel_side, panel_width, panel_min_height, menu_open, scale, bubble_chat_open) = {
+    let (panel_side, panel_width, menu_open, scale, bubble_chat_open) = {
         let guard = match state.inner.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
@@ -134,14 +115,13 @@ pub(crate) fn collapse_menu_panel(app: &AppHandle, window: &WebviewWindow) -> bo
         (
             guard.menu_panel_side,
             guard.menu_panel_width,
-            guard.menu_panel_min_height,
             guard.menu_open,
             guard.settings.scale,
             guard.bubble_chat_open,
         )
     };
 
-    if !menu_open && panel_width <= 0.0 && panel_min_height <= 0.0 {
+    if !menu_open && panel_width <= 0.0 {
         return false;
     }
 
@@ -155,7 +135,6 @@ pub(crate) fn collapse_menu_panel(app: &AppHandle, window: &WebviewWindow) -> bo
         };
         guard.menu_open = false;
         guard.menu_panel_width = 0.0;
-        guard.menu_panel_min_height = 0.0;
     }
 
     if panel_side == MenuPanelSide::None || panel_width <= 0.0 {
@@ -181,7 +160,6 @@ pub(crate) fn collapse_menu_panel(app: &AppHandle, window: &WebviewWindow) -> bo
     } else {
         guard.menu_panel_side = panel_side;
         guard.menu_panel_width = panel_width;
-        guard.menu_panel_min_height = panel_min_height;
     }
     restored
 }
@@ -201,8 +179,8 @@ pub(crate) fn get_context_menu_placement(
         (guard.settings.scale, guard.bubble_chat_open)
     };
 
-    let (side, panel_width, _min_height) = resolve_menu_panel_layout(&window, scale);
-    let nominal_width = compute_main_window_logical_size(scale, bubble_chat_open, 0.0, 0.0).0;
+    let (side, panel_width) = resolve_menu_panel_layout(&window);
+    let nominal_width = compute_main_window_logical_size(scale, bubble_chat_open, 0.0).0;
 
     Ok(ContextMenuPlacement {
         side: side.as_str().to_string(),
@@ -235,7 +213,7 @@ pub(crate) fn set_context_menu_open(
     };
 
     let layout = if open {
-        let (side, panel_width, panel_min_height) = resolve_menu_panel_layout(&window, scale);
+        let (side, panel_width) = resolve_menu_panel_layout(&window);
         if side != prev_side || (panel_width - prev_width).abs() > f64::EPSILON {
             {
                 let mut guard = match state.inner.lock() {
@@ -244,7 +222,6 @@ pub(crate) fn set_context_menu_open(
                 };
                 guard.menu_panel_side = side;
                 guard.menu_panel_width = panel_width;
-                guard.menu_panel_min_height = panel_min_height;
             }
             apply_main_window_scale(&window, scale, bubble_chat_open);
         }

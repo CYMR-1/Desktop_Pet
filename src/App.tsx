@@ -227,6 +227,13 @@ export function App() {
    * 表现为「菜单压住角色或被裁切」且无法自愈。异步回调只允许按这个**最新意图**收尾。
    */
   const menuOpenDesiredRef = useRef(false);
+  /**
+   * 正在进行中的「气泡聊天展开/收起」后端同步 Promise
+   *
+   * 气泡聊天展开时直接右键宠物会同时触发收起气泡与展开菜单；菜单侧先等待气泡收起完成
+   * 再查询摆放预案与扩窗，避免两次 resize 并发或读到旧的 nominalWidth（280 而非 260）。
+   */
+  const pendingBubbleSyncRef = useRef<Promise<void> | null>(null);
 
   /**
    * 把「右键菜单让位规则」写入舞台内联样式
@@ -1246,23 +1253,31 @@ export function App() {
     let rafId: number | null = null;
     let fallbackTimer: number | null = null;
 
-    void setBubbleChatOpenRemote(bubbleChatOpen).finally(() => {
-      if (cancelled) {
-        return;
-      }
-      rafId = window.requestAnimationFrame(() => {
-        rafId = null;
-        if (!cancelled) {
-          syncInteractiveRects();
+    const syncPromise = setBubbleChatOpenRemote(bubbleChatOpen)
+      .catch(() => {
+        // 同步失败时仍走兜底热区重算，不阻断后续右键菜单串行等待
+      })
+      .finally(() => {
+        if (pendingBubbleSyncRef.current === syncPromise) {
+          pendingBubbleSyncRef.current = null;
         }
+        if (cancelled) {
+          return;
+        }
+        rafId = window.requestAnimationFrame(() => {
+          rafId = null;
+          if (!cancelled) {
+            syncInteractiveRects();
+          }
+        });
+        fallbackTimer = window.setTimeout(() => {
+          fallbackTimer = null;
+          if (!cancelled) {
+            syncInteractiveRects();
+          }
+        }, 80);
       });
-      fallbackTimer = window.setTimeout(() => {
-        fallbackTimer = null;
-        if (!cancelled) {
-          syncInteractiveRects();
-        }
-      }, 80);
-    });
+    pendingBubbleSyncRef.current = syncPromise;
 
     return () => {
       cancelled = true;
@@ -1856,6 +1871,14 @@ export function App() {
     // 4) 最后渲染菜单（此时净空已经存在，菜单不会先出现再跳位或被裁切）。
     void (async () => {
       try {
+        // 若气泡聊天刚刚触发收起，先等后端把窗口缩回常态宽度再查预案与展开菜单，避免竞态
+        const pendingBubbleSync = pendingBubbleSyncRef.current;
+        if (pendingBubbleSync) {
+          await pendingBubbleSync;
+          if (disposed || !menuOpenDesiredRef.current) {
+            return;
+          }
+        }
         const placement = await getContextMenuPlacement();
         if (disposed || !menuOpenDesiredRef.current) {
           return;

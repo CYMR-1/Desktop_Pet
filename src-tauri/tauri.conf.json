@@ -15,7 +15,7 @@
         "label": "main",
         "title": "Desktop Pet",
         "width": 260,
-        "height": 330,
+        "height": 404,
         "resizable": false,
         "decorations": false,
         "transparent": true,
