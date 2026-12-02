@@ -3,8 +3,8 @@
  * CDP 端到端验证脚本（零第三方依赖）
  *
  * 两路用途：
- * 1. 无头浏览器 + 本地 Vite：验证浏览器预览模式下的界面（设置页九个分区、专属功能分区显隐、
- *    开关写入 localStorage）；
+ * 1. 无头浏览器 + 本地 Vite：验证浏览器预览模式下的界面（Studio 6+1 设置分区、全局快速搜索、
+ *    旧深链别名兼容、窄屏侧边栏布局、专属功能分区显隐、开关写入 localStorage）；
  * 2. 真机 + WebView2 远程调试：连接真实 Tauri WebView，验证真实运行时与后端闸门
  *    （目录版本、查看屏幕授权、角色专属设置归属）。
  *
@@ -35,46 +35,110 @@ class Cdp {
     this.ws = ws;
     this.nextId = 1;
     this.pending = new Map();
+    this.eventWaiters = new Set();
     this.listeners = [];
+    this.closedError = null;
+
+    const failAll = (error) => {
+      if (!this.closedError) {
+        this.closedError = error;
+      }
+      for (const entry of this.pending.values()) {
+        clearTimeout(entry.timer);
+        entry.reject(this.closedError);
+      }
+      this.pending.clear();
+      for (const waiter of this.eventWaiters) {
+        waiter.fail(this.closedError);
+      }
+      this.eventWaiters.clear();
+    };
+
     ws.addEventListener("message", (event) => {
       const msg = JSON.parse(event.data);
       if (msg.id && this.pending.has(msg.id)) {
-        const { resolve, reject } = this.pending.get(msg.id);
+        const entry = this.pending.get(msg.id);
+        clearTimeout(entry.timer);
         this.pending.delete(msg.id);
-        if (msg.error) reject(new Error(`${msg.error.message} (${JSON.stringify(msg.error.data ?? "")})`));
-        else resolve(msg.result);
+        if (msg.error) entry.reject(new Error(`${msg.error.message} (${JSON.stringify(msg.error.data ?? "")})`));
+        else entry.resolve(msg.result);
         return;
       }
       for (const fn of this.listeners) fn(msg);
     });
+
+    ws.addEventListener("close", (event) => {
+      const reason = event.reason ? `: ${event.reason}` : "";
+      failAll(new Error(`CDP WebSocket 已关闭 (code=${event.code}${reason})`));
+    });
+
+    ws.addEventListener("error", () => {
+      failAll(new Error("CDP WebSocket 发生连接错误"));
+    });
   }
 
   send(method, params = {}, sessionId = undefined) {
+    if (this.closedError) {
+      return Promise.reject(this.closedError);
+    }
+    if (this.ws.readyState !== WebSocket.OPEN) {
+      return Promise.reject(new Error(`CDP WebSocket 未处于打开状态: ${method}`));
+    }
     const id = this.nextId++;
     const payload = { id, method, params };
     if (sessionId) payload.sessionId = sessionId;
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
-      this.ws.send(JSON.stringify(payload));
-      setTimeout(() => {
+      const timer = setTimeout(() => {
         if (this.pending.has(id)) {
           this.pending.delete(id);
           reject(new Error(`CDP 超时: ${method}`));
         }
       }, 30_000);
+      this.pending.set(id, { resolve, reject, timer });
+      try {
+        this.ws.send(JSON.stringify(payload));
+      } catch (error) {
+        clearTimeout(timer);
+        this.pending.delete(id);
+        reject(error);
+      }
     });
   }
 
   waitForEvent(method, sessionId, timeoutMs = 20_000) {
+    if (this.closedError) {
+      return Promise.reject(this.closedError);
+    }
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error(`等待事件超时: ${method}`)), timeoutMs);
+      let settled = false;
+      const cleanup = () => {
+        clearTimeout(timer);
+        this.listeners = this.listeners.filter((item) => item !== fn);
+        this.eventWaiters.delete(waiter);
+      };
+      const waiter = {
+        fail: (error) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reject(error);
+        },
+      };
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(new Error(`等待事件超时: ${method}`));
+      }, timeoutMs);
       const fn = (msg) => {
         if (msg.method === method && (!sessionId || msg.sessionId === sessionId)) {
-          clearTimeout(timer);
-          this.listeners = this.listeners.filter((item) => item !== fn);
+          if (settled) return;
+          settled = true;
+          cleanup();
           resolve(msg.params);
         }
       };
+      this.eventWaiters.add(waiter);
       this.listeners.push(fn);
     });
   }
@@ -103,8 +167,14 @@ async function listPageTargets(port) {
 
 const results = [];
 function check(name, ok, detail = "") {
-  results.push({ name, ok: Boolean(ok), detail: String(detail).slice(0, 400) });
+  const status = ok ? "pass" : "fail";
+  results.push({ name, status, ok: Boolean(ok), skipped: false, detail: String(detail).slice(0, 400) });
   console.log(`${ok ? "PASS" : "FAIL"}  ${name}${detail ? `  —  ${String(detail).slice(0, 200)}` : ""}`);
+}
+
+function skip(name, reason = "") {
+  results.push({ name, status: "skip", ok: true, skipped: true, detail: String(reason).slice(0, 400) });
+  console.log(`SKIP  ${name}${reason ? `  —  ${reason}` : ""}`);
 }
 
 async function evaluate(cdp, sessionId, expression) {
@@ -136,61 +206,85 @@ async function waitFor(cdp, sessionId, expression, timeoutMs = 20_000, label = e
 
 /* ------------------------------ 场景实现 ------------------------------ */
 
-/** 浏览器预览模式：设置窗口 */
+const STUDIO_COMMON_SECTIONS = [
+  { section: "pets", label: "角色库" },
+  { section: "appearance", label: "外观与窗口" },
+  { section: "behavior", label: "行为与互动" },
+  { section: "llm", label: "AI 与人设" },
+  { section: "shortcuts", label: "快捷键" },
+  { section: "general", label: "通用与维护" },
+];
+
+async function readSettingsNavItems(cdp, sessionId) {
+  return evaluate(
+    cdp,
+    sessionId,
+    `Array.from(document.querySelectorAll('.settings-nav-item')).map(el => ({
+      section: el.getAttribute('data-section') || '',
+      label: (el.querySelector('.settings-nav-label')?.textContent ?? el.textContent ?? '').trim(),
+    }))`
+  );
+}
+
+async function clickSettingsNavBySection(cdp, sessionId, section) {
+  const ok = await evaluate(
+    cdp,
+    sessionId,
+    `(() => {
+      const btn = document.querySelector('.settings-nav-item[data-section="' + CSS.escape(${JSON.stringify(section)}) + '"]');
+      if (!btn) return false;
+      btn.click();
+      return true;
+    })()`
+  );
+  if (!ok) throw new Error(`找不到分区: ${section}`);
+  await new Promise((r) => setTimeout(r, 250));
+}
+
+function buildSettingsSectionUrl(baseUrl, section) {
+  const next = new URL(baseUrl);
+  next.searchParams.set("window", "settings");
+  next.searchParams.set("section", section);
+  return next.toString();
+}
+
+/** 浏览器预览模式：设置窗口（新版 Studio 6+1 架构） */
 async function scenarioSettingsPreview(cdp, sessionId) {
   await waitFor(cdp, sessionId, `!!document.querySelector('.settings-shell')`, 25_000, ".settings-shell");
   check("设置窗口外壳渲染", true);
 
-  const navLabels = await evaluate(
-    cdp,
-    sessionId,
-    `Array.from(document.querySelectorAll('.settings-nav-item')).map(el => el.textContent.trim())`
+  const navItems = await readSettingsNavItems(cdp, sessionId);
+  check(
+    "侧边栏公共分区数量 ≥ 6",
+    navItems.length >= 6,
+    navItems.map((n) => `${n.section}(${n.label})`).join(" / ")
   );
-  check("侧边栏分区数量 ≥ 8", navLabels.length >= 8, navLabels.join(" / "));
-  for (const label of ["常规", "角色库", "外观", "窗口", "行为与互动", "快捷键", "AI 对话", "关于与维护"]) {
-    check(`分区存在：${label}`, navLabels.includes(label));
+  for (const item of STUDIO_COMMON_SECTIONS) {
+    check(
+      `分区存在：${item.label} [${item.section}]`,
+      navItems.some((n) => n.section === item.section && n.label === item.label)
+    );
   }
   // 预览模式默认角色为目录默认角色（爱弥斯），因此专属分区应出现
-  check("专属分区「像素形态」可见（默认角色声明了该功能）", navLabels.includes("像素形态"), navLabels.join("/"));
+  check(
+    "专属分区「像素形态」可见（默认角色声明了该功能）",
+    navItems.some((n) => n.section === "feature:pixel-form" && n.label === "像素形态"),
+    navItems.map((n) => `${n.section}(${n.label})`).join("/")
+  );
 
-  const navClick = async (label) => {
-    const ok = await evaluate(
-      cdp,
-      sessionId,
-      `(() => {
-        const btn = Array.from(document.querySelectorAll('.settings-nav-item'))
-          .find(el => el.textContent.trim() === ${JSON.stringify(label)});
-        if (!btn) return false;
-        btn.click();
-        return true;
-      })()`
-    );
-    if (!ok) throw new Error(`找不到分区: ${label}`);
-    await new Promise((r) => setTimeout(r, 250));
-  };
-
-  // 逐一分区渲染
-  for (const label of ["常规", "外观", "窗口", "行为与互动", "快捷键", "AI 对话", "关于与维护"]) {
-    await navClick(label);
+  // 逐一点击 6 个公共分区并断言可渲染
+  for (const item of STUDIO_COMMON_SECTIONS) {
+    await clickSettingsNavBySection(cdp, sessionId, item.section);
     const rendered = await evaluate(
       cdp,
       sessionId,
-      `!!document.querySelector('.settings-content .settings-section, .settings-content .settings-field-row, .settings-content form, .settings-content .settings-title')`
+      `!!document.querySelector('.settings-content .settings-group, .settings-content .pet-gallery, .settings-content form')`
     );
-    check(`分区可渲染：${label}`, rendered);
+    check(`分区可渲染：${item.label}`, rendered);
   }
 
-  // 角色库分区（PetGallery）
-  await navClick("角色库");
-  const gallery = await evaluate(
-    cdp,
-    sessionId,
-    `!!document.querySelector('.settings-content') && document.querySelectorAll('.settings-content img').length >= 0`
-  );
-  check("分区可渲染：角色库", gallery);
-
   // 专属功能分区与开关写入 localStorage
-  await navClick("像素形态");
+  await clickSettingsNavBySection(cdp, sessionId, "feature:pixel-form");
   await waitFor(cdp, sessionId, `!!document.querySelector('.settings-feature-banner')`, 10_000, ".settings-feature-banner");
   const switchCount = await evaluate(
     cdp,
@@ -237,30 +331,136 @@ async function scenarioSettingsPreview(cdp, sessionId) {
     Boolean(nestedAfter && nestedAfter[petId] && nestedAfter[petId]["pixel-form"]),
     JSON.stringify(nestedAfter)
   );
+
+  // 全局快速搜索弹窗：点击 .sidebar-search-btn → 输入「穿透」→ 命中并直达 appearance / passthrough-locked
+  await evaluate(cdp, sessionId, `document.querySelector('.sidebar-search-btn')?.click()`);
+  await waitFor(cdp, sessionId, `!!document.querySelector('.settings-search-modal .settings-search-input')`, 10_000, ".settings-search-input");
+  await evaluate(cdp, sessionId, `document.querySelector('.settings-search-input')?.focus()`);
+  await cdp.send("Input.insertText", { text: "穿透" }, sessionId);
+  await waitFor(
+    cdp,
+    sessionId,
+    `Array.from(document.querySelectorAll('.settings-search-item')).some(el => (el.textContent || '').includes('锁定鼠标穿透'))`,
+    10_000,
+    "搜索结果含锁定鼠标穿透"
+  );
+  const searchJumpClicked = await evaluate(
+    cdp,
+    sessionId,
+    `(() => {
+      const target = Array.from(document.querySelectorAll('.settings-search-item'))
+        .find(el => (el.textContent || '').includes('锁定鼠标穿透'));
+      if (!target) return false;
+      target.click();
+      return true;
+    })()`
+  );
+  check("全局搜索输入「穿透」命中锁定鼠标穿透", searchJumpClicked);
+  await waitFor(cdp, sessionId, `!document.querySelector('.settings-search-modal')`, 10_000, "搜索弹窗关闭");
+  const jumpedState = await evaluate(
+    cdp,
+    sessionId,
+    `({
+      activeSection: document.querySelector('.settings-nav-item.is-active')?.getAttribute('data-section') ?? null,
+      hasTargetRow: !!document.querySelector('.settings-content [data-setting-id="passthrough-locked"]'),
+    })`
+  );
+  check(
+    "搜索跳转至 appearance 并定位到 passthrough-locked",
+    jumpedState?.activeSection === "appearance" && jumpedState?.hasTargetRow === true,
+    JSON.stringify(jumpedState)
+  );
+
+  // 窄屏 660×480 下侧边栏与底部关闭按钮不被裁切，且 .settings-nav 独立滚动
+  await cdp.send(
+    "Emulation.setDeviceMetricsOverride",
+    { width: 660, height: 480, deviceScaleFactor: 1, mobile: false },
+    sessionId
+  );
+  await new Promise((r) => setTimeout(r, 200));
+  const narrowLayout = await evaluate(
+    cdp,
+    sessionId,
+    `(() => {
+      const sidebar = document.querySelector('.settings-sidebar');
+      const nav = document.querySelector('.settings-nav');
+      const footer = document.querySelector('.sidebar-footer');
+      const closeBtn = document.querySelector('.sidebar-footer .settings-btn');
+      if (!sidebar || !nav || !footer || !closeBtn) return null;
+      const sidebarRect = sidebar.getBoundingClientRect();
+      const navRect = nav.getBoundingClientRect();
+      const footerRect = footer.getBoundingClientRect();
+      const closeBtnRect = closeBtn.getBoundingClientRect();
+      const navOverflowY = getComputedStyle(nav).overflowY;
+      return {
+        sidebarBottom: sidebarRect.bottom,
+        navBottom: navRect.bottom,
+        footerTop: footerRect.top,
+        footerBottom: footerRect.bottom,
+        closeBtnBottom: closeBtnRect.bottom,
+        closeBtnHeight: closeBtnRect.height,
+        navOverflowY,
+      };
+    })()`
+  );
+  await cdp.send("Emulation.clearDeviceMetricsOverride", {}, sessionId);
+  check(
+    "窄屏 660×480 下侧栏底部关闭按钮完整可见且导航独立滚动",
+    Boolean(
+      narrowLayout &&
+        narrowLayout.sidebarBottom <= 480.5 &&
+        narrowLayout.footerBottom <= 480.5 &&
+        narrowLayout.closeBtnBottom <= 480.5 &&
+        narrowLayout.closeBtnHeight > 0 &&
+        (narrowLayout.navOverflowY === "auto" || narrowLayout.navOverflowY === "scroll") &&
+        narrowLayout.navBottom <= narrowLayout.footerTop + 1
+    ),
+    JSON.stringify(narrowLayout)
+  );
+
+  // 旧深链别名兼容：section=window -> appearance + [data-focus-group="window"]
+  await cdp.send("Page.navigate", { url: buildSettingsSectionUrl(url, "window") }, sessionId);
+  await waitFor(cdp, sessionId, `!!document.querySelector('.settings-shell')`, 20_000, "window 别名跳转");
+  const windowAlias = await evaluate(
+    cdp,
+    sessionId,
+    `({
+      activeSection: document.querySelector('.settings-nav-item.is-active')?.getAttribute('data-section') ?? null,
+      hasFocusGroup: !!document.querySelector('.settings-content [data-focus-group="window"]'),
+    })`
+  );
+  check(
+    "旧深链兼容：section=window 映射至 appearance 且存在 focusGroup=window",
+    windowAlias?.activeSection === "appearance" && windowAlias?.hasFocusGroup === true,
+    JSON.stringify(windowAlias)
+  );
+
+  // 旧深链别名兼容：section=about -> general + [data-focus-group="maintenance"]
+  await cdp.send("Page.navigate", { url: buildSettingsSectionUrl(url, "about") }, sessionId);
+  await waitFor(cdp, sessionId, `!!document.querySelector('.settings-shell')`, 20_000, "about 别名跳转");
+  const aboutAlias = await evaluate(
+    cdp,
+    sessionId,
+    `({
+      activeSection: document.querySelector('.settings-nav-item.is-active')?.getAttribute('data-section') ?? null,
+      hasFocusGroup: !!document.querySelector('.settings-content [data-focus-group="maintenance"]'),
+    })`
+  );
+  check(
+    "旧深链兼容：section=about 映射至 general 且存在 focusGroup=maintenance",
+    aboutAlias?.activeSection === "general" && aboutAlias?.hasFocusGroup === true,
+    JSON.stringify(aboutAlias)
+  );
 }
 
 /** 浏览器预览模式：角色专属设置的隔离闭环（改 → 切角色 → 分区消失 → 切回恢复） */
 async function scenarioFeatureIsolation(cdp, sessionId) {
   await waitFor(cdp, sessionId, `!!document.querySelector('.settings-shell')`, 25_000, ".settings-shell");
 
-  const navLabels = () =>
-    evaluate(cdp, sessionId, `Array.from(document.querySelectorAll('.settings-nav-item')).map(el => el.textContent.trim())`);
-  const clickNav = async (label) => {
-    const ok = await evaluate(
-      cdp,
-      sessionId,
-      `(() => {
-        const btn = Array.from(document.querySelectorAll('.settings-nav-item')).find(el => el.textContent.trim() === ${JSON.stringify(label)});
-        if (!btn) return false;
-        btn.click();
-        return true;
-      })()`
-    );
-    if (!ok) throw new Error(`找不到分区: ${label}`);
-    await new Promise((r) => setTimeout(r, 250));
-  };
+  const getNavItems = () => readSettingsNavItems(cdp, sessionId);
+  const clickNav = (section) => clickSettingsNavBySection(cdp, sessionId, section);
   const choosePet = async (name) => {
-    await clickNav("角色库");
+    await clickNav("pets");
     const ok = await evaluate(
       cdp,
       sessionId,
@@ -283,10 +483,15 @@ async function scenarioFeatureIsolation(cdp, sessionId) {
     );
 
   // 1. 默认角色（爱弥斯）应看到专属分区
-  check("初始角色可见专属分区", (await navLabels()).includes("像素形态"));
+  const initialNav = await getNavItems();
+  check(
+    "初始角色可见专属分区",
+    initialNav.some((n) => n.section === "feature:pixel-form" && n.label === "像素形态"),
+    initialNav.map((n) => `${n.section}(${n.label})`).join("/")
+  );
 
   // 2. 在专属分区里关掉自动变身
-  await clickNav("像素形态");
+  await clickNav("feature:pixel-form");
   await waitFor(cdp, sessionId, `!!document.querySelector('.settings-feature-banner')`, 10_000, "banner");
   await evaluate(cdp, sessionId, `(() => { document.querySelectorAll('.settings-content .settings-switch')[0].click(); return true; })()`);
   await new Promise((r) => setTimeout(r, 700));
@@ -300,8 +505,12 @@ async function scenarioFeatureIsolation(cdp, sessionId) {
 
   // 3. 切到胡桃：分区必须消失
   await choosePet("胡桃");
-  const hutaoNav = await navLabels();
-  check("切到胡桃后专属分区消失", !hutaoNav.includes("像素形态"), hutaoNav.join("/"));
+  const hutaoNav = await getNavItems();
+  check(
+    "切到胡桃后专属分区消失",
+    !hutaoNav.some((n) => n.section === "feature:pixel-form" || n.label === "像素形态"),
+    hutaoNav.map((n) => `${n.section}(${n.label})`).join("/")
+  );
   const storeHutao = await readStore();
   check("切角后 petId=胡桃", storeHutao?.petId === "hutao", String(storeHutao?.petId));
   check(
@@ -322,9 +531,13 @@ async function scenarioFeatureIsolation(cdp, sessionId) {
 
   // 4. 切回爱弥斯：分区回来且取值仍是刚才改过的
   await choosePet("爱弥斯");
-  const backNav = await navLabels();
-  check("切回爱弥斯后专属分区恢复", backNav.includes("像素形态"), backNav.join("/"));
-  await clickNav("像素形态");
+  const backNav = await getNavItems();
+  check(
+    "切回爱弥斯后专属分区恢复",
+    backNav.some((n) => n.section === "feature:pixel-form" && n.label === "像素形态"),
+    backNav.map((n) => `${n.section}(${n.label})`).join("/")
+  );
+  await clickNav("feature:pixel-form");
   const firstSwitchChecked = await evaluate(
     cdp,
     sessionId,
@@ -440,11 +653,9 @@ async function scenarioRealRuntime(browser, sessionId, port) {
   const opened = await invokeOn(sessionId, "open_settings_window", { section: "feature:pixel-form" });
   if (!opened.ok) {
     const reason = String(opened.error ?? "");
-    const skip = { name: "设置窗口专属断言（归属校验）", ok: true, detail: "" };
-    results.push({ ...skip, detail: "" });
-    console.log(
-      `SKIP  设置窗口专属断言  —  远程调试下 WebView2 拒绝创建第二个 WebView（${reason.slice(0, 80)}…）；` +
-        "该部分由 Rust 单测 pet_feature_patch_* 覆盖"
+    skip(
+      "设置窗口专属断言（归属校验）",
+      `远程调试下 WebView2 拒绝创建第二个 WebView（${reason.slice(0, 80)}…）；该部分由 Rust 单测 pet_feature_patch_* 覆盖`
     );
     return { current };
   }
@@ -469,14 +680,22 @@ async function scenarioRealRuntime(browser, sessionId, port) {
   await waitFor(browser, settingsSession, `!!window.__TAURI_INTERNALS__`, 20_000, "设置窗口 IPC");
 
   // 可见分区（直达 feature:pixel-form 应被收窄或放行，取决于当前角色）
-  const navLabels = await waitFor(
+  const navItems = await waitFor(
     browser,
     settingsSession,
-    `(() => { const n = Array.from(document.querySelectorAll('.settings-nav-item')).map(e => e.textContent.trim()); return n.length >= 8 ? n : null; })()`,
+    `(() => {
+      const n = Array.from(document.querySelectorAll('.settings-nav-item')).map(e => ({
+        section: e.getAttribute('data-section') || '',
+        label: (e.querySelector('.settings-nav-label')?.textContent ?? e.textContent ?? '').trim(),
+      }));
+      return n.length >= 6 ? n : null;
+    })()`,
     20_000,
     "设置页导航"
   );
-  const hasFeatureSection = navLabels.includes("像素形态");
+  const hasFeatureSection = navItems.some(
+    (item) => item.section === "feature:pixel-form" || item.label === "像素形态"
+  );
   const petIsAemeath = current?.petId === "aemeath";
   check(
     "设置页分区可见性与当前角色一致",
@@ -570,8 +789,12 @@ async function main() {
   else if (scenario === "real-runtime") await scenarioRealRuntime(browser, sessionId, port);
   else throw new Error(`未知场景: ${scenario}`);
 
-  const failed = results.filter((r) => !r.ok);
-  console.log(`\n=== 结果: ${results.length - failed.length}/${results.length} 通过 ===`);
+  const passed = results.filter((r) => r.status === "pass");
+  const failed = results.filter((r) => r.status === "fail");
+  const skipped = results.filter((r) => r.status === "skip");
+  console.log(
+    `\n=== 结果: PASS ${passed.length} / FAIL ${failed.length} / SKIP ${skipped.length} (有效执行 ${passed.length + failed.length}，总计 ${results.length}) ===`
+  );
   if (verbose) console.log(JSON.stringify(results, null, 2));
   process.exit(failed.length === 0 ? 0 : 1);
 }

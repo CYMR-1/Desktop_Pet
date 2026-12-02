@@ -13,7 +13,7 @@
   - **前端**在 `src/core/petRegistry.ts` 中直接导入该 JSON，并与 `src/core/pets/` 下的贴图 URL 映射和台词资源包合并为完整 `PetProfile`；宠物贴图通过 `src/core/assetUrl.ts`（`resolvePetAssetUrl`）在 Tauri 桌面端走 `http://petasset.localhost/` 外置加载，不内联进前端产物与 `.exe`。
   - **Rust 后端**在 `src-tauri/src/catalog.rs` 中通过 `init_catalog_from_app` 于运行期优先读取外置 `resources/petCatalog.json`（开发态回退 `src/core/petCatalog.json`，缺失或损坏时回退编译期内置 JSON），自动驱动配置合法性校验、系统托盘分类子菜单生成与托盘悬浮提示。
 - **前端核心与界面分层**：
-  - `src/core/types.ts`：定义 `PetProfile`、`PetCategory`、`PetAssetBundle`、`PetDockPhase`、`PetDockSegments`、`PetForm`、`PetFormPhase`、`PetPixelDisplay`、`PetFormAssets`、`PetRendererKind`、`PetState`、`SettingsSection`（含 `"window"`）、`GameCompatBehavior`、`GameCompatChangedEvent`、`ShortcutSettings`、`ShortcutStatusItem`、`PublicLlmSettings`、`AppSettingsPatch`、`LlmSettingsUpdate`、`ChatMessage`、`ChatHistoryChangedEvent`、`ChatDeltaEvent`、`ChatReplyBubbleEvent`、`MoveStepOutcome`、`LlmTestResult` 等共享类型契约，并从 `petCatalog.json` 动态读取默认角色与官方人设作为 `DEFAULT_APP_SETTINGS` 初始值。
+  - `src/core/types.ts`：定义 `PetProfile`、`PetCategory`、`PetAssetBundle`、`PetDockPhase`、`PetDockSegments`、`PetForm`、`PetFormPhase`、`PetPixelDisplay`、`PetFormAssets`、`PetRendererKind`、`PetState`、`SettingsSection`、`StudioNavGroupId`、`StudioSectionId`、`GameCompatBehavior`、`GameCompatChangedEvent`、`ShortcutSettings`、`ShortcutStatusItem`、`PublicLlmSettings`、`AppSettingsPatch`、`LlmSettingsUpdate`、`ChatMessage`、`ChatHistoryChangedEvent`、`ChatDeltaEvent`、`ChatReplyBubbleEvent`、`MoveStepOutcome`、`LlmTestResult` 等共享类型契约，并从 `petCatalog.json` 动态读取默认角色与官方人设作为 `DEFAULT_APP_SETTINGS` 初始值。
   - `src/core/assetUrl.ts`：对外提供 `resolvePetAssetUrl`，在桌面端走 `petasset` 协议读取外置 `resources/`，在 Vite 预览阶段走 `/__pet_assets__/`。
   - `src/assets/pets/`：按角色 ID 存放正式美术资源（统一为 **WebP**：静态图与动态图均用 `.webp`；超大循环动画可选用带 alpha 的 `.webm`），已内置 `hutao/`、`odette/`、`aemeath/`，发布时外置到 `resources/pets/`。
   - `src/core/pets/`：按角色拆分贴图路径配置与台词包（已内置 `hutao.ts`、`odette.ts`、`aemeath.ts`），并在 `index.ts` 中汇总导出 `PET_ASSET_BUNDLES`。
@@ -24,8 +24,15 @@
   - `src/core/petTiming.ts`：主窗口时序与手势参数（拖拽阈值 / 结算防抖、双击与长按时限、漫步三档步进、飞行节拍与会话时长、各类保护窗口）。用户可配置的时长（打盹、气泡停留、主动搭话间隔、像素形态会话）**不在这里**，它们来自设置。
   - `src/core/useCursorLook.ts`：视线跟随 Hook。桌面端消费 Rust 热区轮询推送的光标位置，浏览器预览退化为 `pointermove`；偏移经 rAF 合并写入 `--gaze-x/y`，拖拽与打盹期间只记录不应用。
   - `src/core/useProactiveChat.ts`：空闲主动搭话 Hook。交互计时、窗口隐藏补偿、打扰场景跳过（拖拽 / 菜单 / 聊天 / 隐藏）与台词去重都在这里，阈值非法或为 0 时整体关闭。
-  - `src/components/settings/`：设置窗口九个分区面板（`GeneralPanel`、`PetsPanel`、`AppearancePanel`、`WindowPanel`、`BehaviorPanel`、`ShortcutsPanel`、`LlmPanel`、`PetFeaturePanel`、`AboutPanel`）与共享的 `shortcutItems.ts`（快捷键元数据）、`llmFormTypes.ts`（表单类型）。面板只做展示 + 转发操作，状态与保存队列仍由 `SettingsWindow` 持有。
-  - `src/core/features.ts`：集中维护设置窗口一级导航 `SETTINGS_NAV_ITEMS`、平台能力清单 `FEATURE_MODULES`。
+  - `src/components/settings/`：按职责拆分为 6 个子目录的 Studio 设置工作台：
+    - `store/`：`SettingsContext.tsx`（按状态 / 动作 / LLM 草稿 / 快捷键 / 目录一致性拆分的 Context Hook）、`settingsSaveEngine.ts`（三通道并发保存引擎：120ms 防抖增量 / 串行即时 / LLM 事务草稿）、`llmDraftState.ts`、`useLlmDraftController.ts`、`shortcutCoordinator.ts`、`useShortcutController.ts`、`useCatalogConsistency.ts`；
+    - `primitives/`：`SettingGroup`、`SettingRow`、`SettingField`、`SettingSwitch`、`SettingSlider`、`SettingSelect`、`SettingSegmented`、`InlineConfirmButton` 等基础表单原语；
+    - `chrome/`：`SettingsSidebar`（角色名片 + 搜索入口 + 分组导航 + 实时保存胶囊）、`SettingsHeader`、`SettingsSearchModal`（`Ctrl+K` 全局检索弹窗）、`LlmDirtyBar`；
+    - `registry/`：`sectionRegistry.tsx`（中英文同义检索索引 `SEARCH_INDEX`、WCAG 对比度计算 `computeAccentThemeVars`、`SectionIcon`、`renderSectionContent`）与 `featureExtensions.tsx`（角色专属功能运行时交互扩展卡注册表）；
+    - `panels/`：6 个 Studio 公共工作区面板（`PetsPanel`、`AppearancePanel`、`BehaviorPanel`、`LlmPanel`、`ShortcutsPanel`、`GeneralPanel`）与通用专属功能面板 `PetFeaturePanel`（按元数据自动渲染 `bool / number / text / enum` 并挂载扩展运行卡）；
+    - `styles/`：`tokens.css`、`layout.css`、`controls.css`、`gallery.css`、`shortcuts.css`、`index.css`（及快捷键元数据 `shortcutItems.ts`）。
+  - `src/core/features.ts`：集中维护新版 Studio 导航分组 `STUDIO_NAV_GROUPS`（`当前角色` / `陪伴体验` / `系统`）、6 个工作区导航 `STUDIO_NAV_ITEMS`、兼容旧壳的 `SETTINGS_NAV_ITEMS` 与平台能力清单 `FEATURE_MODULES`。
+  - `src/core/petFeatures.ts`：角色专属功能前端注册表 `PET_FEATURE_DESCRIPTORS`（支持 `bool / number / text / enum` 四类 `PetFeatureSettingItem`）、目录一致性状态闸门（`setCatalogConsistent` / `useCatalogConsistent`）、Studio 导航裁剪（`getVisibleStudioNavItems` / `getVisibleStudioNavGroups`）与统一路由解析 `resolveSettingsRoute`（含旧 `"window"` / `"about"` 别名映射到 `focusGroup`）。
   - `src/core/usePetStateMachine.ts`：独立于 UI 与渲染层的行为状态机 Hook（提供 `sayLine` 支持外部台词气泡联动；待机微动作可用 `enableMicroActions` 关闭；`sayAmbientLine` 用于空闲主动搭话）。
   - `src/core/petGesture.ts`：点击手势的纯函数判定（单击 / 双击 / 狂点），供主窗口事件处理与单元测试复用。
   - `src/core/petHitMask.ts`：按贴图 alpha 计算命中遮罩、角色轮廓包围盒与热区矩形（含镜像与单元测试），驱动像素级鼠标穿透与轮廓碰撞。
@@ -332,35 +339,37 @@ export const PET_ASSET_BUNDLES: Record<string, PetAssetBundle> = {
   4. 位置落盘与启动恢复都要过 `is_restorable_position()`，拒绝最小化占位坐标与屏幕外坐标。
   5. 除拖拽、漫步、像素飞行、重置位置、尺寸变化保持底部中心外，任何逻辑都不得移动窗口；排查现场时用 `PET_POS_TRACE`（指向日志文件）环境变量打开坐标追踪（`[walk]` / `[flight]` / `[dock]` / `[clamp]` 四种标签）。
 
-### 3. 设置分区与功能模块扩展（`SettingsSection`、`features.ts` 与 `normalize_settings_section`）
+### 3. 设置分区与功能模块扩展（`features.ts`、`petFeatures.ts`、`sectionRegistry.tsx` 与 `normalize_settings_section`）
 
-设置分区分为两类：**公共分区**（所有角色都有）与**角色专属分区**（只有声明了对应功能的角色才有）。
+设置分区分为两类：**公共工作区**（所有角色都有，Studio 版为 6 个分组工作区）与**角色专属分区**（只有声明了对应功能的角色才有，在 Studio 侧栏中自动插在「角色库」之后）。
 
 #### 3.1 新增一个公共分区
 
-当需要为独立设置窗口增加一个所有角色共享的一级页面（例如「AI 聊天历史」）时：
+当需要为独立设置窗口增加一个所有角色共享的一级工作区（例如「AI 聊天历史」）时：
 
 1. **前端类型与清单**：
-   - 在 `src/core/types.ts` 的 `SettingsSection` 联合类型中追加新分区 ID；
-   - 在 `src/core/features.ts` 的 `SETTINGS_NAV_ITEMS` 中添加对应的 `SettingsNavItem`（`id`、`label`、`subtitle`），必要时补充 `FEATURE_MODULES` 能力说明。
-2. **设置窗口 UI 与直达路由**：
-   - 在 `src/components/SettingsWindow.tsx` 的 `SectionIcon` 中补充 SVG 图标分支，并在主内容区增加 `activeSection === "<new-section>"` 渲染面板；
-   - 外部通过 `openSettingsWindow("<new-section>")`（`src/core/windowController.ts`）唤起或聚焦设置窗口并直达该分区（新建窗口走 `?window=settings&section=...`，已存在窗口走 `subscribeSettingsNavigate` 监听 `pet:settings-navigate`）。
+   - 在 `src/core/types.ts` 的 `SettingsSection` 与 `StudioSectionId` 联合类型中追加新分区 ID；
+   - 在 `src/core/features.ts` 的 `STUDIO_NAV_ITEMS`（归入 `STUDIO_NAV_GROUPS` 之一）与 `SETTINGS_NAV_ITEMS` 中添加对应的导航项（`id`、`group`、`label`、`subtitle`），必要时补充 `FEATURE_MODULES` 能力说明。
+2. **注册表与搜索索引（无需改 `SettingsWindow.tsx`）**：
+   - 在 `src/components/settings/panels/` 下新增对应面板组件；
+   - 在 `src/components/settings/registry/sectionRegistry.tsx` 的 `SectionIcon` 中补充 SVG 图标分支、在 `renderSectionContent` 中增加分发分支，并在 `SEARCH_INDEX` 中补充中英文搜索条目；
+   - 外部通过 `openSettingsWindow("<new-section>")`（`src/core/windowController.ts`）唤起或聚焦设置窗口并直达该分区（新建窗口走 `?window=settings&section=...`，已存在窗口走 `subscribeSettingsNavigate` 监听 `pet:settings-navigate`，内部统一经 `resolveSettingsRoute` 解析并支持 `focusGroup` 聚焦滚动）。
 3. **Rust 后端分区白名单同步（关键）**：
-   - 更新 `src-tauri/src/lib.rs` 的 `normalize_settings_section(section: Option<&str>) -> Option<String>`，把新分区 ID 加入匹配分支（当前接受 `general | pets | appearance | window | behavior | shortcuts | llm | about` 以及 `feature:<id>` 形态），否则后端视为非法参数并回退默认分区。
+   - 更新 `src-tauri/src/lib.rs` 的 `normalize_settings_section(section: Option<&str>) -> Option<String>`，把新分区 ID 加入匹配分支（当前接受 `general | pets | appearance | window | behavior | shortcuts | llm | about` 以及 `feature:<id>` 形态，其中旧 `"window"` / `"about"` 别名由前端 `resolveSettingsRoute` 自动映射到 `"appearance"` / `"general"` 的对应子分组），否则后端视为非法参数并回退默认分区。
 
-> 分区合法性只有一处入口：`src/core/petFeatures.ts` 的 `isValidSettingsSection`（前端）与 `normalize_settings_section`（后端）。不要再在别处各写一份白名单——这是「直达链接能进但内容不渲染」这类 bug 的常见来源。
+> 分区合法性与路由映射只有一处入口：`src/core/petFeatures.ts` 的 `isValidSettingsSection` / `resolveSettingsRoute`（前端）与 `normalize_settings_section`（后端）。不要再在别处各写一份白名单——这是「直达链接能进但内容不渲染」这类 bug 的常见来源。
 
 #### 3.2 新增一个角色专属功能与专属设置
 
-**目标**：让某个角色拥有别人没有的功能，并且它的设置项只出现在该角色的设置页、只保存在该角色名下。整条链路有四个必须同时到位的环节：
+**目标**：让某个角色拥有别人没有的功能，并且它的设置项只出现在该角色的设置页、只保存在该角色名下。整条链路有四个必须同时到位的环节（带运行时控制面板的功能额外加一步扩展卡注册）：
 
 | 环节 | 位置 | 缺失后果 |
 | --- | --- | --- |
 | 归属声明 | `src/core/petCatalog.json` 里该角色的 `features` 数组 | 角色不被认为拥有该功能，设置页无入口、后端拒绝写入 |
 | 字段契约 | `src-tauri/src/pet_features.rs` 的 `PET_FEATURE_SPECS` | 写入一律被拒绝（未知功能 / 未知字段） |
 | 界面描述 | `src/core/petFeatures.ts` 的 `PET_FEATURE_DESCRIPTORS` | 设置页没有对应分区 |
-| 运行时行为 | 状态机 / 组件里读取 `getPetFeatureBoolean(...)` | 开关能存但不生效 |
+| 运行时扩展卡（可选） | `src/components/settings/registry/featureExtensions.tsx` | 只有数据项表单，无实时状态同步/手动动作按钮 |
+| 运行时行为 | 状态机 / 组件里读取 `getPetFeatureBoolean(...)` 等 | 开关能存但不生效 |
 
 具体步骤：
 
@@ -376,7 +385,7 @@ export const PET_ASSET_BUNDLES: Record<string, PetAssetBundle> = {
        ],
    }
    ```
-   字段类型只支持 `Bool` / `Number { min, max }` / `Text { max_chars }` / `Enum(&[...])`。新增字段时**同步**更新 `defaults()` 与前端 `PET_FEATURE_DEFAULT_VALUES`，两边取值必须一致。
+   字段类型支持 `Bool` / `Number { min, max }` / `Text { max_chars }` / `Enum(&[...])`。新增字段时**同步**更新 `defaults()` 与前端 `PET_FEATURE_DEFAULT_VALUES`，两边取值必须一致。
 
 2. **在角色目录里声明归属**（`src/core/petCatalog.json`）：
    ```json
@@ -385,24 +394,27 @@ export const PET_ASSET_BUNDLES: Record<string, PetAssetBundle> = {
    `catalog.rs` 的 `pet_feature_ids()` 会过滤掉「目录写了但没注册」的功能，因此写错 ID 不会让界面出现一个空分区。
 
 3. **在 `PET_FEATURE_DESCRIPTORS` 添加界面描述**（`src/core/petFeatures.ts`）：
-   `id`、`section`、`label`、`subtitle`、`items`（每项 `key` 必须与 Rust 的 `FeatureFieldSpec.key` 一致）以及 `isRuntimeReady`（素材齐备性判定）。设置窗口会自动把它插到「关于与维护」之前渲染，不需要改 `SettingsWindow.tsx`。
+   填写 `id`、`section`、`label`、`subtitle`、`items`（每项 `key` 必须与 Rust 的 `FeatureFieldSpec.key` 一致）以及 `isRuntimeReady`（素材齐备性判定）。`PetFeatureSettingItem` 支持 `bool`（可省略 `kind` 兼容旧定义）/ `number` / `text` / `enum` 四类字段，`PetFeaturePanel.tsx` 会按描述符元数据自动渲染对应表单控件（开关、滑块、文本输入或下拉选择）。设置窗口会自动把专属分区插入「角色库」之后（`getVisibleStudioNavItems`），并在 `SEARCH_INDEX` 中按 `featureId` 控制搜索可见性，**无需改动 `SettingsWindow.tsx` 与 `PetFeaturePanel.tsx`**。
 
-4. **在运行时消费设置**：用 `getPetFeatureBoolean(settings, "<featureId>", "<key>")` 读取。约定俗成的分界：
+4. **（可选）注册运行时交互扩展卡**（`src/components/settings/registry/featureExtensions.tsx`）：
+   若该功能除静态设置项外还需要与主窗口实时通信（例如显示实时状态徽章、手动触发动作按钮），在 `featureExtensions.tsx` 中实现 `FeatureExtensionProps` 组件并登记到 `FEATURE_EXTENSIONS[featureId]` 即可。`PetFeaturePanel.tsx` 会按 `descriptor.id` 自动查询 `getFeatureExtension(descriptor.id)` 并挂载，无需修改 `SettingsWindow.tsx` 或 `PetFeaturePanel.tsx`。
+
+5. **在运行时消费设置**：用 `getPetFeatureBoolean(settings, "<featureId>", "<key>")` 等读取（目录一致性校验未通过时统一安全停用）。约定俗成的分界：
    - **用户偏好**（本功能的开关）走 `petFeatures`；
    - **运行期时机约束**（菜单展开、气泡聊天、游戏兼容时不抢跑）仍由调用方计算后作为独立参数传入，例如 `enableFormAutonomy`。
    两者不要合并：否则「用户关掉自动变身」和「此刻不方便变身」会互相覆盖。
 
-5. **写入一律走带 owner 的补丁命令**：
+6. **写入一律走带 owner 的补丁命令**：
    ```ts
    await patchPetFeatureSettings({ ownerPetId, featureId, patch: { autoFly: false } });
    ```
    `ownerPetId` 必须在**编辑发起时**捕获，不要提交时才读「当前角色」——否则「编辑 A → 从托盘切到 B → 补丁到达」会把 A 的设置写进 B 名下。后端会在写锁内校验「角色存在 + 角色声明了该功能 + 字段与值合法」，任何一步失败整单拒绝。
 
-6. **验证清单**（缺一不可）：
+7. **验证清单**（缺一不可）：
    - A 角色修改 → 切到 B：B 的设置页看不到该分区，且行为不受 A 的取值影响；
    - 切回 A：分区回来，取值仍然是刚才改的值；
    - 重启应用：A 的取值仍然保留；
-   - 直达链接 `openSettingsWindow("feature:<id>")` 在 B 身上回落到「行为与互动」；
+   - 直达链接 `openSettingsWindow("feature:<id>")` 在 B 身上经 `resolveSettingsRoute` 回落到「行为与互动」；
    - `settings.json` 里该设置位于 `petFeatures.<petId>.<featureId>` 下，没有落到顶层。
 
 **不要做的事**：为每个角色复制一整套全局设置；用 JSON 描述任意状态图或表单；运行时加载第三方插件。当前规模下，随应用编译的静态注册表足够，上述四环节已经能把「公共功能 / 角色专属功能」彻底分开。
@@ -469,7 +481,7 @@ export const PET_ASSET_BUNDLES: Record<string, PetAssetBundle> = {
 
 命中与碰撞的基准是**角色当前可见帧**的 alpha 轮廓，任何回退到「贴图矩形 / 整块窗口」的做法都会把透明留白当成实体（看不见的地方也能点、贴边停在留白上）。
 
-1. **按可见帧采样**：静态图与动态 WebP 都走 `src/core/petHitMask.ts` 的 `watchPetImageAlphaMask`，以 `IMAGE_MASK_SAMPLE_MS`（150ms）节流持续采样 `<img>` 当前帧，并用 `isSameAlphaMask` 去重，帧间边界不变时不上报。动态 WebP 逐帧边界确实会变化（实测胡桃 `walk.webp` 左边界在 27–68 像素间浮动），**不得**按 URL 只采样一次。`.webm` 仍由 `watchPetVideoAlphaMask` 随解码帧采样。
+1. **按动静区分的可见帧采样**：`src/core/petHitMask.ts` 的 `watchPetImageAlphaMask` 通过 `animated` 参数区分静态图与动态图——**静态 WebP / PNG**（`animated: false`）在图片就绪后仅采样**一次**即止、不挂任何轮询定时器；**动态 WebP**（`animated: true`）将采样边长上限降至 `DYNAMIC_SAMPLE_EDGE`（168px），并以 `IMAGE_MASK_SAMPLE_MS`（150ms）节流定时器持续跟随当前帧（替代全量固定高频轮询），配合 `isSameAlphaMask` 去重，帧间边界不变时不上报（实测动态 WebP 逐帧边界确实会变化，如胡桃 `walk.webp` 左边界在 27–68 像素间浮动）。`.webm` 仍由 `watchPetVideoAlphaMask` 随 `requestVideoFrameCallback` 解码帧采样。
 2. **贴图元素必须按 CORS 方式加载（关键）**：`petasset` 是独立源，`PetSprite` 里的 `<img>` / `<video>` **都必须**写 `crossOrigin="anonymous"`（且 `crossOrigin` 要排在 `src` 之前，浏览器才会按 CORS 模式请求；协议侧已返回 `Access-Control-Allow-Origin: *`）。缺少该属性时贴图会污染画布，`getImageData` 抛错 → alpha 轮廓永远采样失败，表现为**行走时角色原地踏步、点击与撞边全部失效**（曾真实发生）。
 3. **失败不缓存、允许重试**：采样失败（画布未就绪、临时解码失败）返回 `null`，调用方**不得把 `null` 写进轮廓缓存**；监视器会在下一帧继续重试，恢复后自动重新上报。切图时还会用 `loadPetAlphaMask`（自建 crossOrigin 图片，已知可用）先取一份静态轮廓兜底，避免逐帧采样还没出结果时完全没有轮廓。
 4. **缺失时只暂停「依赖轮廓的动作」，不冻结移动**：轮廓缺失时前端上报 `update_pet_visual_bounds(null)` 作废后端缓存、且不把贴图矩形当热区；后端 `step_pet_walk` 仍按 `compute_walk_step_by_window` **继续移动**（整窗外框夹紧工作区，`hit_edge` 恒为 false），撞边判定与停靠贴边这类轮廓级动作暂停。**禁止**用客户区或贴图矩形代替轮廓做撞边判定，也**禁止**让缺轮廓直接停掉漫步（会表现为宠物永远不动）。
@@ -481,9 +493,10 @@ export const PET_ASSET_BUNDLES: Record<string, PetAssetBundle> = {
 
 | 场景 | 运行方式 | 覆盖内容 |
 | --- | --- | --- |
-| `settings-preview` | `npm.cmd run dev` 后连 headless Edge/Chrome | 设置窗口九个分区渲染、专属分区显隐、开关写入 localStorage 的两层结构 |
-| `feature-isolation` | 同上 | **角色专属设置的隔离闭环**：改 → 切角色分区消失 → 切回恢复且取值保留 |
-| `real-runtime` | release 构建 + WebView2 远程调试 | 真实 IPC：配置迁移、目录版本、查看屏幕三重授权、窗口来源校验、当前角色投影 |
+| `settings-preview` | `npm.cmd run dev` 后连 headless Edge/Chrome | Studio 6+1 分区渲染（6 公共工作区 + 专属功能）、全局快速搜索定位、旧深链别名兼容（`window` / `about`）、窄屏 `660×480` 侧边栏独立滚动不裁切、开关写入 `localStorage` 的两层结构 |
+| `feature-isolation` | 同上 | **角色专属设置的隔离闭环**：改 → 切角色分区消失且配置保留 → 切回恢复且取值保留 |
+| `pet-preview` | 同上 | 浏览器预览模式下主窗口 `data-window="pet"` 与宠物贴图元素渲染 |
+| `real-runtime` | release 构建 + WebView2 远程调试 | 真实 IPC：配置迁移、目录版本、查看屏幕三重授权、窗口来源校验、当前角色投影与 Studio 设置页导航 |
 
 ```powershell
 # 1) 无头浏览器（先起 Vite，再用 headless Edge 开 CDP）
