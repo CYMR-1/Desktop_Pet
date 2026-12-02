@@ -6,6 +6,8 @@ import {
   useState,
   type CSSProperties,
   type FocusEvent,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
 } from "react";
 import {
   PET_CATEGORIES,
@@ -23,6 +25,199 @@ interface PetGalleryProps {
   onSelectPet: (petId: PetId) => void;
 }
 
+interface UseHorizontalScrollOptions {
+  /** 是否在存在横向溢出时接管全部竖向滚轮；列表卡片行仅在未到边界时横向滚动 */
+  lockVerticalWheel: boolean;
+  /** 内容数量变化标识，用于列表增减后重新计算左右溢出状态 */
+  contentKey: number;
+}
+
+/** 统一管理横向滚动条的左右溢出箭头、滚轮映射与鼠标拖拽滑动 */
+function useHorizontalScroll({
+  lockVerticalWheel,
+  contentKey,
+}: UseHorizontalScrollOptions) {
+  const [wrapEl, setWrapEl] = useState<HTMLDivElement | null>(null);
+  const [trackEl, setTrackEl] = useState<HTMLDivElement | null>(null);
+  const [overflow, setOverflow] = useState({ left: false, right: false });
+  const [isDragging, setIsDragging] = useState(false);
+
+  const suppressClickRef = useRef(false);
+  const cleanupDragRef = useRef<(() => void) | null>(null);
+
+  const updateOverflow = useCallback(() => {
+    if (!trackEl) {
+      return;
+    }
+    const left = trackEl.scrollLeft > 2;
+    const right = trackEl.scrollLeft + trackEl.clientWidth < trackEl.scrollWidth - 2;
+    setOverflow((prev) =>
+      prev.left === left && prev.right === right ? prev : { left, right }
+    );
+  }, [trackEl]);
+
+  const scrollByStep = useCallback(
+    (direction: -1 | 1) => {
+      if (!trackEl) {
+        return;
+      }
+      const step = Math.max(160, Math.round(trackEl.clientWidth * 0.65));
+      trackEl.scrollBy({
+        left: direction * step,
+        behavior: "smooth",
+      });
+    },
+    [trackEl]
+  );
+
+  // 监听容器尺寸、窗口尺寸及滚轮事件，及时刷新左右箭头并支持滚轮横向滑动
+  useEffect(() => {
+    if (!wrapEl || !trackEl) {
+      return;
+    }
+    const frameId = requestAnimationFrame(() => {
+      updateOverflow();
+    });
+
+    const handleWheel = (event: WheelEvent) => {
+      const maxScroll = trackEl.scrollWidth - trackEl.clientWidth;
+      if (maxScroll <= 1) {
+        return;
+      }
+      // 触控板或横向滚轮主导时交给浏览器原生横向滚动处理
+      if (Math.abs(event.deltaX) > Math.abs(event.deltaY)) {
+        return;
+      }
+      if (Math.abs(event.deltaY) < 0.5) {
+        return;
+      }
+      const scale =
+        event.deltaMode === 1 ? 32 : event.deltaMode === 2 ? trackEl.clientWidth : 1;
+      const delta = event.deltaY * scale;
+      const canLeft = trackEl.scrollLeft > 2;
+      const canRight = trackEl.scrollLeft < maxScroll - 2;
+      const canMove = (delta > 0 && canRight) || (delta < 0 && canLeft);
+
+      if (!lockVerticalWheel && !canMove) {
+        return;
+      }
+
+      event.preventDefault();
+      trackEl.scrollLeft += delta;
+      updateOverflow();
+    };
+
+    wrapEl.addEventListener("wheel", handleWheel, { passive: false });
+    window.addEventListener("resize", updateOverflow);
+
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver(() => {
+        updateOverflow();
+      });
+      observer.observe(wrapEl);
+      observer.observe(trackEl);
+    }
+
+    return () => {
+      cancelAnimationFrame(frameId);
+      wrapEl.removeEventListener("wheel", handleWheel);
+      window.removeEventListener("resize", updateOverflow);
+      observer?.disconnect();
+    };
+  }, [wrapEl, trackEl, lockVerticalWheel, contentKey, updateOverflow]);
+
+  useEffect(() => {
+    return () => {
+      cleanupDragRef.current?.();
+    };
+  }, []);
+
+  const handlePointerDown = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      if (!trackEl || event.pointerType === "touch" || event.button !== 0) {
+        return;
+      }
+      if (trackEl.scrollWidth <= trackEl.clientWidth + 2) {
+        return;
+      }
+
+      cleanupDragRef.current?.();
+
+      const startX = event.clientX;
+      const startScrollLeft = trackEl.scrollLeft;
+      let dragged = false;
+
+      const handlePointerMove = (moveEvent: PointerEvent) => {
+        const deltaX = moveEvent.clientX - startX;
+        if (!dragged && Math.abs(deltaX) >= 5) {
+          dragged = true;
+          setIsDragging(true);
+        }
+        if (dragged) {
+          trackEl.scrollLeft = startScrollLeft - deltaX;
+          updateOverflow();
+        }
+      };
+
+      const finishDrag = () => {
+        window.removeEventListener("pointermove", handlePointerMove);
+        window.removeEventListener("pointerup", finishDrag);
+        window.removeEventListener("pointercancel", finishDrag);
+        cleanupDragRef.current = null;
+        if (dragged) {
+          suppressClickRef.current = true;
+          requestAnimationFrame(() => {
+            suppressClickRef.current = false;
+          });
+          setIsDragging(false);
+        }
+      };
+
+      cleanupDragRef.current = finishDrag;
+      window.addEventListener("pointermove", handlePointerMove);
+      window.addEventListener("pointerup", finishDrag);
+      window.addEventListener("pointercancel", finishDrag);
+    },
+    [trackEl, updateOverflow]
+  );
+
+  const handleClickCapture = useCallback((event: ReactMouseEvent<HTMLDivElement>) => {
+    if (suppressClickRef.current) {
+      event.preventDefault();
+      event.stopPropagation();
+      suppressClickRef.current = false;
+    }
+  }, []);
+
+  return {
+    wrapRef: setWrapEl,
+    trackRef: setTrackEl,
+    overflow,
+    isDragging,
+    hasOverflow: overflow.left || overflow.right,
+    updateOverflow,
+    scrollByStep,
+    handlePointerDown,
+    handleClickCapture,
+  };
+}
+
+/** 左右箭头 SVG 图标 */
+function ScrollChevronIcon({ direction }: { direction: "left" | "right" }) {
+  return (
+    <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d={direction === "left" ? "M10 3.5 5.5 8 10 12.5" : "M6 3.5 10.5 8 6 12.5"}
+        stroke="currentColor"
+        strokeWidth="1.7"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
 /** 独立「角色库」视图：支持作品分类筛选、实时搜索与角色切换 */
 export function PetGallery({
   currentPetId,
@@ -32,55 +227,8 @@ export function PetGallery({
   const [selectedCategory, setSelectedCategory] = useState<"all" | PetCategoryId>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [searchExpanded, setSearchExpanded] = useState(false);
-  const [filterOverflow, setFilterOverflow] = useState({ left: false, right: false });
 
-  const filtersRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
-
-  const updateFilterOverflow = useCallback(() => {
-    const el = filtersRef.current;
-    if (!el) {
-      return;
-    }
-    const left = el.scrollLeft > 2;
-    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 2;
-    setFilterOverflow((prev) =>
-      prev.left === left && prev.right === right ? prev : { left, right }
-    );
-  }, []);
-
-  // 监听分类栏尺寸变化，更新左右溢出渐变提示，并将竖向滚轮映射为横向滑动
-  useEffect(() => {
-    const el = filtersRef.current;
-    if (!el) {
-      return;
-    }
-    updateFilterOverflow();
-
-    const handleWheel = (event: WheelEvent) => {
-      if (Math.abs(event.deltaY) > Math.abs(event.deltaX) && el.scrollWidth > el.clientWidth) {
-        event.preventDefault();
-        el.scrollLeft += event.deltaY;
-      }
-    };
-
-    el.addEventListener("wheel", handleWheel, { passive: false });
-    window.addEventListener("resize", updateFilterOverflow);
-
-    let observer: ResizeObserver | null = null;
-    if (typeof ResizeObserver !== "undefined") {
-      observer = new ResizeObserver(() => {
-        updateFilterOverflow();
-      });
-      observer.observe(el);
-    }
-
-    return () => {
-      el.removeEventListener("wheel", handleWheel);
-      window.removeEventListener("resize", updateFilterOverflow);
-      observer?.disconnect();
-    };
-  }, [updateFilterOverflow]);
 
   // 搜索栏展开后自动聚焦输入框
   useEffect(() => {
@@ -121,6 +269,16 @@ export function PetGallery({
     () => PET_CATEGORIES.filter((category) => (categoryCounts[category.id] ?? 0) === 0),
     [categoryCounts]
   );
+
+  const filterScroll = useHorizontalScroll({
+    lockVerticalWheel: true,
+    contentKey: PET_CATEGORIES.length,
+  });
+
+  const upcomingScroll = useHorizontalScroll({
+    lockVerticalWheel: false,
+    contentKey: upcomingCategories.length,
+  });
 
   const activeCategory =
     selectedCategory === "all" ? null : getPetCategory(selectedCategory);
@@ -255,26 +413,53 @@ export function PetGallery({
       {/* 单行分类横向滑动筛选条 + 图标展开式搜索框 */}
       <div className="pet-gallery-toolbar">
         <div
+          ref={filterScroll.wrapRef}
           className={[
             "pet-gallery-filters-wrap",
-            filterOverflow.left ? "has-overflow-left" : "",
-            filterOverflow.right ? "has-overflow-right" : "",
+            filterScroll.overflow.left ? "has-overflow-left" : "",
+            filterScroll.overflow.right ? "has-overflow-right" : "",
           ]
             .filter(Boolean)
             .join(" ")}
         >
+          {filterScroll.overflow.left && (
+            <button
+              type="button"
+              className="pet-gallery-scroll-btn is-left"
+              aria-label="向左滚动分类"
+              title="向左滚动分类"
+              onClick={() => filterScroll.scrollByStep(-1)}
+            >
+              <ScrollChevronIcon direction="left" />
+            </button>
+          )}
           <div
-            ref={filtersRef}
-            className="pet-gallery-filters"
+            ref={filterScroll.trackRef}
+            className={[
+              "pet-gallery-filters",
+              filterScroll.hasOverflow ? "is-scrollable" : "",
+              filterScroll.isDragging ? "is-dragging" : "",
+            ]
+              .filter(Boolean)
+              .join(" ")}
             role="group"
             aria-label="按作品分类筛选角色"
-            onScroll={updateFilterOverflow}
+            onScroll={filterScroll.updateOverflow}
+            onPointerDown={filterScroll.handlePointerDown}
+            onClickCapture={filterScroll.handleClickCapture}
           >
             <button
               type="button"
               aria-pressed={selectedCategory === "all"}
               className={`pet-gallery-filter-btn ${selectedCategory === "all" ? "is-active" : ""}`}
-              onClick={() => setSelectedCategory("all")}
+              onClick={(event) => {
+                setSelectedCategory("all");
+                event.currentTarget.scrollIntoView({
+                  behavior: "smooth",
+                  block: "nearest",
+                  inline: "nearest",
+                });
+              }}
             >
               <span>全部</span>
               <span className="pet-gallery-filter-count">
@@ -292,7 +477,14 @@ export function PetGallery({
                   className={`pet-gallery-filter-btn ${active ? "is-active" : ""} ${
                     count === 0 ? "is-empty-category" : ""
                   }`}
-                  onClick={() => setSelectedCategory(category.id)}
+                  onClick={(event) => {
+                    setSelectedCategory(category.id);
+                    event.currentTarget.scrollIntoView({
+                      behavior: "smooth",
+                      block: "nearest",
+                      inline: "nearest",
+                    });
+                  }}
                 >
                   <span>{category.name}</span>
                   <span className="pet-gallery-filter-count">{count}</span>
@@ -300,6 +492,17 @@ export function PetGallery({
               );
             })}
           </div>
+          {filterScroll.overflow.right && (
+            <button
+              type="button"
+              className="pet-gallery-scroll-btn is-right"
+              aria-label="向右滚动分类"
+              title="向右滚动分类"
+              onClick={() => filterScroll.scrollByStep(1)}
+            >
+              <ScrollChevronIcon direction="right" />
+            </button>
+          )}
         </div>
 
         <div
@@ -398,21 +601,66 @@ export function PetGallery({
                   已预留多作品扩展分类，后续版本更新角色后将在此自动展示
                 </p>
               </div>
-              <div className="pet-gallery-upcoming-grid">
-                {upcomingCategories.map((category) => (
+              <div
+                ref={upcomingScroll.wrapRef}
+                className={[
+                  "pet-gallery-upcoming-wrap",
+                  upcomingScroll.overflow.left ? "has-overflow-left" : "",
+                  upcomingScroll.overflow.right ? "has-overflow-right" : "",
+                ]
+                  .filter(Boolean)
+                  .join(" ")}
+              >
+                {upcomingScroll.overflow.left && (
                   <button
-                    key={category.id}
                     type="button"
-                    className="pet-gallery-upcoming-card"
-                    onClick={() => setSelectedCategory(category.id)}
+                    className="pet-gallery-scroll-btn is-left"
+                    aria-label="向左滚动即将入驻系列"
+                    title="向左滚动即将入驻系列"
+                    onClick={() => upcomingScroll.scrollByStep(-1)}
                   >
-                    <div className="pet-gallery-upcoming-head">
-                      <span className="pet-gallery-upcoming-name">{category.name}</span>
-                      <span className="pet-gallery-upcoming-badge">待入驻</span>
-                    </div>
-                    <p className="pet-gallery-upcoming-desc">{category.description}</p>
+                    <ScrollChevronIcon direction="left" />
                   </button>
-                ))}
+                )}
+                <div
+                  ref={upcomingScroll.trackRef}
+                  className={[
+                    "pet-gallery-upcoming-grid",
+                    upcomingScroll.hasOverflow ? "is-scrollable" : "",
+                    upcomingScroll.isDragging ? "is-dragging" : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" ")}
+                  onScroll={upcomingScroll.updateOverflow}
+                  onPointerDown={upcomingScroll.handlePointerDown}
+                  onClickCapture={upcomingScroll.handleClickCapture}
+                >
+                  {upcomingCategories.map((category) => (
+                    <button
+                      key={category.id}
+                      type="button"
+                      className="pet-gallery-upcoming-card"
+                      onClick={() => setSelectedCategory(category.id)}
+                    >
+                      <div className="pet-gallery-upcoming-head">
+                        <span className="pet-gallery-upcoming-name">{category.name}</span>
+                        <span className="pet-gallery-upcoming-badge">待入驻</span>
+                      </div>
+                      <p className="pet-gallery-upcoming-desc">{category.description}</p>
+                    </button>
+                  ))}
+                </div>
+                {upcomingScroll.overflow.right && (
+                  <button
+                    type="button"
+                    className="pet-gallery-scroll-btn is-right"
+                    aria-label="向右滚动即将入驻系列"
+                    title="向右滚动即将入驻系列"
+                    onClick={() => upcomingScroll.scrollByStep(1)}
+                  >
+                    <ScrollChevronIcon direction="right" />
+                  </button>
+                )}
               </div>
             </section>
           )}

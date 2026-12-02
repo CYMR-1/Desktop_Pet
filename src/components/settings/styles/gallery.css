@@ -98,23 +98,23 @@ html[data-window="settings"] {
 
   & .pet-gallery-toolbar {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     gap: 10px;
     flex-wrap: nowrap;
   }
 
-  & .pet-gallery-filters-wrap {
-    flex: 1 1 auto;
-    min-width: 0;
+  & .pet-gallery-filters-wrap,
+  & .pet-gallery-upcoming-wrap {
     position: relative;
+    min-width: 0;
 
     &::before,
     &::after {
       content: "";
       position: absolute;
       top: 0;
-      bottom: 0;
-      width: 22px;
+      bottom: 8px;
+      width: 38px;
       pointer-events: none;
       z-index: 1;
       opacity: 0;
@@ -123,12 +123,12 @@ html[data-window="settings"] {
 
     &::before {
       left: 0;
-      background: linear-gradient(90deg, var(--bg-canvas), transparent);
+      background: linear-gradient(90deg, var(--bg-canvas) 18%, transparent);
     }
 
     &::after {
       right: 0;
-      background: linear-gradient(270deg, var(--bg-canvas), transparent);
+      background: linear-gradient(270deg, var(--bg-canvas) 18%, transparent);
     }
 
     &.has-overflow-left::before {
@@ -140,18 +140,111 @@ html[data-window="settings"] {
     }
   }
 
+  & .pet-gallery-filters-wrap {
+    flex: 1 1 auto;
+  }
+
+  & .pet-gallery-scroll-btn {
+    position: absolute;
+    z-index: 2;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border-radius: 999px;
+    border: 1px solid var(--border-strong);
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.42);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: background-color 140ms ease, border-color 140ms ease, transform 140ms ease;
+
+    & svg {
+      width: 13px;
+      height: 13px;
+      pointer-events: none;
+    }
+
+    &:hover {
+      background: var(--bg-rail);
+      border-color: var(--accent);
+      transform: translateY(-1px);
+    }
+
+    &:active {
+      transform: translateY(0);
+    }
+  }
+
+  & .pet-gallery-filters-wrap .pet-gallery-scroll-btn {
+    top: 6px;
+
+    &.is-left {
+      left: 2px;
+    }
+
+    &.is-right {
+      right: 2px;
+    }
+  }
+
+  & .pet-gallery-upcoming-wrap .pet-gallery-scroll-btn {
+    top: 27px;
+    width: 28px;
+    height: 28px;
+
+    &.is-left {
+      left: 4px;
+    }
+
+    &.is-right {
+      right: 4px;
+    }
+  }
+
   & .pet-gallery-filters {
     display: flex;
     align-items: center;
     gap: 6px;
     flex-wrap: nowrap;
+    padding: 3px 0 6px;
     overflow-x: auto;
     overflow-y: hidden;
-    scrollbar-width: none;
-    -ms-overflow-style: none;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.22) transparent;
+
+    &.is-scrollable {
+      cursor: grab;
+    }
+
+    &.is-dragging {
+      cursor: grabbing;
+      user-select: none;
+      -webkit-user-select: none;
+
+      & .pet-gallery-filter-btn {
+        cursor: grabbing;
+      }
+    }
 
     &::-webkit-scrollbar {
-      display: none;
+      height: 5px;
+    }
+
+    &::-webkit-scrollbar-track {
+      background: rgba(255, 255, 255, 0.04);
+      border-radius: 999px;
+    }
+
+    &::-webkit-scrollbar-thumb {
+      background: rgba(255, 255, 255, 0.22);
+      border-radius: 999px;
+    }
+
+    &::-webkit-scrollbar-thumb:hover {
+      background: rgba(255, 255, 255, 0.36);
     }
   }
 
@@ -205,6 +298,7 @@ html[data-window="settings"] {
   & .pet-gallery-search {
     position: relative;
     flex: 0 0 auto;
+    margin-top: 1px;
     display: flex;
     align-items: center;
     width: 34px;
@@ -518,14 +612,58 @@ html[data-window="settings"] {
   }
 
   & .pet-gallery-upcoming-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
-    gap: 8px;
+    display: flex;
+    align-items: stretch;
+    flex-wrap: nowrap;
+    gap: 12px;
+    padding: 2px 0 8px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.22) transparent;
+
+    &.is-scrollable {
+      cursor: grab;
+    }
+
+    &.is-dragging {
+      cursor: grabbing;
+      user-select: none;
+      -webkit-user-select: none;
+
+      & .pet-gallery-upcoming-card {
+        cursor: grabbing;
+      }
+    }
+
+    &::-webkit-scrollbar {
+      height: 5px;
+    }
+
+    &::-webkit-scrollbar-track {
+      background: rgba(255, 255, 255, 0.04);
+      border-radius: 999px;
+    }
+
+    &::-webkit-scrollbar-thumb {
+      background: rgba(255, 255, 255, 0.22);
+      border-radius: 999px;
+    }
+
+    &::-webkit-scrollbar-thumb:hover {
+      background: rgba(255, 255, 255, 0.36);
+    }
   }
 
   & .pet-gallery-upcoming-card {
+    width: 196px;
+    height: 78px;
+    flex: 0 0 196px;
+    box-sizing: border-box;
+    overflow: hidden;
     display: flex;
     flex-direction: column;
+    justify-content: space-between;
     gap: 5px;
     padding: 10px 12px;
     border-radius: var(--radius-md);
@@ -535,6 +673,7 @@ html[data-window="settings"] {
     font-family: inherit;
     text-align: left;
     cursor: pointer;
+    transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
 
     &:hover {
       background: var(--bg-surface);
@@ -547,15 +686,22 @@ html[data-window="settings"] {
     align-items: center;
     justify-content: space-between;
     gap: 6px;
+    min-width: 0;
   }
 
   & .pet-gallery-upcoming-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     font-size: 12.5px;
     font-weight: 600;
     color: var(--text-primary);
   }
 
   & .pet-gallery-upcoming-badge {
+    flex-shrink: 0;
+    white-space: nowrap;
     font-size: 10.5px;
     color: var(--text-muted);
     padding: 1px 6px;
@@ -566,8 +712,12 @@ html[data-window="settings"] {
   & .pet-gallery-upcoming-desc {
     margin: 0;
     font-size: 11.5px;
-    line-height: 1.4;
+    line-height: 1.38;
     color: var(--text-muted);
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
   }
 
   & .pet-gallery-empty-state {

@@ -348,6 +348,36 @@ async function scenarioSettingsPreview(cdp, sessionId) {
     JSON.stringify(galleryInitial?.cardSizes)
   );
 
+  const upcomingLayout = await evaluate(
+    cdp,
+    sessionId,
+    `(() => {
+      const grid = document.querySelector('.pet-gallery-upcoming-grid');
+      const cards = Array.from(document.querySelectorAll('.pet-gallery-upcoming-card'));
+      if (!grid || cards.length === 0) return null;
+      const rects = cards.map((c) => c.getBoundingClientRect());
+      const firstTop = Math.round(rects[0].top);
+      return {
+        flexWrap: getComputedStyle(grid).flexWrap,
+        overflowX: getComputedStyle(grid).overflowX,
+        cardCount: cards.length,
+        allFixedSize: rects.every((r) => Math.round(r.width) === 196 && Math.round(r.height) === 78),
+        sameRow: rects.every((r) => Math.abs(Math.round(r.top) - firstTop) <= 1),
+        sizes: rects.map((r) => ({ w: Math.round(r.width), h: Math.round(r.height), top: Math.round(r.top) })),
+      };
+    })()`
+  );
+  check(
+    "即将入驻系列固定尺寸（196×78）且统一排在同一行",
+    Boolean(
+      upcomingLayout &&
+        upcomingLayout.flexWrap === "nowrap" &&
+        upcomingLayout.allFixedSize &&
+        upcomingLayout.sameRow
+    ),
+    JSON.stringify(upcomingLayout)
+  );
+
   await evaluate(cdp, sessionId, `document.querySelector('.pet-gallery-search-toggle')?.click()`);
   const searchExpandedInfo = await waitFor(
     cdp,
@@ -368,6 +398,92 @@ async function scenarioSettingsPreview(cdp, sessionId) {
     Boolean(searchExpandedInfo && searchExpandedInfo.width >= 150 && searchExpandedInfo.focused),
     JSON.stringify(searchExpandedInfo)
   );
+
+  // 搜索框展开后分类栏发生溢出：验证右箭头可见，点击后能向右滑动并出现左箭头
+  const filterOverflowReady = await waitFor(
+    cdp,
+    sessionId,
+    `(() => {
+      const filters = document.querySelector('.pet-gallery-filters');
+      const rightBtn = document.querySelector('.pet-gallery-filters-wrap .pet-gallery-scroll-btn.is-right');
+      if (!filters || !rightBtn) return null;
+      return {
+        scrollWidth: filters.scrollWidth,
+        clientWidth: filters.clientWidth,
+        scrollLeft: Math.round(filters.scrollLeft),
+      };
+    })()`,
+    10_000,
+    "分类栏溢出右滚动按钮可见"
+  );
+  check("分类栏溢出时显示右滚动箭头按钮", Boolean(filterOverflowReady), JSON.stringify(filterOverflowReady));
+  await evaluate(
+    cdp,
+    sessionId,
+    `document.querySelector('.pet-gallery-filters-wrap .pet-gallery-scroll-btn.is-right')?.click()`
+  );
+  const filterScrolledState = await waitFor(
+    cdp,
+    sessionId,
+    `(() => {
+      const filters = document.querySelector('.pet-gallery-filters');
+      const leftBtn = document.querySelector('.pet-gallery-filters-wrap .pet-gallery-scroll-btn.is-left');
+      if (!filters || filters.scrollLeft <= 10 || !leftBtn) return null;
+      return { scrollLeft: Math.round(filters.scrollLeft), hasLeftBtn: true };
+    })()`,
+    10_000,
+    "点击右箭头后分类栏向右滚动"
+  );
+  check(
+    "点击分类栏右箭头可滑动显示隐藏分类并出现左箭头",
+    Boolean(filterScrolledState && filterScrolledState.scrollLeft > 10 && filterScrolledState.hasLeftBtn),
+    JSON.stringify(filterScrolledState)
+  );
+
+  // 窄视口 680×560 下「即将入驻系列」溢出，验证其右滚动箭头可滑动到被隐藏卡片
+  await cdp.send(
+    "Emulation.setDeviceMetricsOverride",
+    { width: 680, height: 560, deviceScaleFactor: 1, mobile: false },
+    sessionId
+  );
+  const upcomingOverflowReady = await waitFor(
+    cdp,
+    sessionId,
+    `(() => {
+      const grid = document.querySelector('.pet-gallery-upcoming-grid');
+      const rightBtn = document.querySelector('.pet-gallery-upcoming-wrap .pet-gallery-scroll-btn.is-right');
+      if (!grid || !rightBtn) return null;
+      return { scrollWidth: grid.scrollWidth, clientWidth: grid.clientWidth };
+    })()`,
+    10_000,
+    "窄视口即将入驻系列出现右滚动按钮"
+  );
+  await evaluate(
+    cdp,
+    sessionId,
+    `document.querySelector('.pet-gallery-upcoming-wrap .pet-gallery-scroll-btn.is-right')?.click()`
+  );
+  const upcomingScrolledState = await waitFor(
+    cdp,
+    sessionId,
+    `(() => {
+      const grid = document.querySelector('.pet-gallery-upcoming-grid');
+      const leftBtn = document.querySelector('.pet-gallery-upcoming-wrap .pet-gallery-scroll-btn.is-left');
+      if (!grid || grid.scrollLeft <= 10 || !leftBtn) return null;
+      return { scrollLeft: Math.round(grid.scrollLeft), hasLeftBtn: true };
+    })()`,
+    10_000,
+    "点击即将入驻右箭头后横向滚动"
+  );
+  await cdp.send("Emulation.clearDeviceMetricsOverride", {}, sessionId);
+  check(
+    "窄视口下即将入驻系列可点击箭头横向滑动",
+    Boolean(upcomingOverflowReady && upcomingScrolledState && upcomingScrolledState.scrollLeft > 10),
+    JSON.stringify({ upcomingOverflowReady, upcomingScrolledState })
+  );
+
+  // 搜索输入框聚焦时按 Esc 收起搜索框
+  await evaluate(cdp, sessionId, `document.querySelector('.pet-gallery-search-input')?.focus()`);
   await pressEscape(cdp, sessionId);
   const searchCollapsedAfterEsc = await waitFor(
     cdp,
