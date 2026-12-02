@@ -37,7 +37,7 @@ export function AppearancePanel({
         <SettingRow
           settingId="pet-scale"
           label="宠物大小"
-          description="按比例缩放宠物与窗口尺寸，范围 20% 至 180%"
+          description="按比例缩放宠物大小（20%–180%）"
           highlighted={highlightedSettingId === "pet-scale"}
         >
           {({ descId }) => (
@@ -58,7 +58,7 @@ export function AppearancePanel({
         <SettingRow
           settingId="pet-opacity"
           label="宠物透明度"
-          description="仅作用于宠物本体，右键控制菜单始终保持清晰可读"
+          description="调整宠物透明度（40%–100%），右键菜单保持清晰"
           highlighted={highlightedSettingId === "pet-opacity"}
         >
           {({ descId }) => (
@@ -79,7 +79,7 @@ export function AppearancePanel({
         <SettingRow
           settingId="pet-flip"
           label="默认水平镜像翻转"
-          description="在待机、开心与交互状态时左右翻转宠物朝向"
+          description="左右翻转待机与互动时的宠物朝向"
           highlighted={highlightedSettingId === "pet-flip"}
         >
           {({ descId }) => (
@@ -101,7 +101,7 @@ export function AppearancePanel({
         <SettingRow
           settingId="always-on-top"
           label="窗口置顶"
-          description="始终保持宠物显示在其他常规桌面窗口之上"
+          description="保持宠物窗口悬浮在其他常规窗口之上"
           highlighted={highlightedSettingId === "always-on-top"}
         >
           {({ descId }) => (
@@ -117,7 +117,7 @@ export function AppearancePanel({
         <SettingRow
           settingId="passthrough-locked"
           label="锁定鼠标穿透"
-          description="开启后鼠标点击将直接穿透宠物本体，需通过右下角系统托盘菜单或快捷键关闭锁定"
+          description="开启后鼠标点击穿透宠物，可从托盘或快捷键恢复"
           highlighted={highlightedSettingId === "passthrough-locked"}
         >
           {({ descId }) => (
@@ -133,7 +133,7 @@ export function AppearancePanel({
         <SettingRow
           settingId="lock-position"
           label="锁定桌面位置"
-          description="开启后禁止左键拖拽移动并暂停自主漫步，避免误拖宠物，点击互动与右键菜单仍可用"
+          description="禁止拖拽移动并暂停漫步，点击互动与菜单仍可用"
           highlighted={highlightedSettingId === "lock-position"}
         >
           {({ descId }) => (
@@ -151,7 +151,7 @@ export function AppearancePanel({
         <SettingRow
           settingId="game-compat-mode"
           label="游戏兼容模式"
-          description="启用后桌面宠物启用防抢焦点机制（WS_EX_NOACTIVATE），可在无边框全屏或窗口化游戏上方保持置顶显示、自动穿透且暂停漫步，避免压屏或误触；若旧版游戏为真独占全屏，请在游戏内设为「无边框全屏」"
+          description="在无边框全屏或窗口化游戏上方保持置顶且防抢焦点"
           highlighted={highlightedSettingId === "game-compat-mode"}
         >
           {({ descId }) => (
@@ -169,8 +169,8 @@ export function AppearancePanel({
           label="全屏游戏触发策略"
           description={
             settings.gameCompatMode
-              ? "检测到无边框全屏游戏处于前台时：「游戏上方显示」将持续保活置顶并自动全穿透点击；「取消置顶并穿透」让出前景；「全屏时自动隐藏」则在退出后恢复"
-              : "需先开启上方「游戏兼容模式」才会生效；若需边玩游戏边显示桌宠，开启后默认使用「游戏上方显示（推荐）」"
+              ? "检测到全屏游戏时选择置顶穿透、取消置顶或自动隐藏"
+              : "需先开启「游戏兼容模式」，默认在游戏上方显示"
           }
           highlighted={highlightedSettingId === "game-compat-behavior"}
           disabled={!settings.gameCompatMode}

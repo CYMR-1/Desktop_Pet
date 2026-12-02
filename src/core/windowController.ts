@@ -467,6 +467,27 @@ export async function dockPetToEdge(
   return invoke<DockSnapOutcome>("dock_pet_to_edge", { side, bounds });
 }
 
+/**
+ * 查询宠物当前是否接近工作区左/右边缘（用于多种触发场景下的贴边停靠判定）
+ *
+ * 非 Tauri 预览环境或查询失败时返回 `null`。
+ */
+export async function getPetEdgeProximity(
+  thresholdLogicalPx?: number
+): Promise<"left" | "right" | null> {
+  if (!isTauriRuntime()) {
+    return null;
+  }
+  try {
+    const side = await invoke<string | null>("get_pet_edge_proximity", {
+      thresholdLogicalPx,
+    });
+    return side === "left" || side === "right" ? side : null;
+  } catch {
+    return null;
+  }
+}
+
 /** 将宠物窗口重置到工作区右下角 */
 export async function resetPetPosition(): Promise<void> {
   if (!isTauriRuntime()) {

@@ -186,7 +186,7 @@ pub struct AppSettings {
     pub walk_speed: String,
     pub bubble_duration_seconds: u32,
     pub enable_angry_reaction: bool,
-    /// 撞到工作区边缘后的行为："bounce"（反弹）或 "dock"（贴边停靠）
+    /// 撞到工作区边缘后的行为："bounce"（反弹）、"dock"（贴边停靠）或 "random"（随机）
     pub edge_behavior: String,
     /// 空闲多少秒后主动搭话（0 表示关闭，默认关闭以免打扰）
     pub proactive_chat_seconds: u32,
@@ -237,7 +237,7 @@ pub struct PublicAppSettings {
     pub walk_speed: String,
     pub bubble_duration_seconds: u32,
     pub enable_angry_reaction: bool,
-    /// 撞到工作区边缘后的行为："bounce"（反弹）或 "dock"（贴边停靠）
+    /// 撞到工作区边缘后的行为："bounce"（反弹）、"dock"（贴边停靠）或 "random"（随机）
     pub edge_behavior: String,
     /// 空闲多少秒后主动搭话（0 表示关闭，默认关闭以免打扰）
     pub proactive_chat_seconds: u32,
@@ -374,8 +374,11 @@ impl AppSettings {
             self.walk_speed = "normal".to_string();
         }
         self.bubble_duration_seconds = self.bubble_duration_seconds.clamp(1, 10);
-        // 撞边行为只接受反弹与贴边停靠，脏值回退为反弹
-        if self.edge_behavior != "bounce" && self.edge_behavior != "dock" {
+        // 边缘行为只接受反弹、贴边停靠与随机，脏值回退为反弹
+        if self.edge_behavior != "bounce"
+            && self.edge_behavior != "dock"
+            && self.edge_behavior != "random"
+        {
             self.edge_behavior = "bounce".to_string();
         }
         self.proactive_chat_seconds = self.proactive_chat_seconds.min(3600);
@@ -974,6 +977,21 @@ mod tests {
         // v3 迁移：自定义人设迁到该角色名下，旧全局字段被清空
         assert_eq!(sanitized.llm.system_prompt, "");
         assert_eq!(sanitized.system_prompt_for(catalog::default_pet_id()), "保持俏皮");
+
+        // "random" 与 "dock" 属于合法边缘行为，应原样保留
+        let random_edge = AppSettings {
+            edge_behavior: "random".to_string(),
+            ..AppSettings::default()
+        }
+        .sanitized();
+        assert_eq!(random_edge.edge_behavior, "random");
+
+        let dock_edge = AppSettings {
+            edge_behavior: "dock".to_string(),
+            ..AppSettings::default()
+        }
+        .sanitized();
+        assert_eq!(dock_edge.edge_behavior, "dock");
     }
 
     #[test]

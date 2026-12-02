@@ -593,6 +593,130 @@ async function scenarioSettingsPreview(cdp, sessionId) {
     JSON.stringify(repoInfo)
   );
 
+  // 6) 行为与互动：屏幕边缘行为包含 3 项，关闭漫步时不禁用，点击「随机触发」可持久化
+  await clickSettingsNavBySection(cdp, sessionId, "behavior");
+  const edgeInitial = await evaluate(
+    cdp,
+    sessionId,
+    `(() => {
+      const row = document.querySelector('[data-setting-id="edge-behavior"]');
+      const walkSwitch = document.querySelector('[data-setting-id="auto-walk"] .settings-switch');
+      if (!row || !walkSwitch) return null;
+      const options = Array.from(row.querySelectorAll('.settings-segment-option')).map((label) => ({
+        text: (label.textContent || '').trim(),
+        value: label.querySelector('input[type="radio"]')?.value ?? '',
+        disabled: Boolean(label.querySelector('input[type="radio"]')?.disabled),
+      }));
+      const raw = localStorage.getItem('desktop-pet.preview-settings');
+      const stored = raw ? JSON.parse(raw) : null;
+      return {
+        options,
+        walkChecked: walkSwitch.getAttribute('aria-checked') === 'true',
+        originalEdgeBehavior: stored?.edgeBehavior ?? 'bounce',
+      };
+    })()`
+  );
+  const expectedEdgeLabels = ["反弹继续走", "贴边停靠", "随机触发"];
+  check(
+    "屏幕边缘行为含 3 个分段选项（反弹继续走 / 贴边停靠 / 随机触发）",
+    Boolean(
+      edgeInitial &&
+        edgeInitial.options.length === 3 &&
+        expectedEdgeLabels.every((label, index) => edgeInitial.options[index]?.text === label)
+    ),
+    JSON.stringify(edgeInitial)
+  );
+
+  // 若漫步当前开启，先关闭以验证 edge-behavior 不被禁用；随后再测试选中「随机触发」并恢复原状
+  if (edgeInitial?.walkChecked) {
+    await evaluate(
+      cdp,
+      sessionId,
+      `document.querySelector('[data-setting-id="auto-walk"] .settings-switch')?.click()`
+    );
+    await waitFor(
+      cdp,
+      sessionId,
+      `document.querySelector('[data-setting-id="auto-walk"] .settings-switch')?.getAttribute('aria-checked') === 'false'`,
+      5_000,
+      "关闭 auto-walk 开关"
+    );
+  }
+  const edgeWhileWalkOff = await evaluate(
+    cdp,
+    sessionId,
+    `(() => {
+      const row = document.querySelector('[data-setting-id="edge-behavior"]');
+      const segmented = row?.querySelector('.settings-segmented');
+      const inputs = Array.from(row?.querySelectorAll('input[type="radio"]') ?? []);
+      if (!row || !segmented || inputs.length !== 3) return null;
+      return {
+        rowDisabled: row.classList.contains('is-disabled'),
+        segmentedDisabled: segmented.classList.contains('is-disabled'),
+        anyInputDisabled: inputs.some((input) => input.disabled),
+      };
+    })()`
+  );
+  check(
+    "关闭 auto-walk 后屏幕边缘行为分段按钮仍未禁用",
+    Boolean(
+      edgeWhileWalkOff &&
+        !edgeWhileWalkOff.rowDisabled &&
+        !edgeWhileWalkOff.segmentedDisabled &&
+        !edgeWhileWalkOff.anyInputDisabled
+    ),
+    JSON.stringify(edgeWhileWalkOff)
+  );
+
+  await evaluate(
+    cdp,
+    sessionId,
+    `(() => {
+      const row = document.querySelector('[data-setting-id="edge-behavior"]');
+      const target = Array.from(row?.querySelectorAll('.settings-segment-option') ?? [])
+        .find((el) => (el.textContent || '').trim() === '随机触发');
+      target?.click();
+      return !!target;
+    })()`
+  );
+  const edgeRandomSaved = await waitFor(
+    cdp,
+    sessionId,
+    `(() => {
+      const raw = localStorage.getItem('desktop-pet.preview-settings');
+      const stored = raw ? JSON.parse(raw) : null;
+      return stored?.edgeBehavior === 'random' ? stored.edgeBehavior : null;
+    })()`,
+    5_000,
+    "edgeBehavior=random 写入预览存储"
+  );
+  check(
+    "点击「随机触发」后保存到预览存储 edgeBehavior=random",
+    edgeRandomSaved === "random",
+    String(edgeRandomSaved)
+  );
+
+  // 恢复原有边缘行为与 auto-walk 状态，避免污染后续断言
+  const origBehavior = edgeInitial?.originalEdgeBehavior ?? "bounce";
+  if (origBehavior !== "random") {
+    await evaluate(
+      cdp,
+      sessionId,
+      `(() => {
+        const input = document.querySelector('[data-setting-id="edge-behavior"] input[value=' + JSON.stringify(${JSON.stringify(origBehavior)}) + ']');
+        input?.closest('.settings-segment-option')?.click();
+      })()`
+    );
+  }
+  if (edgeInitial?.walkChecked) {
+    await evaluate(
+      cdp,
+      sessionId,
+      `document.querySelector('[data-setting-id="auto-walk"] .settings-switch')?.click()`
+    );
+  }
+  await new Promise((r) => setTimeout(r, 400));
+
   // 3) 专属功能分区与开关写入 localStorage + 专属快捷键卡片
   await clickSettingsNavBySection(cdp, sessionId, "feature:pixel-form");
   await waitFor(cdp, sessionId, `!!document.querySelector('.settings-feature-banner')`, 10_000, ".settings-feature-banner");

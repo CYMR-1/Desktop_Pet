@@ -208,6 +208,56 @@ pub fn compute_dock_snap(
     }
 }
 
+/// 检测角色可视轮廓是否接近工作区左右边缘
+///
+/// 全程使用 `i64` 运算以兼容负坐标副屏与大分辨率显示器；
+/// 当左右两侧均落在阈值内时优先返回距离更近的一侧，距离相等时固定返回 `DockSide::Left`。
+pub fn detect_near_edge(
+    visual: PhysicalBounds,
+    work_area: PhysicalBounds,
+    threshold_px: i32,
+) -> Option<DockSide> {
+    if visual.width == 0 || work_area.width == 0 || threshold_px < 0 {
+        return None;
+    }
+    let visual_w = i64::from(visual.width);
+    let area_w = i64::from(work_area.width);
+    if visual_w > area_w {
+        return None;
+    }
+
+    let threshold = i64::from(threshold_px);
+    let area_left = i64::from(work_area.x);
+    let area_right = area_left + area_w;
+    let visual_left = i64::from(visual.x);
+    let visual_right = visual_left + visual_w;
+
+    let left_dist = visual_left - area_left;
+    let right_dist = area_right - visual_right;
+    // 轮廓明显超出当前工作区（例如跨屏尚未切到对应显示器）时不做贴边判定
+    if left_dist < -threshold || right_dist < -threshold {
+        return None;
+    }
+
+    let left_clamped = left_dist.max(0);
+    let right_clamped = right_dist.max(0);
+    let near_left = left_clamped <= threshold;
+    let near_right = right_clamped <= threshold;
+
+    match (near_left, near_right) {
+        (true, true) => {
+            if left_clamped <= right_clamped {
+                Some(DockSide::Left)
+            } else {
+                Some(DockSide::Right)
+            }
+        }
+        (true, false) => Some(DockSide::Left),
+        (false, true) => Some(DockSide::Right),
+        (false, false) => None,
+    }
+}
+
 /// 轮廓缺失时的保守步进：按**整窗外框**移动一步并夹紧到工作区
 ///
 /// 与 [`compute_walk_step`] 的区别：这里不做轮廓级的撞边判定（调用方按 `hit_edge = false` 处理），
@@ -461,7 +511,7 @@ mod tests {
     use super::{
         clamp_position_to_work_area, compute_anchored_resize_position, compute_content_center_range,
         compute_dock_snap, compute_menu_resize_position, compute_move_step, compute_walk_step,
-        compute_walk_step_by_window, is_correction_sane, is_point_in_rects,
+        compute_walk_step_by_window, detect_near_edge, is_correction_sane, is_point_in_rects,
         should_apply_position_change, visual_correction_to_work_area, visual_rect_physical, DockSide,
         InteractiveRect, MenuPanelSide, PhysicalBounds, EDGE_SNAP_TOLERANCE_PX,
     };
@@ -1235,5 +1285,198 @@ mod tests {
         assert_eq!(min_y, max_y);
         assert_eq!(min_x, -960.0);
         assert_eq!(min_y, 520.0);
+    }
+
+    #[test]
+    fn detect_near_edge_handles_thresholds_negative_monitor_and_ties() {
+        let area = PhysicalBounds {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1040,
+        };
+
+        // 左边缘阈值内外
+        assert_eq!(
+            detect_near_edge(
+                PhysicalBounds {
+                    x: 36,
+                    y: 200,
+                    width: 140,
+                    height: 180,
+                },
+                area,
+                36,
+            ),
+            Some(DockSide::Left)
+        );
+        assert_eq!(
+            detect_near_edge(
+                PhysicalBounds {
+                    x: 37,
+                    y: 200,
+                    width: 140,
+                    height: 180,
+                },
+                area,
+                36,
+            ),
+            None
+        );
+
+        // 右边缘阈值内外
+        assert_eq!(
+            detect_near_edge(
+                PhysicalBounds {
+                    x: 1744,
+                    y: 200,
+                    width: 140,
+                    height: 180,
+                },
+                area,
+                36,
+            ),
+            Some(DockSide::Right)
+        );
+        assert_eq!(
+            detect_near_edge(
+                PhysicalBounds {
+                    x: 1743,
+                    y: 200,
+                    width: 140,
+                    height: 180,
+                },
+                area,
+                36,
+            ),
+            None
+        );
+
+        // 负坐标副屏左右边缘
+        let secondary = PhysicalBounds {
+            x: -1920,
+            y: 0,
+            width: 1920,
+            height: 1040,
+        };
+        assert_eq!(
+            detect_near_edge(
+                PhysicalBounds {
+                    x: -1900,
+                    y: 120,
+                    width: 140,
+                    height: 180,
+                },
+                secondary,
+                36,
+            ),
+            Some(DockSide::Left)
+        );
+        assert_eq!(
+            detect_near_edge(
+                PhysicalBounds {
+                    x: -160,
+                    y: 120,
+                    width: 140,
+                    height: 180,
+                },
+                secondary,
+                36,
+            ),
+            Some(DockSide::Right)
+        );
+
+        // 零尺寸、负阈值与轮廓宽于工作区
+        assert_eq!(
+            detect_near_edge(
+                PhysicalBounds {
+                    x: 0,
+                    y: 0,
+                    width: 0,
+                    height: 100,
+                },
+                area,
+                36,
+            ),
+            None
+        );
+        assert_eq!(
+            detect_near_edge(
+                PhysicalBounds {
+                    x: 0,
+                    y: 0,
+                    width: 100,
+                    height: 100,
+                },
+                PhysicalBounds {
+                    x: 0,
+                    y: 0,
+                    width: 0,
+                    height: 100,
+                },
+                36,
+            ),
+            None
+        );
+        assert_eq!(
+            detect_near_edge(
+                PhysicalBounds {
+                    x: 0,
+                    y: 0,
+                    width: 100,
+                    height: 100,
+                },
+                area,
+                -1,
+            ),
+            None
+        );
+        assert_eq!(
+            detect_near_edge(
+                PhysicalBounds {
+                    x: 0,
+                    y: 0,
+                    width: 2000,
+                    height: 100,
+                },
+                area,
+                36,
+            ),
+            None
+        );
+
+        // 窄工作区下左右同时满足时选较近侧，距离刚好相等时选左侧
+        let narrow = PhysicalBounds {
+            x: 0,
+            y: 0,
+            width: 200,
+            height: 200,
+        };
+        assert_eq!(
+            detect_near_edge(
+                PhysicalBounds {
+                    x: 30,
+                    y: 20,
+                    width: 140,
+                    height: 140,
+                },
+                narrow,
+                36,
+            ),
+            Some(DockSide::Left)
+        );
+        assert_eq!(
+            detect_near_edge(
+                PhysicalBounds {
+                    x: 31,
+                    y: 20,
+                    width: 140,
+                    height: 140,
+                },
+                narrow,
+                36,
+            ),
+            Some(DockSide::Right)
+        );
     }
 }

@@ -103,8 +103,7 @@ export function PetFeaturePanel({
   return (
     <div className="settings-section">
       <div className="settings-feature-banner" role="note">
-        「{descriptor.label}」是 {currentPetProfile.name} 独有的功能，
-        相关设置只保存在该角色名下；切换到其它角色时此分区会自动隐藏。
+        「{descriptor.label}」为 {currentPetProfile.name} 专属功能，设置仅保存在该角色名下。
       </div>
 
       <SettingGroup title="功能设置">

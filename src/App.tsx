@@ -71,6 +71,15 @@ import {
   type PetId,
   type WalkSpeed,
 } from "./core/types";
+import {
+  EDGE_PROXIMITY_THRESHOLD_LOGICAL_PX,
+  IDLE_EDGE_CHECK_MAX_MS,
+  IDLE_EDGE_CHECK_MIN_MS,
+  isEdgeDockCooldownElapsed,
+  resolveDockInwardDirection,
+  shouldTriggerEdgeDock,
+  type EdgeDockTrigger,
+} from "./core/edgeDocking";
 import { usePetStateMachine } from "./core/usePetStateMachine";
 import {
   cancelLlmChat,
@@ -79,6 +88,7 @@ import {
   exitApp,
   getSettings,
   getContextMenuPlacement,
+  getPetEdgeProximity,
   getSystemDoubleClickMs,
   isPrimaryMouseButtonDown,
   isTauriRuntime,
@@ -302,6 +312,18 @@ export function App() {
   /** 立即退出贴边的入口，由状态机注入到形态切换流程里 */
   const clearDockRef = useRef<() => void>(() => {});
 
+  /** 停靠贴边对齐的逐帧重试句柄（停靠贴图轮廓未就绪时按帧重试，不用固定延时） */
+  const dockAlignRafRef = useRef<number | null>(null);
+  /** 停靠落位会话令牌：用于作废已退出停靠或被新请求取代的异步重试 */
+  const dockSessionTokenRef = useRef<number>(0);
+  const cancelDockAlign = useCallback(() => {
+    dockSessionTokenRef.current += 1;
+    if (dockAlignRafRef.current !== null) {
+      window.cancelAnimationFrame(dockAlignRafRef.current);
+      dockAlignRafRef.current = null;
+    }
+  }, []);
+
   /** 「消失」播完、宠物已缩回边缘：如果这次离场是为了继续漫步，就立即起步 */
   const handleDockExitComplete = useCallback(() => {
     const pending = pendingDockWalkRef.current;
@@ -318,11 +340,19 @@ export function App() {
    * 漫步与贴边由这里停掉；飞行由状态机在过渡开始时把状态置回待机而自然停下
    * （App 的飞行 effect 依赖 state，会立刻清理挂起的步进）。
    */
-  const handleFormSwitchRequest = useCallback((target: PetForm) => {
-    cancelAllWalkRef.current();
-    clearDockRef.current();
-    beginFormTransitionRef.current(target);
-  }, []);
+  const handleFormSwitchRequest = useCallback(
+    (target: PetForm) => {
+      cancelAllWalkRef.current();
+      cancelDockAlign();
+      if (stateRef.current === "dock") {
+        lastDockExitAtRef.current = Date.now();
+      }
+      setDockEdge(null);
+      clearDockRef.current();
+      beginFormTransitionRef.current(target);
+    },
+    [cancelDockAlign]
+  );
 
   const {
     petId,
@@ -428,10 +458,20 @@ export function App() {
   const lastEdgeBounceDirectionRef = useRef<-1 | 1 | null>(null);
   const stopActiveWalkRef = useRef<() => void>(() => {});
   const cancelAllWalkRef = useRef<() => void>(() => {});
+  const clearActiveWalkTimersRef = useRef<() => void>(() => {});
   const ensureWalkScheduledRef = useRef<() => void>(() => {});
-  /** 停靠贴边对齐的逐帧重试句柄（停靠贴图轮廓未就绪时按帧重试，不用固定延时） */
-  const dockAlignRafRef = useRef<number | null>(null);
   const stateRef = useRef(state);
+  const prevDockStateRef = useRef(state);
+  const prevFormForDockRef = useRef<PetForm>(form);
+  const lastDockExitAtRef = useRef<number>(0);
+  const dragDockCheckTimerRef = useRef<number | null>(null);
+  const formReturnDockTimerRef = useRef<number | null>(null);
+  const edgeDockCheckTokenRef = useRef<number>(0);
+  const unmountedRef = useRef<boolean>(false);
+  const gameCompatActiveRef = useRef<boolean>(gameCompatActive);
+  const triggerEdgeDockCheckRef = useRef<(trigger: EdgeDockTrigger) => Promise<void>>(
+    async () => {}
+  );
   /** 上一次用户操作时间戳，用于「空闲定时主动搭话」 */
   const lastInteractionAtRef = useRef<number>(Date.now());
   /** 右键菜单开合镜像，供定时器回调读取最新值 */
@@ -485,6 +525,7 @@ export function App() {
   supportsPixelFormRef.current = supportsPixelFormRuntime;
   passthroughLockedRef.current = passthroughLocked;
   edgeBehaviorRef.current = edgeBehavior;
+  gameCompatActiveRef.current = gameCompatActive;
 
   // 启动时读取系统双击时限：双击判定必须跟随系统设置，写死窗口会误伤慢速双击
   useEffect(() => {
@@ -699,6 +740,10 @@ export function App() {
       window.clearTimeout(settleTimerRef.current);
       settleTimerRef.current = null;
     }
+    if (dragDockCheckTimerRef.current !== null) {
+      window.clearTimeout(dragDockCheckTimerRef.current);
+      dragDockCheckTimerRef.current = null;
+    }
     if (!isDraggingRef.current) {
       return;
     }
@@ -716,12 +761,27 @@ export function App() {
         window.setTimeout(() => {
           settlingRef.current = false;
         }, DRAG_SETTLE_DEBOUNCE_MS);
-        if (rememberPositionRef.current) {
-          lastWalkPersistAtRef.current = Date.now();
-          void saveCurrentPetPosition().catch(() => {
-            // 位置记忆失败不影响落位，下次拖拽或漫步会再次尝试
-          });
-        }
+        const persistPromise = rememberPositionRef.current
+          ? (() => {
+              lastWalkPersistAtRef.current = Date.now();
+              return saveCurrentPetPosition().catch(() => {
+                // 位置记忆失败不影响落位，下次拖拽或漫步会再次尝试
+              });
+            })()
+          : Promise.resolve();
+        void persistPromise.finally(() => {
+          if (unmountedRef.current || isDraggingRef.current) {
+            return;
+          }
+          if (dragDockCheckTimerRef.current !== null) {
+            window.clearTimeout(dragDockCheckTimerRef.current);
+          }
+          // 夹紧并落盘完成约 180ms 后检测是否停在屏幕左右边缘附近
+          dragDockCheckTimerRef.current = window.setTimeout(() => {
+            dragDockCheckTimerRef.current = null;
+            void triggerEdgeDockCheckRef.current("dragDrop");
+          }, DRAG_SETTLE_DEBOUNCE_MS);
+        });
       });
   }, [endDrag]);
 
@@ -1432,6 +1492,287 @@ export function App() {
     };
   }, [bubbleChatOpen, syncInteractiveRects]);
 
+  // 漫步落点记忆做节流：一次漫步只移动几十像素，没必要每次都原子落盘（写放大）
+  const persistWalkedPosition = useCallback(() => {
+    if (!rememberPositionRef.current) {
+      return;
+    }
+    const now = Date.now();
+    if (now - lastWalkPersistAtRef.current < WALK_POSITION_PERSIST_INTERVAL_MS) {
+      return;
+    }
+    lastWalkPersistAtRef.current = now;
+    void saveCurrentPetPosition().catch(() => {
+      // 位置落盘失败不影响漫步，下一次节流窗口内会再尝试
+    });
+  }, []);
+
+  /**
+   * 停靠落位必须用「常驻」姿态的轮廓
+   *
+   * 出现 / 消失是贴着画布边缘滑动的过渡帧，轮廓只有一条细边（实测出现首帧仅 15×90 像素），
+   * 按它落位会把窗口贴到错的位置。四段停靠素材共用同一张画布，因此用常驻段的静态轮廓
+   * 配合当前贴图元素的布局盒就能算出正确落点。
+   * 没有拆分停靠阶段的角色沿用当前可见帧轮廓（与拆分前的行为完全一致）。
+   */
+  const resolveDockAlignMask = useCallback(
+    (retry: () => void) => {
+      const currentProfile = getPetProfile(currentPetIdRef.current);
+      if (Object.keys(currentProfile.dockSegments).length === 0) {
+        return currentAlphaMask();
+      }
+      const staySrc = getDockSegmentAsset(currentProfile, "stay").src;
+      const cached = petMaskCacheRef.current.get(staySrc);
+      if (cached) {
+        return cached;
+      }
+      // 常驻段还没被渲染过（材质缓存里没有）时，用自建 crossOrigin 图片静态采样一次；
+      // 采样完成后重新给足逐帧重试次数再落位。
+      if (dockStayMaskLoadingRef.current !== staySrc) {
+        dockStayMaskLoadingRef.current = staySrc;
+        void loadPetAlphaMask(staySrc).then((mask) => {
+          dockStayMaskLoadingRef.current = null;
+          if (!mask || unmountedRef.current) {
+            return;
+          }
+          petMaskCacheRef.current.set(staySrc, mask);
+          retry();
+        });
+      }
+      return null;
+    },
+    [currentAlphaMask]
+  );
+
+  /**
+   * 当前渲染的贴图是否已经是贴边素材
+   *
+   * 落位要用贴边贴图的布局盒来换算轮廓坐标：状态刚切到 `dock`、React 还没提交
+   * 新贴图时，`img` 仍是漫步贴图（宽高比不同），此时算出的落点会偏。
+   */
+  const isDockSegmentRendered = useCallback(() => {
+    const renderedSrc = petAssetSrcRef.current;
+    if (!renderedSrc) {
+      return false;
+    }
+    const currentProfile = getPetProfile(currentPetIdRef.current);
+    const segmentSrcs = Object.values(currentProfile.dockSegments)
+      .map((segment) => segment?.src)
+      .filter((src): src is string => Boolean(src));
+    if (segmentSrcs.length > 0) {
+      return segmentSrcs.includes(renderedSrc);
+    }
+    // 没拆分阶段的角色只有一张停靠贴图：确认当前渲染的确实是它
+    return renderedSrc === (currentProfile.assets.dock?.src ?? "");
+  }, []);
+
+  // 停靠贴边：等停靠贴图的 alpha 轮廓就绪后，把轮廓交给后端一次性算出落位。
+  // 轮廓缺失（贴图刚切换 / 遮罩还在解码）时逐帧重试，最多 DOCK_ALIGN_MAX_ATTEMPTS 帧，
+  // 覆盖「首帧延迟」而不需要任何固定延时；后端返回 snapped:false 或失败时不再重置计数，防止死循环。
+  const alignDockToEdge = useCallback(
+    (side: "left" | "right", token: number) => {
+      let attempts = 0;
+      const scheduleAttempt = () => {
+        if (
+          unmountedRef.current ||
+          token !== dockSessionTokenRef.current ||
+          stateRef.current !== "dock" ||
+          dockAlignRafRef.current !== null ||
+          attempts >= DOCK_ALIGN_MAX_ATTEMPTS
+        ) {
+          return;
+        }
+        dockAlignRafRef.current = window.requestAnimationFrame(attempt);
+      };
+      // 常驻轮廓异步加载完成时最多保留一次落位机会，仍受 DOCK_ALIGN_MAX_ATTEMPTS 上限约束
+      const retryOnMaskReady = () => {
+        if (token !== dockSessionTokenRef.current) {
+          return;
+        }
+        if (attempts >= DOCK_ALIGN_MAX_ATTEMPTS) {
+          attempts = DOCK_ALIGN_MAX_ATTEMPTS - 1;
+        }
+        scheduleAttempt();
+      };
+
+      function attempt() {
+        dockAlignRafRef.current = null;
+        if (
+          unmountedRef.current ||
+          token !== dockSessionTokenRef.current ||
+          isDraggingRef.current ||
+          stateRef.current !== "dock"
+        ) {
+          return;
+        }
+        attempts += 1;
+        const imageBox = measureLayoutBox(
+          petRef.current?.querySelector<HTMLElement>("img, video") ?? null
+        );
+        const mask = isDockSegmentRendered()
+          ? resolveDockAlignMask(retryOnMaskReady)
+          : null;
+        if (!mask || !imageBox) {
+          scheduleAttempt();
+          return;
+        }
+        const bounds = maskContentRect(mask, imageBox, petFlippedRef.current);
+        void dockPetToEdge(side, bounds)
+          .then((outcome) => {
+            if (token !== dockSessionTokenRef.current) {
+              return;
+            }
+            // snapped=false 说明轮廓尺寸不可用（例如贴图尚未布局完成），在剩余上限内再试
+            if (!outcome.snapped) {
+              scheduleAttempt();
+            }
+          })
+          .catch(() => {
+            if (token === dockSessionTokenRef.current) {
+              scheduleAttempt();
+            }
+          });
+      }
+
+      attempt();
+    },
+    [isDockSegmentRendered, resolveDockAlignMask]
+  );
+
+  // 停靠落位入口（组件级复用）：关闭自主漫步时也能在边缘触发贴边停靠
+  const dockAtEdgeNow = useCallback(
+    (inwardDir: -1 | 1) => {
+      if (
+        unmountedRef.current ||
+        isDraggingRef.current ||
+        formRef.current !== "human" ||
+        formPhaseRef.current !== "none" ||
+        edgeBehaviorRef.current === "bounce"
+      ) {
+        return;
+      }
+      clearActiveWalkTimersRef.current();
+      cancelDockAlign();
+      const token = dockSessionTokenRef.current;
+      const side: "left" | "right" = inwardDir > 0 ? "left" : "right";
+      walkDirectionRef.current = inwardDir;
+      setWalkDirection(inwardDir);
+      lastEdgeBounceDirectionRef.current = inwardDir;
+      setDockEdge(side);
+      persistWalkedPosition();
+      stateRef.current = "dock";
+      dockAtEdge();
+      // 停靠贴图与漫步贴图宽高比不同，需等停靠贴图轮廓就绪后由后端一次性算准落位
+      dockAlignRafRef.current = window.requestAnimationFrame(() =>
+        alignDockToEdge(side, token)
+      );
+      if (!isDraggingRef.current) {
+        ensureWalkScheduledRef.current();
+      }
+    },
+    [alignDockToEdge, cancelDockAlign, dockAtEdge, persistWalkedPosition]
+  );
+
+  /** 判断当前状态与冷却是否允许发起边缘停靠接近检查 */
+  const canAttemptEdgeDock = useCallback((trigger: EdgeDockTrigger): boolean => {
+    if (unmountedRef.current || !isTauriRuntime()) {
+      return false;
+    }
+    if (formRef.current !== "human" || formPhaseRef.current !== "none") {
+      return false;
+    }
+    if (
+      lockPositionRef.current ||
+      passthroughLockedRef.current ||
+      menuOpenRef.current ||
+      bubbleChatOpenRef.current ||
+      gameCompatActiveRef.current ||
+      isDraggingRef.current
+    ) {
+      return false;
+    }
+    if (edgeBehaviorRef.current === "bounce") {
+      return false;
+    }
+    if (stateRef.current !== "idle") {
+      return false;
+    }
+    return isEdgeDockCooldownElapsed(lastDockExitAtRef.current, Date.now(), trigger);
+  }, []);
+
+  /** 统一的边缘停靠触发检查：查询后端靠近哪一侧边缘，并按触发来源概率决定是否贴边 */
+  const triggerEdgeDockCheck = useCallback(
+    async (trigger: EdgeDockTrigger): Promise<void> => {
+      if (!canAttemptEdgeDock(trigger)) {
+        return;
+      }
+      const checkToken = (edgeDockCheckTokenRef.current += 1);
+      const side = await getPetEdgeProximity(EDGE_PROXIMITY_THRESHOLD_LOGICAL_PX);
+      if (checkToken !== edgeDockCheckTokenRef.current || !canAttemptEdgeDock(trigger)) {
+        return;
+      }
+      if (!side || !shouldTriggerEdgeDock(edgeBehaviorRef.current, trigger)) {
+        return;
+      }
+      dockAtEdgeNow(resolveDockInwardDirection(side));
+    },
+    [canAttemptEdgeDock, dockAtEdgeNow]
+  );
+
+  triggerEdgeDockCheckRef.current = triggerEdgeDockCheck;
+
+  // 组件卸载时统一作废异步停靠对齐与边缘检测定时器
+  useEffect(() => {
+    unmountedRef.current = false;
+    return () => {
+      unmountedRef.current = true;
+      if (dragDockCheckTimerRef.current !== null) {
+        window.clearTimeout(dragDockCheckTimerRef.current);
+        dragDockCheckTimerRef.current = null;
+      }
+      if (formReturnDockTimerRef.current !== null) {
+        window.clearTimeout(formReturnDockTimerRef.current);
+        formReturnDockTimerRef.current = null;
+      }
+      cancelDockAlign();
+    };
+  }, [cancelDockAlign]);
+
+  // 当切入不允许停靠的场景或将边缘行为改为 "bounce" 时清理停靠状态；
+  // 仅关闭自主漫步或切换到 "random" 时保留当前停靠姿态
+  useEffect(() => {
+    if (
+      !isTauriRuntime() ||
+      form !== "human" ||
+      formPhase !== "none" ||
+      lockPosition ||
+      passthroughLocked ||
+      menuState.open ||
+      bubbleChatOpen ||
+      gameCompatActive ||
+      edgeBehavior === "bounce"
+    ) {
+      cancelDockAlign();
+      pendingDockWalkRef.current = null;
+      if (stateRef.current === "dock") {
+        lastDockExitAtRef.current = Date.now();
+      }
+      setDockEdge(null);
+      clearDock();
+    }
+  }, [
+    bubbleChatOpen,
+    cancelDockAlign,
+    clearDock,
+    edgeBehavior,
+    form,
+    formPhase,
+    gameCompatActive,
+    lockPosition,
+    menuState.open,
+    passthroughLocked,
+  ]);
+
   // 桌面自主漫步调度：仅在允许漫步、未锁定位置、未处于游戏兼容保护且未打开菜单/气泡聊天时生效
   useEffect(() => {
     if (
@@ -1448,16 +1789,11 @@ export function App() {
     ) {
       stopActiveWalkRef.current = () => {};
       cancelAllWalkRef.current = () => {};
+      clearActiveWalkTimersRef.current = () => {};
       ensureWalkScheduledRef.current = () => {};
       startWalkNowRef.current = () => {};
       pendingDockWalkRef.current = null;
-      if (dockAlignRafRef.current !== null) {
-        window.cancelAnimationFrame(dockAlignRafRef.current);
-        dockAlignRafRef.current = null;
-      }
       setWalkDirection(null);
-      setDockEdge(null);
-      clearDock();
       setWalking(false);
       return;
     }
@@ -1468,29 +1804,10 @@ export function App() {
     let stepTimer: number | null = null;
     let stepping = false;
 
-    // 漫步落点记忆做节流：一次漫步只移动几十像素，没必要每次都原子落盘（写放大）
-    const persistWalkedPosition = () => {
-      if (!rememberPositionRef.current) {
-        return;
-      }
-      const now = Date.now();
-      if (now - lastWalkPersistAtRef.current < WALK_POSITION_PERSIST_INTERVAL_MS) {
-        return;
-      }
-      lastWalkPersistAtRef.current = now;
-      void saveCurrentPetPosition().catch(() => {
-        // 位置落盘失败不影响漫步，下一次节流窗口内会再尝试
-      });
-    };
-
     const clearActiveWalkTimers = () => {
       if (walkStopTimer !== null) {
         window.clearTimeout(walkStopTimer);
         walkStopTimer = null;
-      }
-      if (dockAlignRafRef.current !== null) {
-        window.cancelAnimationFrame(dockAlignRafRef.current);
-        dockAlignRafRef.current = null;
       }
       if (stepTimer !== null) {
         window.clearInterval(stepTimer);
@@ -1498,6 +1815,8 @@ export function App() {
       }
       stepping = false;
     };
+
+    clearActiveWalkTimersRef.current = clearActiveWalkTimers;
 
     const clearAllWalkTimers = () => {
       if (idleWaitTimer !== null) {
@@ -1511,6 +1830,10 @@ export function App() {
     const startWalk = (direction: -1 | 1, speak: boolean) => {
       if (cancelled || isDraggingRef.current) {
         return;
+      }
+      cancelDockAlign();
+      if (stateRef.current === "dock") {
+        lastDockExitAtRef.current = Date.now();
       }
       setDockEdge(null);
       walkDirectionRef.current = direction;
@@ -1532,7 +1855,7 @@ export function App() {
             }
             if (result.hitEdge) {
               const inwardDir: -1 | 1 = result.direction < 0 ? -1 : 1;
-              if (edgeBehaviorRef.current === "dock") {
+              if (shouldTriggerEdgeDock(edgeBehaviorRef.current, "walkHit")) {
                 // 贴边停靠：停在边缘进入 dock 状态，并把下一次起步方向设为向内
                 dockAtEdgeNow(inwardDir);
                 return;
@@ -1560,6 +1883,9 @@ export function App() {
         walkStopTimer = null;
         // persistWalkedPosition 由 stopActiveWalk 统一处理，避免重复落盘
         stopActiveWalkRef.current();
+        if (!cancelled) {
+          void triggerEdgeDockCheckRef.current("walkStop");
+        }
       }, durationMs);
     };
 
@@ -1599,143 +1925,15 @@ export function App() {
       }, waitMs);
     };
 
-    /**
-     * 停靠落位必须用「常驻」姿态的轮廓
-     *
-     * 出现 / 消失是贴着画布边缘滑动的过渡帧，轮廓只有一条细边（实测出现首帧仅 15×90 像素），
-     * 按它落位会把窗口贴到错的位置。四段停靠素材共用同一张画布，因此用常驻段的静态轮廓
-     * 配合当前贴图元素的布局盒就能算出正确落点。
-     * 没有拆分停靠阶段的角色沿用当前可见帧轮廓（与拆分前的行为完全一致）。
-     */
-    const resolveDockAlignMask = (retry: () => void) => {
-      const profile = getPetProfile(currentPetIdRef.current);
-      if (Object.keys(profile.dockSegments).length === 0) {
-        return currentAlphaMask();
-      }
-      const staySrc = getDockSegmentAsset(profile, "stay").src;
-      const cached = petMaskCacheRef.current.get(staySrc);
-      if (cached) {
-        return cached;
-      }
-      // 常驻段还没被渲染过（材质缓存里没有）时，用自建 crossOrigin 图片静态采样一次；
-      // 采样完成后重新给足逐帧重试次数再落位。
-      if (dockStayMaskLoadingRef.current !== staySrc) {
-        dockStayMaskLoadingRef.current = staySrc;
-        void loadPetAlphaMask(staySrc).then((mask) => {
-          dockStayMaskLoadingRef.current = null;
-          if (!mask) {
-            return;
-          }
-          petMaskCacheRef.current.set(staySrc, mask);
-          retry();
-        });
-      }
-      return null;
-    };
-
-    /**
-     * 当前渲染的贴图是否已经是贴边素材
-     *
-     * 落位要用贴边贴图的布局盒来换算轮廓坐标：状态刚切到 `dock`、React 还没提交
-     * 新贴图时，`img` 仍是漫步贴图（宽高比不同），此时算出的落点会偏。
-     */
-    const isDockSegmentRendered = () => {
-      const renderedSrc = petAssetSrcRef.current;
-      if (!renderedSrc) {
-        return false;
-      }
-      const profile = getPetProfile(currentPetIdRef.current);
-      const segmentSrcs = Object.values(profile.dockSegments)
-        .map((segment) => segment?.src)
-        .filter((src): src is string => Boolean(src));
-      if (segmentSrcs.length > 0) {
-        return segmentSrcs.includes(renderedSrc);
-      }
-      // 没拆分阶段的角色只有一张停靠贴图：确认当前渲染的确实是它
-      return renderedSrc === (profile.assets.dock?.src ?? "");
-    };
-
-    // 停靠贴边：等停靠贴图的 alpha 轮廓就绪后，把轮廓交给后端一次性算出落位。
-    // 轮廓缺失（贴图刚切换 / 遮罩还在解码）时逐帧重试，最多 DOCK_ALIGN_MAX_ATTEMPTS 帧，
-    // 覆盖「首帧延迟」而不需要任何固定延时；后端返回 snapped:false 或失败时不再重置计数，防止死循环。
-    const alignDockToEdge = (side: "left" | "right") => {
-      let attempts = 0;
-      const scheduleAttempt = () => {
-        if (
-          cancelled ||
-          stateRef.current !== "dock" ||
-          dockAlignRafRef.current !== null ||
-          attempts >= DOCK_ALIGN_MAX_ATTEMPTS
-        ) {
-          return;
-        }
-        dockAlignRafRef.current = window.requestAnimationFrame(attempt);
-      };
-      // 常驻轮廓异步加载完成时最多保留一次落位机会，仍受 DOCK_ALIGN_MAX_ATTEMPTS 上限约束
-      const retryOnMaskReady = () => {
-        if (attempts >= DOCK_ALIGN_MAX_ATTEMPTS) {
-          attempts = DOCK_ALIGN_MAX_ATTEMPTS - 1;
-        }
-        scheduleAttempt();
-      };
-
-      function attempt() {
-        dockAlignRafRef.current = null;
-        if (cancelled || isDraggingRef.current || stateRef.current !== "dock") {
-          return;
-        }
-        attempts += 1;
-        const imageBox = measureLayoutBox(
-          petRef.current?.querySelector<HTMLElement>("img, video") ?? null
-        );
-        const mask = isDockSegmentRendered() ? resolveDockAlignMask(retryOnMaskReady) : null;
-        if (!mask || !imageBox) {
-          scheduleAttempt();
-          return;
-        }
-        const bounds = maskContentRect(mask, imageBox, petFlippedRef.current);
-        void dockPetToEdge(side, bounds)
-          .then((outcome) => {
-            // snapped=false 说明轮廓尺寸不可用（例如贴图尚未布局完成），在剩余上限内再试
-            if (!outcome.snapped) {
-              scheduleAttempt();
-            }
-          })
-          .catch(() => {
-            scheduleAttempt();
-          });
-      }
-
-      attempt();
-    };
-
-    // 撞边停靠：停在边缘、更新朝向并进入 dock 状态，随后按正常间隔排下一次漫步
-    const dockAtEdgeNow = (inwardDir: -1 | 1) => {
-      clearActiveWalkTimers();
-      walkDirectionRef.current = inwardDir;
-      setWalkDirection(inwardDir);
-      lastEdgeBounceDirectionRef.current = inwardDir;
-      setDockEdge(inwardDir > 0 ? "left" : "right");
-      persistWalkedPosition();
-      dockAtEdge();
-      // 停靠贴图与漫步贴图宽高比不同，切换后角色在窗口内的水平位置会整体平移。
-      // 过去这里固定等 220ms 再朝边缘「走 1 像素」，指望后端夹紧兜底——但步进只移动
-      // 1 像素，两侧各差十几像素时根本贴不住（实测 hit_edge 仍为 false）。
-      // 现在改为：等**停靠贴图**的 alpha 轮廓就绪后，把轮廓交给后端一次性算出落位。
-      dockAlignRafRef.current = window.requestAnimationFrame(() =>
-        alignDockToEdge(inwardDir > 0 ? "left" : "right")
-      );
-      if (!cancelled && !isDraggingRef.current && stateRef.current !== "sleep") {
-        scheduleNextWalk();
-      }
-    };
-
     // 封装活跃漫步清理逻辑，供打断或结束漫步时清除活跃步进定时器并继续待机排期
     stopActiveWalkRef.current = () => {
       clearActiveWalkTimers();
       pendingDockWalkRef.current = null;
       setWalkDirection(null);
       setDockEdge(null);
+      if (stateRef.current === "walk") {
+        stateRef.current = formRef.current === "pixel" ? "pixelIdle" : "idle";
+      }
       setWalking(false);
       // 被打断（拖拽/菜单/入睡）时也要记住当前落点，否则退出后位置会回退到更早一次落盘
       persistWalkedPosition();
@@ -1757,7 +1955,7 @@ export function App() {
       if (
         !cancelled &&
         !isDraggingRef.current &&
-        stateRef.current === "idle" &&
+        (stateRef.current === "idle" || stateRef.current === "dock") &&
         idleWaitTimer === null &&
         stepTimer === null &&
         walkStopTimer === null
@@ -1773,13 +1971,9 @@ export function App() {
     return () => {
       cancelled = true;
       clearAllWalkTimers();
-      // 停靠贴边对齐可能仍在等待中：卸载/重建漫步逻辑时一并取消
-      if (dockAlignRafRef.current !== null) {
-        window.cancelAnimationFrame(dockAlignRafRef.current);
-        dockAlignRafRef.current = null;
-      }
       stopActiveWalkRef.current = () => {};
       cancelAllWalkRef.current = () => {};
+      clearActiveWalkTimersRef.current = () => {};
       ensureWalkScheduledRef.current = () => {};
       startWalkNowRef.current = () => {};
       pendingDockWalkRef.current = null;
@@ -1790,26 +1984,123 @@ export function App() {
     autoWalkEnabled,
     beginDockExit,
     bubbleChatOpen,
-    clearDock,
-    dockAtEdge,
+    cancelDockAlign,
+    dockAtEdgeNow,
     form,
     formPhase,
     gameCompatActive,
     lockPosition,
     menuState.open,
     passthroughLocked,
+    persistWalkedPosition,
     setWalking,
     walkSpeed,
   ]);
 
-  // 进入睡眠时立即清理全部漫步计时器；从睡眠唤醒回到待机时恢复自主漫步排期
+  // 追踪离开停靠的时间戳并同步清理停靠边缘方向；同时保留入睡清表与醒来恢复漫步排期
   useEffect(() => {
+    const prevState = prevDockStateRef.current;
+    prevDockStateRef.current = state;
+    if (prevState === "dock" && state !== "dock") {
+      lastDockExitAtRef.current = Date.now();
+      cancelDockAlign();
+      setDockEdge(null);
+      if (state !== "walk") {
+        setWalkDirection(null);
+      }
+    }
+
     if (state === "sleep") {
       cancelAllWalkRef.current();
     } else if (state === "idle") {
       ensureWalkScheduledRef.current();
     }
-  }, [state]);
+  }, [cancelDockAlign, state]);
+
+  // 像素形态切回人形且过渡结束后短延时检查是否靠近边缘并触发贴边停靠
+  useEffect(() => {
+    if (formReturnDockTimerRef.current !== null) {
+      window.clearTimeout(formReturnDockTimerRef.current);
+      formReturnDockTimerRef.current = null;
+    }
+    if (formPhase !== "none") {
+      return;
+    }
+    const prevForm = prevFormForDockRef.current;
+    prevFormForDockRef.current = form;
+    if (isTauriRuntime() && prevForm !== "human" && form === "human") {
+      formReturnDockTimerRef.current = window.setTimeout(() => {
+        formReturnDockTimerRef.current = null;
+        void triggerEdgeDockCheckRef.current("formReturn");
+      }, DRAG_SETTLE_DEBOUNCE_MS);
+    }
+    return () => {
+      if (formReturnDockTimerRef.current !== null) {
+        window.clearTimeout(formReturnDockTimerRef.current);
+        formReturnDockTimerRef.current = null;
+      }
+    };
+  }, [form, formPhase]);
+
+  // 独立边缘待机检查调度：人形待机且允许贴边时按 12–22s 随机间隔触发边缘接近检测
+  useEffect(() => {
+    if (
+      !isTauriRuntime() ||
+      state !== "idle" ||
+      form !== "human" ||
+      formPhase !== "none" ||
+      lockPosition ||
+      passthroughLocked ||
+      menuState.open ||
+      bubbleChatOpen ||
+      gameCompatActive ||
+      edgeBehavior === "bounce"
+    ) {
+      return;
+    }
+
+    let cancelled = false;
+    let timer: number | null = null;
+
+    const scheduleCheck = () => {
+      if (cancelled) {
+        return;
+      }
+      const delayMs =
+        IDLE_EDGE_CHECK_MIN_MS +
+        Math.floor(Math.random() * (IDLE_EDGE_CHECK_MAX_MS - IDLE_EDGE_CHECK_MIN_MS));
+      timer = window.setTimeout(() => {
+        timer = null;
+        if (cancelled) {
+          return;
+        }
+        void triggerEdgeDockCheckRef.current("idle").finally(() => {
+          if (!cancelled && stateRef.current === "idle") {
+            scheduleCheck();
+          }
+        });
+      }, delayMs);
+    };
+
+    scheduleCheck();
+
+    return () => {
+      cancelled = true;
+      if (timer !== null) {
+        window.clearTimeout(timer);
+      }
+    };
+  }, [
+    bubbleChatOpen,
+    edgeBehavior,
+    form,
+    formPhase,
+    gameCompatActive,
+    lockPosition,
+    menuState.open,
+    passthroughLocked,
+    state,
+  ]);
 
   /**
    * 像素飞行会话的生命周期
@@ -2310,7 +2601,16 @@ export function App() {
       }
 
       dragInitiated = true;
-      // 拖拽优先：取消尚未结算的双击，避免拖拽中弹出气泡聊天
+      // 拖拽优先：取消尚未结算的双击与上一轮拖拽/形态切回后的边缘停靠检测
+      if (dragDockCheckTimerRef.current !== null) {
+        window.clearTimeout(dragDockCheckTimerRef.current);
+        dragDockCheckTimerRef.current = null;
+      }
+      if (formReturnDockTimerRef.current !== null) {
+        window.clearTimeout(formReturnDockTimerRef.current);
+        formReturnDockTimerRef.current = null;
+      }
+      edgeDockCheckTokenRef.current += 1;
       cancelPendingDoubleClick();
       cleanup();
 

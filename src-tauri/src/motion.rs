@@ -14,8 +14,8 @@ use tauri::{AppHandle, Manager, PhysicalPosition, Position, WebviewWindow};
 
 use crate::window_math::{
     clamp_position_to_work_area, compute_content_center_range, compute_dock_snap,
-    compute_move_step, compute_walk_step, compute_walk_step_by_window, DockSide, InteractiveRect,
-    PhysicalBounds,
+    compute_move_step, compute_walk_step, compute_walk_step_by_window, detect_near_edge,
+    DockSide, InteractiveRect, PhysicalBounds,
 };
 use crate::{
     clamp_window_position_inner, ensure_window_label, mapping_window_position,
@@ -557,6 +557,93 @@ pub(crate) fn dock_pet_to_edge(
         x: applied_x,
         y: applied_y,
     })
+}
+
+/// 查询角色当前是否接近工作区左/右边缘（用于拖拽落位、漫步结束与空闲靠边检测）
+#[tauri::command]
+pub(crate) fn get_pet_edge_proximity(
+    threshold_logical_px: Option<f64>,
+    window: WebviewWindow,
+    app: AppHandle,
+) -> Result<Option<String>, String> {
+    ensure_window_label(&window, &["main"])?;
+    if APP_EXITING.load(Ordering::SeqCst) {
+        return Ok(None);
+    }
+
+    let Some(main_win) = app.get_webview_window("main") else {
+        return Ok(None);
+    };
+    if !main_win.is_visible().unwrap_or(false) {
+        return Ok(None);
+    }
+
+    {
+        let pet_state = app.state::<PetWindowState>();
+        let guard = match pet_state.inner.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if guard.menu_open
+            || guard.bubble_chat_open
+            || guard.dragging
+            || guard.settings.lock_position
+        {
+            return Ok(None);
+        }
+    }
+
+    let monitor = match main_win.current_monitor().map_err(|err| err.to_string())? {
+        Some(monitor) => Some(monitor),
+        None => main_win.primary_monitor().map_err(|err| err.to_string())?,
+    };
+    let Some(monitor) = monitor else {
+        return Ok(None);
+    };
+
+    let scale = monitor.scale_factor();
+    let safe_scale = if scale > 0.0 { scale } else { 1.0 };
+    let raw_threshold = threshold_logical_px.unwrap_or(36.0);
+    let safe_threshold_logical = if raw_threshold.is_finite() {
+        raw_threshold
+    } else {
+        36.0
+    }
+    .clamp(0.0, 200.0);
+    let threshold_px = (safe_threshold_logical * safe_scale).round() as i32;
+
+    let pos = main_win.outer_position().map_err(|err| err.to_string())?;
+    let outer_size = main_win.outer_size().map_err(|err| err.to_string())?;
+    let inner_size = main_win.inner_size().map_err(|err| err.to_string())?;
+    let area = monitor.work_area();
+    let area_bounds = PhysicalBounds {
+        x: area.position.x,
+        y: area.position.y,
+        width: area.size.width,
+        height: area.size.height,
+    };
+
+    let logical_bounds = app
+        .state::<PetWindowState>()
+        .snapshot_visual_bounds(LayoutKey {
+            width: inner_size.width,
+            height: inner_size.height,
+            scale_factor: safe_scale,
+        });
+    let visual = match logical_bounds {
+        Some(bounds) => resolve_visual_mapping(&main_win, safe_scale, bounds)?.visual,
+        None => PhysicalBounds {
+            x: pos.x,
+            y: pos.y,
+            width: outer_size.width,
+            height: outer_size.height,
+        },
+    };
+
+    Ok(detect_near_edge(visual, area_bounds, threshold_px).map(|side| match side {
+        DockSide::Left => "left".to_string(),
+        DockSide::Right => "right".to_string(),
+    }))
 }
 
 pub(crate) fn reset_pet_position_inner(app: &AppHandle) -> Result<(), String> {

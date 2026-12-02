@@ -14,22 +14,22 @@ export const SHORTCUT_ITEMS: ShortcutItemMeta[] = [
   {
     action: "toggleVisibility",
     label: "显示 / 隐藏宠物",
-    description: "快速显示桌面宠物或将其隐藏到系统托盘",
+    description: "显示或隐藏桌面宠物",
   },
   {
     action: "togglePassthrough",
     label: "锁定鼠标穿透",
-    description: "切换宠物窗口是否忽略鼠标点击（穿透期间仍可用快捷键还原）",
+    description: "切换鼠标穿透锁定（穿透期间可用快捷键还原）",
   },
   {
     action: "toggleAlwaysOnTop",
     label: "窗口置顶",
-    description: "切换宠物窗口是否始终悬浮在其它窗口之上",
+    description: "切换宠物窗口是否置顶显示",
   },
   {
     action: "toggleAutoWalk",
     label: "桌面自主漫步",
-    description: "开关宠物的自主漫步行为",
+    description: "开关桌面自主漫步",
   },
   {
     action: "openChat",
@@ -44,13 +44,13 @@ export const SHORTCUT_ITEMS: ShortcutItemMeta[] = [
   {
     action: "togglePixelForm",
     label: "手动切换形态",
-    description: "在人形与像素小人形态之间立即切换（仅支持像素形态的角色生效）",
+    description: "立即在人形与像素形态间切换",
     featureId: "pixel-form",
   },
   {
     action: "togglePixelFlight",
     label: "手动控制飞行",
-    description: "在像素形态下手动触发起飞巡航或降落回待机（仅支持像素形态的角色生效）",
+    description: "在像素形态下手动起飞或降落",
     featureId: "pixel-form",
   },
 ];

@@ -57,7 +57,7 @@ function PixelFormShortcutsGroup({
   return (
     <SettingGroup
       title="专属快捷键"
-      description="在任意窗口中按下全局组合键即可直接切换像素形态或控制起降，录制后会立即生效。"
+      description="在任意窗口按下组合键即可切换形态或控制起降，录制后立即生效"
       action={
         !shortcuts.enabled ? (
           <button
@@ -73,7 +73,7 @@ function PixelFormShortcutsGroup({
       {!shortcuts.enabled && (
         <div className="shortcut-disabled-banner" role="status">
           <span>
-            全局快捷键总开关当前已关闭，需先前往「快捷键」页面开启总开关后方可录制与生效。
+            全局快捷键总开关已关闭，开启后方可录制与生效
           </span>
           <button
             type="button"
@@ -154,12 +154,12 @@ function PixelFormControlGroup({
     return (
       <SettingGroup
         title="实时控制"
-        description="仅桌面端可用：浏览器预览模式下无法连接桌面宠物主窗口进行实时形态切换与起降。"
+        description="仅桌面端可用：预览模式下无法联动主窗口"
       >
         <SettingRow
           settingId="pixel-manual-form"
           label="手动切换形态"
-          description="仅桌面端可用，启动桌面应用后可在此直接切换人形与像素形态"
+          description="仅桌面端可用，桌面应用内可直接切换形态"
           highlighted={highlightedSettingId === "pixel-manual-form"}
           disabled
         >
@@ -170,7 +170,7 @@ function PixelFormControlGroup({
         <SettingRow
           settingId="pixel-manual-flight"
           label="手动控制飞行"
-          description="仅桌面端可用，启动桌面应用后可在此控制像素形态起飞或降落"
+          description="仅桌面端可用，桌面应用内可控制起飞或降落"
           highlighted={highlightedSettingId === "pixel-manual-flight"}
           disabled
         >
@@ -187,7 +187,7 @@ function PixelFormControlGroup({
     return (
       <SettingGroup
         title="实时控制"
-        description="正在与桌面主窗口同步该角色的实时形态与飞行状态，收到首帧后即可操作。"
+        description="正在同步桌面主窗口形态与飞行状态"
         action={
           <button
             type="button"
@@ -203,7 +203,7 @@ function PixelFormControlGroup({
         <SettingRow
           settingId="pixel-manual-form"
           label="手动切换形态"
-          description="正在同步实时状态，暂未收到主窗口匹配角色的形态帧"
+          description="正在同步主窗口实时形态"
           highlighted={highlightedSettingId === "pixel-manual-form"}
           badge={<span className="settings-badge is-warning">正在同步实时状态</span>}
           disabled
@@ -215,7 +215,7 @@ function PixelFormControlGroup({
         <SettingRow
           settingId="pixel-manual-flight"
           label="手动控制飞行"
-          description="正在同步实时状态，收到当前形态后再解锁飞行控制"
+          description="同步完成后可控制飞行"
           highlighted={highlightedSettingId === "pixel-manual-flight"}
           disabled
         >
@@ -248,8 +248,8 @@ function PixelFormControlGroup({
         label="手动切换形态"
         description={
           isTransitioning
-            ? "正在播放形态过渡动画，请稍候…"
-            : `当前处于${isPixel ? "像素小人" : "人形"}形态；也可通过右键菜单，或对宠物按鼠标中键 / Alt+左键切换`
+            ? "正在播放形态过渡动画…"
+            : `当前为${isPixel ? "像素" : "人形"}形态；也可通过右键菜单、中键或 Alt+左键切换`
         }
         highlighted={highlightedSettingId === "pixel-manual-form"}
       >
@@ -270,12 +270,12 @@ function PixelFormControlGroup({
         label="手动控制飞行"
         description={
           !isPixel
-            ? "需先切换到像素形态后才可控制飞行（也可在像素形态下通过右键菜单触发）"
+            ? "需先切换至像素形态后才可控制飞行"
             : !isFlying && lockPosition
-              ? "当前已开启「锁定桌面位置」，请先解除位置锁定后再起飞"
+              ? "当前已锁定桌面位置，解除后方可起飞"
               : isFlying
-                ? "正在桌面巡航飞行中，可随时手动降落回像素待机"
-                : "当前处于像素待机状态，可立即起飞在桌面巡航"
+                ? "像素巡航飞行中，可随时手动降落"
+                : "像素待机中，可立即起飞巡航"
         }
         highlighted={highlightedSettingId === "pixel-manual-flight"}
       >

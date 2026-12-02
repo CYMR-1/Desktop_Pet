@@ -153,7 +153,7 @@ export function GeneralPanel({
         <SettingRow
           settingId="auto-start"
           label="开机自动启动"
-          description="登录 Windows 时自动运行 Desktop Pet（写入当前用户启动项，免管理员权限）"
+          description="登录 Windows 时自动运行（无需管理员权限）"
           highlighted={highlightedSettingId === "auto-start"}
         >
           {({ descId }) => (
@@ -171,7 +171,7 @@ export function GeneralPanel({
         <SettingRow
           settingId="start-minimized"
           label="启动时隐藏到系统托盘"
-          description="程序启动后默认隐身驻留右下角系统托盘，点击托盘图标即可召唤宠物"
+          description="启动后默认隐藏至右下角系统托盘"
           highlighted={highlightedSettingId === "start-minimized"}
         >
           {({ descId }) => (
@@ -187,7 +187,7 @@ export function GeneralPanel({
         <SettingRow
           settingId="remember-position"
           label="记住上次桌面位置"
-          description="自动记录宠物在桌面上的停留坐标，下次启动时恢复原位（关闭则每次回到右下角）"
+          description="下次启动时恢复上次桌面位置（关闭则回到右下角）"
           highlighted={highlightedSettingId === "remember-position"}
         >
           {({ descId }) => (
@@ -203,7 +203,7 @@ export function GeneralPanel({
         <SettingRow
           settingId="quick-window-actions"
           label="快捷控制"
-          description="快速隐藏/显示桌面上的宠物，或将宠物归位至右下角"
+          description="快速显示/隐藏宠物，或重置回屏幕右下角"
           highlighted={highlightedSettingId === "quick-window-actions"}
         >
           <>
@@ -237,7 +237,7 @@ export function GeneralPanel({
         <SettingRow
           settingId="app-info"
           label="应用与版本"
-          description="Windows 轻量级透明桌面宠物应用（Tauri 2 + React + TypeScript）"
+          description="Windows 轻量级桌面宠物应用"
           highlighted={highlightedSettingId === "app-info"}
         >
           <span className="settings-value-text">
@@ -276,7 +276,7 @@ export function GeneralPanel({
             </button>
           </div>
           <div className="settings-desc">
-            配置文件 settings.json 与按角色隔离的聊天记录目录 chat_history/ 均保存在同一用户本机目录，点击「打开目录」即可直达查看
+            本地设置 settings.json 与聊天记录 chat_history/ 所在目录
           </div>
         </div>
 
@@ -320,7 +320,7 @@ export function GeneralPanel({
             </button>
           </div>
           <div className="settings-desc">
-            前往 GitHub 远程仓库查看完整源代码、更新日志或提交问题反馈
+            前往 GitHub 查看源码、更新日志或反馈问题
           </div>
         </div>
       </SettingGroup>
@@ -329,7 +329,7 @@ export function GeneralPanel({
         <SettingRow
           settingId="reset-all-settings"
           label="恢复默认设置"
-          description="将常规、外观与窗口、行为、快捷键与 AI 配置全部重置为初始默认值"
+          description="将所有常规、外观、行为、快捷键与 AI 设置还原为默认值"
           highlighted={highlightedSettingId === "reset-all-settings"}
         >
           <InlineConfirmButton
@@ -345,7 +345,7 @@ export function GeneralPanel({
         <SettingRow
           settingId="exit-app"
           label="退出 Desktop Pet"
-          description="立即关闭宠物主窗口、设置窗口并停止后台驻留进程"
+          description="关闭宠物窗口与设置窗口并完全退出程序"
           highlighted={highlightedSettingId === "exit-app"}
           danger
         >

@@ -41,6 +41,7 @@ const WALK_SPEED_OPTIONS: readonly SegmentedOption<WalkSpeed>[] = [
 const EDGE_BEHAVIOR_OPTIONS: readonly SegmentedOption<EdgeBehavior>[] = [
   { value: "bounce", label: "反弹继续走" },
   { value: "dock", label: "贴边停靠" },
+  { value: "random", label: "随机触发" },
 ];
 
 export interface BehaviorPanelProps {
@@ -121,7 +122,7 @@ export function BehaviorPanel({ highlightedSettingId = null }: BehaviorPanelProp
         <SettingRow
           settingId="auto-walk"
           label="桌面自主漫步"
-          description="待机空闲时在当前显示器工作区内偶尔散步（开启「锁定桌面位置」时会自动暂停）"
+          description="待机时在当前桌面偶尔走动"
           highlighted={highlightedSettingId === "auto-walk"}
         >
           {({ descId }) => (
@@ -137,7 +138,7 @@ export function BehaviorPanel({ highlightedSettingId = null }: BehaviorPanelProp
         <SettingRow
           settingId="walk-speed"
           label="漫步移动速度"
-          description="调整宠物自主在桌面上走动时的步伐节奏"
+          description="调节漫步移动快慢"
           highlighted={highlightedSettingId === "walk-speed"}
           disabled={!settings.autoWalkEnabled}
         >
@@ -155,17 +156,15 @@ export function BehaviorPanel({ highlightedSettingId = null }: BehaviorPanelProp
 
         <SettingRow
           settingId="edge-behavior"
-          label="撞到屏幕边缘时"
-          description="选择反弹继续漫步，或贴边停靠在屏幕边缘休息（碰撞与贴边均以角色实际轮廓判定，不会停在贴图的透明留白处）"
+          label="屏幕边缘行为"
+          description="选择反弹、靠边休息或两者随机触发"
           highlighted={highlightedSettingId === "edge-behavior"}
-          disabled={!settings.autoWalkEnabled}
         >
           {({ descId }) => (
             <SettingSegmented
-              label="撞到屏幕边缘时"
+              label="屏幕边缘行为"
               value={settings.edgeBehavior}
               options={EDGE_BEHAVIOR_OPTIONS}
-              disabled={!settings.autoWalkEnabled}
               describedBy={descId}
               onChange={(next) => updateSettings({ edgeBehavior: next })}
             />
@@ -177,7 +176,7 @@ export function BehaviorPanel({ highlightedSettingId = null }: BehaviorPanelProp
         <SettingRow
           settingId="show-speech-bubble"
           label="显示互动台词气泡"
-          description="点击、拖拽、切换角色或进入打盹状态时弹出台词气泡"
+          description="触发互动时弹出台词气泡"
           highlighted={highlightedSettingId === "show-speech-bubble"}
         >
           {({ descId }) => (
@@ -193,7 +192,7 @@ export function BehaviorPanel({ highlightedSettingId = null }: BehaviorPanelProp
         <SettingRow
           settingId="bubble-duration"
           label="台词气泡显示时长"
-          description="互动台词弹出后自动淡出隐藏的停留时间"
+          description="气泡自动隐藏前的停留时间"
           htmlFor="bubble-duration-select"
           highlighted={highlightedSettingId === "bubble-duration"}
           disabled={!settings.showSpeechBubble}
@@ -218,7 +217,7 @@ export function BehaviorPanel({ highlightedSettingId = null }: BehaviorPanelProp
         <SettingRow
           settingId="enable-angry-reaction"
           label="连续点击触发「生气」反应"
-          description="3 秒内连续点击 4 次以上会生气吐槽，关闭则始终保持开心反应"
+          description="3 秒内连点 4 次以上触发生气反应"
           highlighted={highlightedSettingId === "enable-angry-reaction"}
         >
           {({ descId }) => (
@@ -234,7 +233,7 @@ export function BehaviorPanel({ highlightedSettingId = null }: BehaviorPanelProp
         <SettingRow
           settingId="idle-sleep"
           label="无操作自动打盹"
-          description="超过设定时长未互动时，宠物将自动进入犯困待机状态"
+          description="超过设定时长无互动自动犯困休息"
           htmlFor="idle-sleep-select"
           highlighted={highlightedSettingId === "idle-sleep"}
         >
@@ -253,7 +252,7 @@ export function BehaviorPanel({ highlightedSettingId = null }: BehaviorPanelProp
         <SettingRow
           settingId="proactive-chat"
           label="空闲定时主动搭话"
-          description="默认关闭。开启后，超过设定时长没有与宠物互动时会轻声提醒一句（清晨问候、白天久坐提醒、深夜劝睡），并按设定间隔持续提醒；间隔支持 1–60 分钟自定义，拖拽、菜单或气泡聊天期间不会打扰"
+          description="超过设定分钟数未互动时轻声提醒（1–60 分钟）"
           htmlFor="proactive-chat-minutes"
           highlighted={highlightedSettingId === "proactive-chat"}
         >

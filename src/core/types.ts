@@ -228,7 +228,7 @@ export interface PixelFormRuntimeState {
 export type PixelFormCommandAction = "toggleForm" | "toggleFlight";
 
 /** 自主漫步撞到屏幕工作区边缘后的行为 */
-export type EdgeBehavior = "bounce" | "dock";
+export type EdgeBehavior = "bounce" | "dock" | "random";
 
 /** 自主漫步速度档位 */
 export type WalkSpeed = "slow" | "normal" | "fast";

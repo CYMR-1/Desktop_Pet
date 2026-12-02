@@ -110,7 +110,7 @@ export function ShortcutsPanel({ highlightedSettingId = null }: ShortcutsPanelPr
         <SettingRow
           settingId="shortcuts-enabled"
           label="启用全局快捷键"
-          description="在任意应用界面按下组合键即可快速控制宠物显示、穿透、漫步或打开对话窗口"
+          description="在任意窗口按下组合键即可控制宠物或打开对话"
           highlighted={highlightedSettingId === "shortcuts-enabled"}
         >
           {({ descId }) => (
@@ -139,7 +139,7 @@ export function ShortcutsPanel({ highlightedSettingId = null }: ShortcutsPanelPr
 
         <div className="shortcut-footer-actions">
           <div className="settings-desc">
-            点击任意快捷键区域后按下目标组合键即可录制，录制期间会暂时挂起全局热键响应
+            点击区域后按下组合键即可录制，录制期间会暂停全局热键
           </div>
           <button
             type="button"
@@ -154,7 +154,7 @@ export function ShortcutsPanel({ highlightedSettingId = null }: ShortcutsPanelPr
       {featureItems.length > 0 && (
         <SettingGroup
           title="当前角色专属快捷键"
-          description={`跟随上方全局快捷键总开关；仅当前角色具备对应专属功能时生效（当前：${currentPetProfile.name}）`}
+          description={`跟随上方总开关，仅对支持该功能的角色生效（当前：${currentPetProfile.name}）`}
         >
           {featureItems.map((item) => (
             <ShortcutBindingRow

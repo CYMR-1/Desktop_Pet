@@ -126,19 +126,19 @@ export const PET_FEATURE_DESCRIPTORS: PetFeatureDescriptor[] = [
     id: "pixel-form",
     section: "feature:pixel-form",
     label: "像素形态",
-    subtitle: "控制当前角色的形态切换与自主飞行，仅对具备该形态的角色显示",
+    subtitle: "控制像素形态切换与自主飞行（仅支持该形态的角色可见）",
     items: [
       {
         key: "autoTransform",
         label: "自动切换像素形态",
         description:
-          "宠物待机安静一段时间后自动化为像素形态，过一会儿再自行恢复人形。关闭后仍可通过右键菜单、下方手动按钮，或对宠物按鼠标中键 / Alt+左键手动切换",
+          "待机后自动切换为像素形态并恢复；也可通过右键菜单、鼠标中键或 Alt+左键手动切换",
       },
       {
         key: "autoFly",
         label: "像素形态自动起飞",
         description:
-          "处于像素形态时，待机一段时间后自动起飞漫游并随机穿梭。关闭后仍可通过右键菜单或下方手动按钮控制起飞与降落",
+          "像素形态待机一段时间后自动起飞漫游；也可通过右键菜单或下方按钮控制",
       },
     ],
     isRuntimeReady: (profile) => profile.supportsPixelForm,

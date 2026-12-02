@@ -712,6 +712,7 @@ pub fn run() {
             motion::step_pet_walk,
             motion::step_pet_move,
             motion::dock_pet_to_edge,
+            motion::get_pet_edge_proximity,
             motion::reset_pet_position,
             interaction_commands::toggle_pet_visibility,
             interaction_commands::get_pet_visibility,

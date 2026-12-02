@@ -115,7 +115,7 @@ export function LlmPanel({ highlightedSettingId = null }: LlmPanelProps) {
         <SettingRow
           settingId="llm-enabled"
           label="启用 AI 对话"
-          description="开启后支持通过独立对话窗口或宠物桌面气泡直接聊天，也可从托盘、右键菜单与快捷键呼出，所有配置仅保存在本机"
+          description="开启后可通过独立对话窗或桌面气泡与宠物聊天"
           highlighted={highlightedSettingId === "llm-enabled"}
         >
           {({ descId }) => (
@@ -132,7 +132,7 @@ export function LlmPanel({ highlightedSettingId = null }: LlmPanelProps) {
           id="llm-base-url"
           settingId="llm-base-url"
           label="API Base URL"
-          description="兼容 OpenAI 协议的接口地址前缀（远程须使用 https://，本机调试允许 http://localhost）"
+          description="兼容 OpenAI 协议的接口前缀（远程需 https://，本地支持 localhost）"
           error={baseUrlError}
           highlighted={highlightedSettingId === "llm-base-url"}
         >
@@ -183,7 +183,7 @@ export function LlmPanel({ highlightedSettingId = null }: LlmPanelProps) {
           id="llm-api-key"
           settingId="llm-api-key"
           label="API Key"
-          description="密钥仅存于本机 %APPDATA% 用户配置目录中，保存后不再向前端回显明文"
+          description="密文保存于本机 %APPDATA% 目录，保存后不再向前端回显"
           highlighted={highlightedSettingId === "llm-api-key"}
           badge={
             isClearingKey ? (
@@ -295,7 +295,7 @@ export function LlmPanel({ highlightedSettingId = null }: LlmPanelProps) {
         <SettingRow
           settingId="llm-screen-view"
           label="允许宠物查看屏幕"
-          description="开启后可在对话中说「看看我的屏幕」类指令，宠物会截取当前显示器画面并交由多模态模型解读，默认关闭"
+          description="默认关闭；开启后可在对话中通过明确指令看屏"
           highlighted={highlightedSettingId === "llm-screen-view"}
         >
           {({ descId }) => (
@@ -308,20 +308,20 @@ export function LlmPanel({ highlightedSettingId = null }: LlmPanelProps) {
           )}
         </SettingRow>
         <div className="settings-privacy-note">
-          隐私约束：屏幕画面仅在收到明确看屏指令时采集并于本机内存中临时编码，不会写入本机磁盘，也不会发送到上述已配置接口之外的任何第三方服务器。
+          隐私说明：仅在明确要求看屏时于内存临时截屏，不落盘、不外传至已配置接口以外的服务器。
         </div>
       </SettingGroup>
 
       <SettingGroup
         title="当前角色人设"
-        description="人设提示词按角色独立隔离保存，切换角色后互不覆盖。"
+        description="人设提示词按角色独立保存，切换互不覆盖"
         action={<span className="settings-badge is-accent">归属：{ownerProfile.name}</span>}
       >
         <SettingField
           id="llm-system-prompt"
           settingId="llm-system-prompt"
           label="角色系统提示词"
-          description="默认自动填入对应角色的官方人设，支持自由修改；点击「重置为官方人设」仅修改草稿，或直接「重置并保存」。"
+          description="可自由修改角色人设；重置仅恢复当前草稿或直接保存"
           highlighted={highlightedSettingId === "llm-system-prompt"}
           action={
             <div className="settings-row-control">

@@ -33,7 +33,7 @@ export const SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     sectionLabel: "角色库",
     settingId: "pet-selection",
     label: "切换桌面角色",
-    description: "按作品系列浏览、检索并切换当前桌面陪伴角色",
+    description: "浏览、筛选并切换桌面陪伴角色",
     keywords: ["pet", "character", "switch", "gallery", "宠物", "角色", "切换", "爱弥斯", "胡桃", "奥黛塔"],
   },
   {
@@ -43,7 +43,7 @@ export const SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     settingId: "feature-pixel-form-autoTransform",
     featureId: "pixel-form",
     label: "自动切换像素形态",
-    description: "待机安静一段时间后自动化为像素形态并可自行恢复人形",
+    description: "待机后自动切换为像素形态并恢复人形",
     keywords: ["pixel", "transform", "auto", "像素", "变身", "形态"],
   },
   {
@@ -53,7 +53,7 @@ export const SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     settingId: "feature-pixel-form-autoFly",
     featureId: "pixel-form",
     label: "像素形态自动起飞",
-    description: "处于像素形态时待机一段时间后自动起飞巡航",
+    description: "像素形态待机一段时间后自动起飞漫游",
     keywords: ["pixel", "fly", "flight", "飞行", "起飞", "巡航"],
   },
   {
@@ -63,7 +63,7 @@ export const SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     settingId: "pixel-manual-form",
     featureId: "pixel-form",
     label: "手动切换形态",
-    description: "立即在人形与像素小人形态之间切换",
+    description: "在人形与像素形态之间手动切换",
     keywords: ["pixel", "manual", "form", "切换形态", "人形", "像素小人"],
   },
   {
@@ -73,7 +73,7 @@ export const SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     settingId: "pixel-manual-flight",
     featureId: "pixel-form",
     label: "手动控制飞行",
-    description: "在像素形态下手动触发起飞或降落回待机",
+    description: "在像素形态下手动起飞或降落",
     keywords: ["pixel", "fly", "land", "起飞", "降落", "飞行"],
   },
   {
@@ -82,7 +82,7 @@ export const SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     sectionLabel: "外观与窗口",
     settingId: "pet-scale",
     label: "宠物大小",
-    description: "按比例缩放宠物与窗口尺寸（20%–180%）",
+    description: "按比例缩放宠物大小（20%–180%）",
     keywords: ["scale", "size", "zoom", "resize", "大小", "尺寸", "缩放", "比例"],
   },
   {
@@ -91,7 +91,7 @@ export const SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     sectionLabel: "外观与窗口",
     settingId: "pet-opacity",
     label: "宠物透明度",
-    description: "调节宠物本体透明度（40%–100%）",
+    description: "调整宠物本体透明度（40%–100%）",
     keywords: ["opacity", "alpha", "transparent", "透明度", "半透明"],
   },
   {
@@ -100,7 +100,7 @@ export const SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     sectionLabel: "外观与窗口",
     settingId: "pet-flip",
     label: "默认水平镜像翻转",
-    description: "在待机与交互状态左右翻转宠物朝向",
+    description: "左右翻转待机与互动时的宠物朝向",
     keywords: ["flip", "mirror", "direction", "镜像", "翻转", "朝向"],
   },
   {
@@ -110,7 +110,7 @@ export const SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     settingId: "always-on-top",
     focusGroup: "window",
     label: "窗口置顶",
-    description: "始终保持宠物显示在其他常规桌面窗口之上",
+    description: "保持宠物窗口悬浮在其他常规窗口之上",
     keywords: ["top", "alwaysOnTop", "pin", "置顶", "最前", "悬浮"],
   },
   {
@@ -120,7 +120,7 @@ export const SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     settingId: "passthrough-locked",
     focusGroup: "window",
     label: "锁定鼠标穿透",
-    description: "鼠标点击直接穿透宠物本体，不影响底层窗口操作",
+    description: "鼠标点击穿透宠物，可从托盘或快捷键恢复",
     keywords: ["passthrough", "click-through", "ignore", "穿透", "鼠标穿透", "忽略点击"],
   },
   {
@@ -130,7 +130,7 @@ export const SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     settingId: "lock-position",
     focusGroup: "window",
     label: "锁定桌面位置",
-    description: "禁止左键拖拽移动并暂停自主漫步，避免误拖宠物",
+    description: "禁止拖拽移动并暂停漫步，避免误拖宠物",
     keywords: ["lock", "position", "drag", "锁定位置", "禁止拖拽", "固定位置"],
   },
   {
@@ -139,7 +139,7 @@ export const SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     sectionLabel: "外观与窗口",
     settingId: "game-compat-mode",
     label: "游戏兼容模式",
-    description: "启用防抢焦点机制，适配无边框全屏或窗口化游戏",
+    description: "在无边框全屏或窗口化游戏上方保持置顶且防抢焦点",
     keywords: ["game", "fullscreen", "noactivate", "focus", "游戏", "全屏", "防抢焦点"],
   },
   {
@@ -148,7 +148,7 @@ export const SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     sectionLabel: "外观与窗口",
     settingId: "game-compat-behavior",
     label: "全屏游戏触发策略",
-    description: "选择检测到全屏游戏时的显示、穿透或自动隐藏策略",
+    description: "检测到全屏游戏时选择置顶穿透、取消置顶或自动隐藏",
     keywords: ["game", "overlay", "passthrough", "hide", "全屏策略", "隐藏", "穿透"],
   },
   {
@@ -157,7 +157,7 @@ export const SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     sectionLabel: "行为与互动",
     settingId: "auto-walk",
     label: "桌面自主漫步",
-    description: "待机空闲时在当前显示器工作区内散步",
+    description: "待机时在当前桌面偶尔走动",
     keywords: ["walk", "roam", "patrol", "漫步", "散步", "走动"],
   },
   {
@@ -166,7 +166,7 @@ export const SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     sectionLabel: "行为与互动",
     settingId: "walk-speed",
     label: "漫步移动速度",
-    description: "调整宠物桌面漫步的步伐速度档位",
+    description: "调节漫步移动快慢",
     keywords: ["speed", "slow", "normal", "fast", "速度", "步伐"],
   },
   {
@@ -174,9 +174,9 @@ export const SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     section: "behavior",
     sectionLabel: "行为与互动",
     settingId: "edge-behavior",
-    label: "撞到屏幕边缘时",
-    description: "选择反弹继续漫步或贴边停靠休息",
-    keywords: ["edge", "bounce", "dock", "撞边", "贴边", "停靠", "反弹"],
+    label: "屏幕边缘行为",
+    description: "选择反弹继续走、贴边停靠或随机触发",
+    keywords: ["edge", "bounce", "dock", "random", "撞边", "贴边", "停靠", "反弹", "随机", "随机触发", "屏幕边缘"],
   },
   {
     id: "show-speech-bubble",
@@ -184,7 +184,7 @@ export const SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     sectionLabel: "行为与互动",
     settingId: "show-speech-bubble",
     label: "显示互动台词气泡",
-    description: "点击、拖拽或打盹时弹出角色台词气泡",
+    description: "触发互动时弹出台词气泡",
     keywords: ["bubble", "speech", "quote", "气泡", "台词", "对话气泡"],
   },
   {
@@ -193,7 +193,7 @@ export const SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     sectionLabel: "行为与互动",
     settingId: "bubble-duration",
     label: "台词气泡显示时长",
-    description: "互动台词弹出后的停留时间",
+    description: "气泡自动隐藏前的停留时间",
     keywords: ["bubble", "duration", "timeout", "气泡时长", "停留时间"],
   },
   {
@@ -202,7 +202,7 @@ export const SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     sectionLabel: "行为与互动",
     settingId: "enable-angry-reaction",
     label: "连续点击触发「生气」反应",
-    description: "3 秒内连续点击多次触发傲娇生气吐槽",
+    description: "3 秒内连点 4 次以上触发生气反应",
     keywords: ["angry", "click", "reaction", "生气", "连点", "互动"],
   },
   {
@@ -211,7 +211,7 @@ export const SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     sectionLabel: "行为与互动",
     settingId: "idle-sleep",
     label: "无操作自动打盹",
-    description: "超过设定时长未互动时进入犯困待机状态",
+    description: "超过设定时长无互动自动犯困休息",
     keywords: ["sleep", "idle", "nap", "打盹", "睡觉", "休眠"],
   },
   {
@@ -220,7 +220,7 @@ export const SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     sectionLabel: "行为与互动",
     settingId: "proactive-chat",
     label: "空闲定时主动搭话",
-    description: "超过设定分钟数未互动时轻声提醒问候（1–60 分钟）",
+    description: "超过设定分钟数未互动时轻声提醒（1–60 分钟）",
     keywords: ["proactive", "reminder", "chat", "主动搭话", "久坐提醒", "问候"],
   },
   {
@@ -229,7 +229,7 @@ export const SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     sectionLabel: "AI 与人设",
     settingId: "llm-enabled",
     label: "启用 AI 对话",
-    description: "开启独立对话窗口与桌面气泡 AI 聊天能力",
+    description: "开启独立对话窗与桌面气泡 AI 聊天",
     keywords: ["ai", "llm", "chat", "enable", "openai", "大模型", "对话"],
   },
   {
@@ -238,7 +238,7 @@ export const SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     sectionLabel: "AI 与人设",
     settingId: "llm-base-url",
     label: "API Base URL",
-    description: "配置兼容 OpenAI 协议的大模型接口地址前缀",
+    description: "兼容 OpenAI 协议的接口地址前缀",
     keywords: ["api", "url", "endpoint", "baseUrl", "openai", "接口地址"],
   },
   {
@@ -247,7 +247,7 @@ export const SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     sectionLabel: "AI 与人设",
     settingId: "llm-model",
     label: "模型名称",
-    description: "填写要调用的模型标识（如 gpt-4o-mini / deepseek-chat）",
+    description: "填写服务端提供的模型标识",
     keywords: ["model", "gpt", "deepseek", "claude", "gemini", "模型"],
   },
   {
@@ -256,7 +256,7 @@ export const SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     sectionLabel: "AI 与人设",
     settingId: "llm-api-key",
     label: "API Key",
-    description: "在本机安全存储或清除大模型访问密钥",
+    description: "在本机 %APPDATA% 密文保存或清除接口密钥",
     keywords: ["key", "token", "secret", "apiKey", "密钥"],
   },
   {
@@ -265,7 +265,7 @@ export const SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     sectionLabel: "AI 与人设",
     settingId: "llm-screen-view",
     label: "允许宠物查看屏幕",
-    description: "授权对话中按明确指令截取当前显示器画面供多模态解读",
+    description: "默认关闭；授权后按明确指令临时截屏供模型解读",
     keywords: ["screen", "capture", "vision", "multimodal", "看屏", "截图", "屏幕权限"],
   },
   {
@@ -274,7 +274,7 @@ export const SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     sectionLabel: "AI 与人设",
     settingId: "llm-system-prompt",
     label: "角色系统提示词",
-    description: "自定义当前角色的性格、语气与回复风格（按角色隔离）",
+    description: "按角色独立自定义性格、语气与回复风格",
     keywords: ["prompt", "persona", "systemPrompt", "人设", "提示词", "性格"],
   },
   {
@@ -283,7 +283,7 @@ export const SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     sectionLabel: "快捷键",
     settingId: "shortcuts-enabled",
     label: "启用全局快捷键",
-    description: "在任意应用窗口中通过组合键快速控制桌面宠物",
+    description: "在任意窗口按下组合键快速控制宠物或打开对话",
     keywords: ["shortcut", "hotkey", "global", "快捷键", "热键", "总开关"],
   },
   {
@@ -292,7 +292,7 @@ export const SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     sectionLabel: "快捷键",
     settingId: "shortcut-toggleVisibility",
     label: "显示 / 隐藏宠物快捷键",
-    description: "录制用于显示或隐藏到托盘的全局快捷键",
+    description: "录制显示或隐藏桌面宠物的快捷键",
     keywords: ["shortcut", "hide", "show", "visibility", "显示隐藏", "快捷键"],
   },
   {
@@ -301,7 +301,7 @@ export const SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     sectionLabel: "快捷键",
     settingId: "shortcut-togglePassthrough",
     label: "锁定鼠标穿透快捷键",
-    description: "录制用于切换鼠标穿透锁定的全局快捷键",
+    description: "录制切换鼠标穿透锁定的快捷键",
     keywords: ["shortcut", "passthrough", "穿透快捷键"],
   },
   {
@@ -310,7 +310,7 @@ export const SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     sectionLabel: "快捷键",
     settingId: "shortcut-toggleAlwaysOnTop",
     label: "窗口置顶快捷键",
-    description: "录制用于切换宠物窗口置顶的全局快捷键",
+    description: "录制切换宠物窗口置顶的快捷键",
     keywords: ["shortcut", "alwaysOnTop", "置顶快捷键"],
   },
   {
@@ -319,7 +319,7 @@ export const SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     sectionLabel: "快捷键",
     settingId: "shortcut-toggleAutoWalk",
     label: "桌面自主漫步快捷键",
-    description: "录制用于开关自主漫步的全局快捷键",
+    description: "录制开关桌面自主漫步的快捷键",
     keywords: ["shortcut", "walk", "漫步快捷键"],
   },
   {
@@ -328,7 +328,7 @@ export const SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     sectionLabel: "快捷键",
     settingId: "shortcut-openChat",
     label: "AI 对话快捷键",
-    description: "录制用于呼出独立 AI 对话窗口的全局快捷键",
+    description: "录制呼出独立 AI 对话窗口的快捷键",
     keywords: ["shortcut", "chat", "对话快捷键"],
   },
   {
@@ -337,7 +337,7 @@ export const SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     sectionLabel: "快捷键",
     settingId: "shortcut-openSettings",
     label: "打开设置快捷键",
-    description: "录制用于呼出设置窗口的全局快捷键",
+    description: "录制呼出设置窗口的快捷键",
     keywords: ["shortcut", "settings", "设置快捷键"],
   },
   {
@@ -347,7 +347,7 @@ export const SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     settingId: "shortcut-togglePixelForm",
     featureId: "pixel-form",
     label: "手动切换形态快捷键",
-    description: "录制用于立即切换人形与像素小人形态的全局快捷键",
+    description: "录制切换人形与像素形态的快捷键",
     keywords: ["shortcut", "pixel", "form", "morph", "切换形态快捷键", "像素形态"],
   },
   {
@@ -357,7 +357,7 @@ export const SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     settingId: "shortcut-togglePixelFlight",
     featureId: "pixel-form",
     label: "手动控制飞行快捷键",
-    description: "录制用于在像素形态下起飞巡航或降落回待机的全局快捷键",
+    description: "录制像素形态下起飞或降落的快捷键",
     keywords: ["shortcut", "pixel", "flight", "fly", "飞行快捷键", "像素飞行"],
   },
   {
@@ -366,7 +366,7 @@ export const SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     sectionLabel: "通用与维护",
     settingId: "auto-start",
     label: "开机自动启动",
-    description: "登录 Windows 时自动启动 Desktop Pet",
+    description: "登录 Windows 时自动运行 Desktop Pet",
     keywords: ["autostart", "startup", "boot", "开机启动", "自启"],
   },
   {
@@ -375,7 +375,7 @@ export const SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     sectionLabel: "通用与维护",
     settingId: "start-minimized",
     label: "启动时隐藏到系统托盘",
-    description: "启动后默认驻留系统托盘而不直接显示主窗口",
+    description: "启动后默认隐藏至系统托盘",
     keywords: ["tray", "minimized", "silent", "托盘", "静默启动"],
   },
   {
@@ -384,7 +384,7 @@ export const SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     sectionLabel: "通用与维护",
     settingId: "remember-position",
     label: "记住上次桌面位置",
-    description: "自动记忆桌面位置并在下次启动时恢复",
+    description: "下次启动时恢复上次桌面位置",
     keywords: ["remember", "position", "memory", "位置记忆", "坐标"],
   },
   {
@@ -393,7 +393,7 @@ export const SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     sectionLabel: "通用与维护",
     settingId: "quick-window-actions",
     label: "快捷控制（显示/隐藏、重置到右下角）",
-    description: "立即切换宠物显示状态或归位到屏幕右下角",
+    description: "快速显示/隐藏宠物或重置回右下角",
     keywords: ["hide", "show", "reset position", "右下角", "归位"],
   },
   {
@@ -403,7 +403,7 @@ export const SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     settingId: "app-info",
     focusGroup: "maintenance",
     label: "应用名称与当前版本",
-    description: "查看 Desktop Pet 当前运行版本信息",
+    description: "查看 Desktop Pet 当前版本",
     keywords: ["about", "version", "版本", "关于"],
   },
   {
@@ -413,7 +413,7 @@ export const SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     settingId: "config-path",
     focusGroup: "maintenance",
     label: "本机配置文件路径",
-    description: "复制或打开 settings.json 与聊天历史所在本地目录",
+    description: "复制或打开 settings.json 与 chat_history/ 所在目录",
     keywords: ["config", "path", "appdata", "folder", "配置路径", "打开目录"],
   },
   {
@@ -423,7 +423,7 @@ export const SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     settingId: "project-repo",
     focusGroup: "maintenance",
     label: "开源仓库",
-    description: "查看 GitHub 项目开源仓库地址、复制链接或在浏览器中打开",
+    description: "查看、复制或打开 GitHub 开源仓库",
     keywords: ["github", "repo", "repository", "git", "source", "开源", "仓库", "源码"],
   },
   {
@@ -432,7 +432,7 @@ export const SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     sectionLabel: "通用与维护",
     settingId: "reset-all-settings",
     label: "恢复默认设置",
-    description: "将所有外观、行为、快捷键与 AI 配置还原为默认值",
+    description: "将所有设置还原为默认值",
     keywords: ["reset", "restore", "defaults", "恢复默认", "重置"],
   },
   {
@@ -441,7 +441,7 @@ export const SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     sectionLabel: "通用与维护",
     settingId: "exit-app",
     label: "退出程序",
-    description: "刷新待保存设置后彻底退出 Desktop Pet",
+    description: "关闭全部窗口并完全退出 Desktop Pet",
     keywords: ["exit", "quit", "close", "退出程序", "关闭应用"],
   },
 ];
