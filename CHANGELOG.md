@@ -6,6 +6,26 @@
 
 （暂无）
 
+## [v0.15.0] - 2026-12-02
+
+### Added
+- **Companion Studio 设置工作台全面重写**：
+  - 全新三段式工作台布局（活跃角色名片、`Ctrl+K` 全局设置检索与 1.5s 滚动定位高亮、可滚动分组导航、实时保存状态胶囊、吸底 AI 未保存操作栏），并基于角色主题色按 WCAG 相对亮度自适应计算 `--accent-contrast` 与高对比度开关拇指。
+  - **像素形态专属全局快捷键**：新增 `togglePixelForm`（默认 `Alt+Shift+M`）与 `togglePixelFlight`（默认 `Alt+Shift+F`），仅在当前角色声明 `pixel-form` 时参与注册与冲突检测，切角自动注销并保留配置；同时在「快捷键」与「像素形态」实时控制下方提供录制入口。
+  - **人设提示词双向缩放输入框**：新增 `ResizableTextarea`（默认高度 220px、140–520px 上下边拖动手柄调节、双击复位）。
+  - **开源仓库安全入口**：在「通用与维护」新增仓库地址 `https://github.com/CYMR-1/Desktop_Pet`，桌面端经 Rust `open_project_repository`（限定 `settings` 窗口调用固定 URL）在系统浏览器打开。
+  - **原子合并迁移命令**：新增 `migrate_chat_history`（仅 `main` / `chat` 窗口），在单临界区内与并发新消息按 ID 合并去重，替换原有「读空再整表覆盖」迁移。
+
+### Changed
+- **设置页信息架构与样式拆包**：公共分区收敛为 6 大 Studio 工作区 + 动态角色专属分区（`window` / `about` 旧深链通过 `resolveSettingsRoute` 平滑映射），支持 `Bool / Number / Text / Enum` 通用专属字段与 `featureExtensions` 运行时扩展槽位；设置页模块化 CSS 随 `SettingsWindow` 按需懒加载，不再打入主宠物窗口首屏。
+- **角色库布局重构**：固定角色卡片尺寸（`196px × 252px`），工具栏保持单行（横向可滑动分类栏 + 默认收起为放大镜图标、点击平滑拉长的搜索框）。
+- **并发与事务收口**：`mutate_and_commit_settings` 释放 `write_lock` 后按提交序号执行托盘/窗口/快捷键副作用；`clear_chat_history` 异步化并引入按角色递增的 `clear_generation` 拦截清空前过期追加；前端设置页引入纯 TS 三通道保存引擎（`SettingsSaveEngine`）与字段编辑代数草稿控制器（`llmDraftState`）；静态 WebP 改为单次采样以降低主线程/GPU 回读开销。
+
+### Fixed
+- **「查看屏幕」图像与安全修复**：修复 `screen_capture` 编码 BGRA→RGB 通道倒置（红蓝反转）、短边 `<640` 降采样 panic 与宽屏畸变，以及 `BitBlt` 后先恢复旧对象再调 `GetDIBits`；`test_llm_connection` 与 `save_llm_settings` 禁止非空旧 API Key 跨源/跨端口复用；补全前端 `QUESTION_TOKEN_PATTERN` 全局 `/g` 匹配、时钟回拨过期判定与气泡关闭前取消令牌。
+- **密钥与配置损坏保护**：DPAPI 解密失败保留原始密文避免无关写盘抹除密钥；配置读盘降级态阻止自动位置记忆覆盖原文件；修复缺失 `schemaVersion` 的旧配置文件跳过 `v2→v3` 人设迁移的缺陷。
+- **自定义快捷键与跨窗同步修复**：引入 `mountToken` 修复 React 19 `<StrictMode>` 双挂载下快捷键协调器与保存引擎永久 `disposed` 导致的无法自定义快捷键问题；按 `petId` 隔离聊天修订号并修复切角卡死镜像流；修复气泡停止生成清空半截回复、`rAF`/`rVFC` 卸载泄漏、右键菜单快速重开缩窗及状态机定时器泄漏与切角错写人设等高危缺陷。
+
 ## [v0.14.0] - 2026-12-02
 
 ### Added
