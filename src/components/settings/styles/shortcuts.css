@@ -15,6 +15,20 @@ html[data-window="settings"] {
     font-size: 12.5px;
   }
 
+  & .shortcut-disabled-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding: 10px 16px;
+    border-bottom: 1px solid var(--border-subtle);
+    background: var(--warning-soft);
+    color: var(--text-primary);
+    font-size: 12px;
+    line-height: 1.45;
+  }
+
   & .shortcut-row-head {
     display: flex;
     align-items: center;

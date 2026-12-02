@@ -1,4 +1,4 @@
-import { useEffect, useState, type ComponentType } from "react";
+import { useEffect, useMemo, useState, type ComponentType } from "react";
 import type { PetFeatureDescriptor } from "../../../core/petFeatures";
 import type {
   PetId,
@@ -10,7 +10,10 @@ import {
   requestPixelFormRuntimeState,
   subscribePixelFormRuntimeState,
 } from "../../../core/windowController";
+import { ShortcutBindingRow } from "../panels/ShortcutsPanel";
 import { SettingGroup, SettingRow } from "../primitives";
+import { SHORTCUT_ITEMS } from "../shortcutItems";
+import { useSettingsActions, useShortcutSettings } from "../store/SettingsContext";
 
 /** 角色专属功能运行时扩展组件统一契约 */
 export interface FeatureExtensionProps {
@@ -37,14 +40,74 @@ export function getPixelFormRuntimeState(petId?: PetId): PixelFormRuntimeState |
   return cachedPixelRuntimeState;
 }
 
-/** 「pixel-form」运行时控制扩展卡片（自包含主窗口状态订阅与控制指令发送） */
-function PixelFormRuntimeExtension({
+/** 「pixel-form」专属全局快捷键卡片 */
+function PixelFormShortcutsGroup({
+  highlightedSettingId = null,
+}: {
+  highlightedSettingId?: string | null;
+}) {
+  const shortcuts = useShortcutSettings();
+  const { setActiveSection } = useSettingsActions();
+
+  const pixelShortcutItems = useMemo(
+    () => SHORTCUT_ITEMS.filter((item) => item.featureId === "pixel-form"),
+    []
+  );
+
+  return (
+    <SettingGroup
+      title="专属快捷键"
+      description="在任意窗口中按下全局组合键即可直接切换像素形态或控制起降，录制后会立即生效。"
+      action={
+        !shortcuts.enabled ? (
+          <button
+            type="button"
+            className="settings-btn settings-btn-primary settings-btn-compact"
+            onClick={() => setActiveSection("shortcuts")}
+          >
+            前往「快捷键」开启
+          </button>
+        ) : undefined
+      }
+    >
+      {!shortcuts.enabled && (
+        <div className="shortcut-disabled-banner" role="status">
+          <span>
+            全局快捷键总开关当前已关闭，需先前往「快捷键」页面开启总开关后方可录制与生效。
+          </span>
+          <button
+            type="button"
+            className="settings-btn settings-btn-ghost settings-btn-compact"
+            onClick={() => setActiveSection("shortcuts")}
+          >
+            前往开启
+          </button>
+        </div>
+      )}
+
+      {pixelShortcutItems.map((item) => (
+        <ShortcutBindingRow
+          key={item.action}
+          item={item}
+          shortcuts={shortcuts}
+          highlighted={highlightedSettingId === `shortcut-${item.action}`}
+        />
+      ))}
+    </SettingGroup>
+  );
+}
+
+/** 「pixel-form」实时控制卡片 */
+function PixelFormControlGroup({
   petId,
   lockPosition,
   isPreviewMode,
   highlightedSettingId,
   onNotify,
-}: FeatureExtensionProps) {
+}: Pick<
+  FeatureExtensionProps,
+  "petId" | "lockPosition" | "isPreviewMode" | "highlightedSettingId" | "onNotify"
+>) {
   const [runtimeState, setRuntimeState] = useState<PixelFormRuntimeState | null>(() =>
     getPixelFormRuntimeState(petId)
   );
@@ -228,6 +291,22 @@ function PixelFormRuntimeExtension({
         </button>
       </SettingRow>
     </SettingGroup>
+  );
+}
+
+/** 「pixel-form」运行时控制与专属快捷键扩展组合（紧跟在基础设置卡片下方） */
+function PixelFormRuntimeExtension(props: FeatureExtensionProps) {
+  return (
+    <>
+      <PixelFormControlGroup
+        petId={props.petId}
+        lockPosition={props.lockPosition}
+        isPreviewMode={props.isPreviewMode}
+        highlightedSettingId={props.highlightedSettingId}
+        onNotify={props.onNotify}
+      />
+      <PixelFormShortcutsGroup highlightedSettingId={props.highlightedSettingId} />
+    </>
   );
 }
 

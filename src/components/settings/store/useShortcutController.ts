@@ -13,13 +13,16 @@ import {
 import {
   ShortcutPauseCoordinator,
   findDuplicateShortcutConflicts,
-  findShortcutConflict,
-  normalizeShortcutForConflict,
+  resolveShortcutBindingUpdate,
   type ShortcutCoordinatorTransport,
 } from "./shortcutCoordinator";
 
 export interface UseShortcutControllerOptions {
   shortcuts: ShortcutSettings;
+  /** 最近一次经服务端落盘确认的快捷键配置（用于等待 sync_shortcuts 完成后再刷新徽章） */
+  serverShortcuts?: ShortcutSettings;
+  /** 当前角色已激活的专属功能 ID 列表（仅对当前生效动作做冲突检测） */
+  activeFeatureIds?: readonly string[];
   isActiveSection: boolean;
   onPatchSettings: (patch: AppSettingsPatch) => void;
   onNotify?: (message: string) => void;
@@ -51,13 +54,15 @@ const DEFAULT_TRANSPORT: ShortcutCoordinatorTransport = {
  * 快捷键设置控制器 Hook
  *
  * 包装 `ShortcutPauseCoordinator`：串行化暂停/恢复、按 `action + combo + generation`
- * 匹配注册状态、规范化冲突拦截，并在离开分区或卸载时兜底恢复全局热键。
+ * 匹配注册状态、按当前角色生效动作拦截冲突，并在离开分区或卸载时兜底恢复全局热键。
  */
 export function useShortcutController(
   options: UseShortcutControllerOptions
 ): ShortcutController {
   const {
     shortcuts,
+    serverShortcuts,
+    activeFeatureIds,
     isActiveSection,
     onPatchSettings,
     onNotify,
@@ -71,9 +76,11 @@ export function useShortcutController(
   const coordinator = coordinatorRef.current;
 
   const shortcutsRef = useRef(shortcuts);
+  const activeFeatureIdsRef = useRef(activeFeatureIds);
   const onPatchRef = useRef(onPatchSettings);
   const onNotifyRef = useRef(onNotify);
   shortcutsRef.current = shortcuts;
+  activeFeatureIdsRef.current = activeFeatureIds;
   onPatchRef.current = onPatchSettings;
   onNotifyRef.current = onNotify;
 
@@ -83,30 +90,29 @@ export function useShortcutController(
     coordinator.getState
   );
 
-  // 进入快捷键分区时刷新注册状态；离开该分区时自动恢复被暂停的热键
+  // 乐观绑定视图或开关变化时推进代次，使在途旧状态查询结果失效
+  const bindingsSignature = JSON.stringify(shortcuts);
+  useEffect(() => {
+    coordinator.bumpGeneration();
+  }, [bindingsSignature, coordinator]);
+
+  // 进入快捷键相关分区或后端快捷键落盘完成后，刷新系统热键注册状态；离开分区则恢复监听
+  const persistedShortcuts = serverShortcuts ?? shortcuts;
+  const persistedSignature = JSON.stringify(persistedShortcuts);
   useEffect(() => {
     if (isActiveSection) {
       void coordinator.refreshStatuses();
       return;
     }
     void coordinator.restoreIfPaused();
-  }, [isActiveSection, coordinator]);
+  }, [isActiveSection, persistedSignature, coordinator]);
 
-  // 当绑定的快捷键或总开关变化后，在快捷键分区内刷新一次状态
-  const bindingsSignature = JSON.stringify(shortcuts);
+  // 组件挂载时递增 mountToken 复位活跃态；仅当令牌仍匹配当前挂载周期才允许 dispose
   useEffect(() => {
-    coordinator.bumpGeneration();
-    if (isActiveSection) {
-      void coordinator.refreshStatuses();
-    }
-  }, [bindingsSignature, isActiveSection, coordinator]);
-
-  // 组件挂载时复位协调器活跃态，卸载时兜底恢复全局快捷键
-  useEffect(() => {
-    coordinator.revive();
+    const mountToken = coordinator.revive();
     return () => {
       void coordinator.restoreIfPaused().finally(() => {
-        coordinator.dispose();
+        coordinator.dispose(mountToken);
       });
     };
   }, [coordinator]);
@@ -126,15 +132,14 @@ export function useShortcutController(
 
   const setBinding = useCallback(
     (action: ShortcutActionId, nextValue: string) => {
-      const trimmed = nextValue.trim();
-      const normalized = normalizeShortcutForConflict(trimmed);
-      const conflictItem = findShortcutConflict(
+      const result = resolveShortcutBindingUpdate(
         action,
-        trimmed,
-        shortcutsRef.current.bindings
+        nextValue,
+        shortcutsRef.current.bindings,
+        activeFeatureIdsRef.current
       );
-      if (conflictItem) {
-        onNotifyRef.current?.(`该快捷键已被「${conflictItem.label}」占用`);
+      if (!result.ok) {
+        onNotifyRef.current?.(`该快捷键已被「${result.conflictLabel}」占用`);
         return;
       }
 
@@ -142,10 +147,7 @@ export function useShortcutController(
       onPatchRef.current({
         shortcuts: {
           ...shortcutsRef.current,
-          bindings: {
-            ...shortcutsRef.current.bindings,
-            [action]: normalized || trimmed,
-          },
+          bindings: result.nextBindings,
         },
       });
     },
@@ -195,8 +197,8 @@ export function useShortcutController(
   }, [coordinator]);
 
   const duplicateConflicts = useMemo(
-    () => findDuplicateShortcutConflicts(shortcuts.bindings),
-    [shortcuts.bindings]
+    () => findDuplicateShortcutConflicts(shortcuts.bindings, activeFeatureIds),
+    [shortcuts.bindings, activeFeatureIds]
   );
 
   const statuses = useMemo(

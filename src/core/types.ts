@@ -56,7 +56,9 @@ export type ShortcutActionId =
   | "toggleAlwaysOnTop"
   | "toggleAutoWalk"
   | "openChat"
-  | "openSettings";
+  | "openSettings"
+  | "togglePixelForm"
+  | "togglePixelFlight";
 
 /** 全局快捷键动作绑定映射 */
 export interface ShortcutBindings {
@@ -66,6 +68,8 @@ export interface ShortcutBindings {
   toggleAutoWalk: string;
   openChat: string;
   openSettings: string;
+  togglePixelForm: string;
+  togglePixelFlight: string;
 }
 
 /** 全局快捷键持久化配置 */
@@ -638,6 +642,8 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
       toggleAutoWalk: "Alt+Shift+W",
       openChat: "Alt+Shift+C",
       openSettings: "Alt+Shift+S",
+      togglePixelForm: "Alt+Shift+M",
+      togglePixelFlight: "Alt+Shift+F",
     },
   },
   llm: {

@@ -91,6 +91,46 @@ function sanitizePreviewGameCompatBehavior(raw: unknown): GameCompatBehavior {
   return "overlay";
 }
 
+function sanitizePreviewShortcutBindings(
+  rawBindings: Partial<AppSettings["shortcuts"]["bindings"]> | undefined
+): AppSettings["shortcuts"]["bindings"] {
+  const defaults = DEFAULT_APP_SETTINGS.shortcuts.bindings;
+  return {
+    toggleVisibility:
+      typeof rawBindings?.toggleVisibility === "string"
+        ? rawBindings.toggleVisibility
+        : defaults.toggleVisibility,
+    togglePassthrough:
+      typeof rawBindings?.togglePassthrough === "string"
+        ? rawBindings.togglePassthrough
+        : defaults.togglePassthrough,
+    toggleAlwaysOnTop:
+      typeof rawBindings?.toggleAlwaysOnTop === "string"
+        ? rawBindings.toggleAlwaysOnTop
+        : defaults.toggleAlwaysOnTop,
+    toggleAutoWalk:
+      typeof rawBindings?.toggleAutoWalk === "string"
+        ? rawBindings.toggleAutoWalk
+        : defaults.toggleAutoWalk,
+    openChat:
+      typeof rawBindings?.openChat === "string"
+        ? rawBindings.openChat
+        : defaults.openChat,
+    openSettings:
+      typeof rawBindings?.openSettings === "string"
+        ? rawBindings.openSettings
+        : defaults.openSettings,
+    togglePixelForm:
+      typeof rawBindings?.togglePixelForm === "string"
+        ? rawBindings.togglePixelForm
+        : defaults.togglePixelForm,
+    togglePixelFlight:
+      typeof rawBindings?.togglePixelFlight === "string"
+        ? rawBindings.togglePixelFlight
+        : defaults.togglePixelFlight,
+  };
+}
+
 /**
  * 浏览器预览的「按角色嵌套」存储：`petId → featureId → 字段表`
  *
@@ -229,10 +269,7 @@ function readLocalPreviewSettings(): AppSettings {
       shortcuts: {
         ...DEFAULT_APP_SETTINGS.shortcuts,
         ...(parsed.shortcuts ?? {}),
-        bindings: {
-          ...DEFAULT_APP_SETTINGS.shortcuts.bindings,
-          ...(parsed.shortcuts?.bindings ?? {}),
-        },
+        bindings: sanitizePreviewShortcutBindings(parsed.shortcuts?.bindings),
       },
       llm: {
         ...sanitizedLlm,
@@ -588,12 +625,26 @@ export async function setAutoWalkEnabled(enabled: boolean): Promise<void> {
   await invoke("set_auto_walk_enabled", { enabled });
 }
 
+/** 项目 GitHub 开源仓库地址 */
+export const PROJECT_REPOSITORY_URL = "https://github.com/CYMR-1/Desktop_Pet";
+
 /** 在 Windows 资源管理器中打开配置文件所在目录 */
 export async function openConfigDir(): Promise<void> {
   if (!isTauriRuntime()) {
     return;
   }
   await invoke("open_config_dir");
+}
+
+/** 在系统默认浏览器中打开项目开源仓库主页 */
+export async function openProjectRepository(): Promise<void> {
+  if (!isTauriRuntime()) {
+    if (typeof window !== "undefined") {
+      window.open(PROJECT_REPOSITORY_URL, "_blank", "noopener,noreferrer");
+    }
+    return;
+  }
+  await invoke("open_project_repository");
 }
 
 /** 切换并持久化当前宠物角色 */
@@ -725,6 +776,8 @@ function buildPreviewShortcutStatuses(settings: AppSettings): ShortcutStatusItem
     "toggleAutoWalk",
     "openChat",
     "openSettings",
+    "togglePixelForm",
+    "togglePixelFlight",
   ];
   return actions.map((action) => ({
     action,
@@ -799,7 +852,7 @@ export async function patchSettings(patch: AppSettingsPatch): Promise<AppSetting
       shortcuts: patch.shortcuts
         ? {
             enabled: patch.shortcuts.enabled,
-            bindings: { ...patch.shortcuts.bindings },
+            bindings: sanitizePreviewShortcutBindings(patch.shortcuts.bindings),
           }
         : current.shortcuts,
       revision: current.revision + 1,

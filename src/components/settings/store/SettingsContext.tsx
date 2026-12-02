@@ -10,6 +10,7 @@ import {
   type ReactNode,
 } from "react";
 import {
+  getFeatureIdFromSection,
   getPetFeatureDescriptors,
   getVisibleStudioNavGroups,
   getVisibleStudioNavItems,
@@ -60,6 +61,7 @@ import {
   useLlmDraftController,
   type LlmDraftController,
 } from "./useLlmDraftController";
+import { SHORTCUT_ITEMS } from "../shortcutItems";
 import {
   useShortcutController,
   type ShortcutController,
@@ -283,16 +285,42 @@ export function SettingsProvider({ children, transport }: SettingsProviderProps)
     onNotify: showToast,
   });
 
+  // 导航清单同时响应目录一致性与后端 availableFeatures
+  const visibleFeatureDescriptors = useMemo(
+    () => getPetFeatureDescriptors(currentPetProfile, featureFilterOptions),
+    // catalogConsistency.consistent 显式参与依赖，确保版本恢复一致后重新计算
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [currentPetProfile, featureFilterOptions, catalogConsistency.consistent]
+  );
+
+  const activeFeatureIds = useMemo(
+    () => visibleFeatureDescriptors.map((item) => item.id),
+    [visibleFeatureDescriptors]
+  );
+
+  const isShortcutActiveSection = useMemo(() => {
+    if (activeSection === "shortcuts") {
+      return true;
+    }
+    const featureId = getFeatureIdFromSection(activeSection);
+    return Boolean(featureId && SHORTCUT_ITEMS.some((item) => item.featureId === featureId));
+  }, [activeSection]);
+
   const handleShortcutPatch = useCallback(
     (patch: AppSettingsPatch) => {
-      engine.patchDebounced(patch);
+      // 快捷键绑定与开关修改需立即刷盘落盘，确保后端 sync_shortcuts 完成后及时回刷生效徽章
+      void engine.patchImmediate(patch).catch(() => {
+        // 写入异常已由保存引擎记录到 lastError/canRetry，供顶部状态栏展示与重试
+      });
     },
     [engine]
   );
 
   const shortcutController = useShortcutController({
     shortcuts: engineState.settings.shortcuts,
-    isActiveSection: activeSection === "shortcuts",
+    serverShortcuts: engineState.serverSettings.shortcuts,
+    activeFeatureIds,
+    isActiveSection: isShortcutActiveSection,
     onPatchSettings: handleShortcutPatch,
     onNotify: showToast,
   });
@@ -374,14 +402,6 @@ export function SettingsProvider({ children, transport }: SettingsProviderProps)
     };
   }, [engine]);
 
-  // 导航清单同时响应目录一致性与后端 availableFeatures
-  const visibleFeatureDescriptors = useMemo(
-    () => getPetFeatureDescriptors(currentPetProfile, featureFilterOptions),
-    // catalogConsistency.consistent 显式参与依赖，确保版本恢复一致后重新计算
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [currentPetProfile, featureFilterOptions, catalogConsistency.consistent]
-  );
-
   const visibleStudioNavItems = useMemo(
     () => getVisibleStudioNavItems(currentPetProfile, featureFilterOptions),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -399,7 +419,7 @@ export function SettingsProvider({ children, transport }: SettingsProviderProps)
       const defaults = await engine.resetSettings();
       llmController.syncAfterSettingsReset(defaults);
       setResetRevision((prev) => prev + 1);
-      if (activeSection === "shortcuts") {
+      if (isShortcutActiveSection) {
         void shortcutController.refreshStatuses();
       }
       showToast("已恢复默认设置");
@@ -409,7 +429,7 @@ export function SettingsProvider({ children, transport }: SettingsProviderProps)
       showToast(reason || "恢复默认设置失败");
       return null;
     }
-  }, [activeSection, engine, llmController, shortcutController, showToast]);
+  }, [engine, isShortcutActiveSection, llmController, shortcutController, showToast]);
 
   const handleTogglePetVisibility = useCallback(async () => {
     if (isPreviewMode) {

@@ -1,4 +1,8 @@
-import { SHORTCUT_ITEMS, type ShortcutItemMeta } from "../shortcutItems";
+import {
+  SHORTCUT_ITEMS,
+  getActiveShortcutItems,
+  type ShortcutItemMeta,
+} from "../shortcutItems";
 import type {
   ShortcutActionId,
   ShortcutBindings,
@@ -54,17 +58,19 @@ export function normalizeShortcutForConflict(accelerator: string): string {
   return [...orderedModifiers, ...primaryKeys].join("+");
 }
 
-/** 检测快捷键映射表中的跨动作重复绑定 */
+/** 检测快捷键映射表中的跨动作重复绑定（仅比对当前角色生效的动作） */
 export function findDuplicateShortcutConflicts(
-  bindings: ShortcutBindings
+  bindings: ShortcutBindings,
+  activeFeatureIds?: readonly string[]
 ): Partial<Record<ShortcutActionId, string>> {
+  const activeItems = getActiveShortcutItems(activeFeatureIds);
   const conflicts: Partial<Record<ShortcutActionId, string>> = {};
-  for (const item of SHORTCUT_ITEMS) {
+  for (const item of activeItems) {
     const current = normalizeShortcutForConflict(bindings[item.action] ?? "");
     if (!current) {
       continue;
     }
-    const conflictOther = SHORTCUT_ITEMS.find(
+    const conflictOther = activeItems.find(
       (other) =>
         other.action !== item.action &&
         normalizeShortcutForConflict(bindings[other.action] ?? "") === current
@@ -76,23 +82,54 @@ export function findDuplicateShortcutConflicts(
   return conflicts;
 }
 
-/** 检查单个动作的新组合键是否与其他动作冲突 */
+/** 检查单个动作的新组合键是否与其他当前生效动作冲突 */
 export function findShortcutConflict(
   action: ShortcutActionId,
   candidate: string,
-  bindings: ShortcutBindings
+  bindings: ShortcutBindings,
+  activeFeatureIds?: readonly string[]
 ): ShortcutItemMeta | null {
   const normalized = normalizeShortcutForConflict(candidate.trim());
   if (!normalized) {
     return null;
   }
+  const activeItems = getActiveShortcutItems(activeFeatureIds);
   return (
-    SHORTCUT_ITEMS.find(
+    activeItems.find(
       (item) =>
         item.action !== action &&
         normalizeShortcutForConflict(bindings[item.action] ?? "") === normalized
     ) ?? null
   );
+}
+
+/** 校验并生成保留原始大小写的单条快捷键绑定更新结果 */
+export function resolveShortcutBindingUpdate(
+  action: ShortcutActionId,
+  nextValue: string,
+  bindings: ShortcutBindings,
+  activeFeatureIds?: readonly string[]
+):
+  | { ok: true; value: string; nextBindings: ShortcutBindings }
+  | { ok: false; conflictLabel: string } {
+  const trimmed = nextValue.trim();
+  const conflictItem = findShortcutConflict(
+    action,
+    trimmed,
+    bindings,
+    activeFeatureIds
+  );
+  if (conflictItem) {
+    return { ok: false, conflictLabel: conflictItem.label };
+  }
+  return {
+    ok: true,
+    value: trimmed,
+    nextBindings: {
+      ...bindings,
+      [action]: trimmed,
+    },
+  };
 }
 
 /** 按 `action + combo + generation` 索引的快捷键运行时状态记录 */
@@ -144,6 +181,7 @@ export class ShortcutPauseCoordinator {
   private statusRecords: Partial<Record<ShortcutActionId, ShortcutStatusRecord>> = {};
   private serialQueue: Promise<void> = Promise.resolve();
   private disposed = false;
+  private mountToken = 0;
   private readonly listeners = new Set<() => void>();
   private cachedState: ShortcutCoordinatorState;
 
@@ -163,12 +201,18 @@ export class ShortcutPauseCoordinator {
     };
   };
 
-  /** 标记协调器重新进入活跃挂载态（兼容 React StrictMode 重挂载） */
-  revive(): void {
+  /** 标记协调器重新进入活跃挂载态（兼容 React StrictMode 重挂载），返回本轮挂载令牌 */
+  revive(): number {
+    this.mountToken += 1;
     this.disposed = false;
+    return this.mountToken;
   }
 
-  dispose(): void {
+  /** 释放协调器；若传入挂载令牌，仅当仍匹配当前最新挂载周期时才执行置位 */
+  dispose(token?: number): void {
+    if (token !== undefined && token !== this.mountToken) {
+      return;
+    }
     this.disposed = true;
     this.activeRecording.clear();
   }

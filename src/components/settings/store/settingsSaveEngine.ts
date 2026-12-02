@@ -406,6 +406,15 @@ export class SettingsSaveEngine {
     this.emitChange();
   }
 
+  /** 通道 1（即时刷盘）：写入补丁并立即跳过防抖等待，确保快捷键等改动即刻提交落盘 */
+  patchImmediate(patch: AppSettingsPatch): Promise<void> {
+    if (!hasPatchKeys(patch)) {
+      return Promise.resolve();
+    }
+    this.patchDebounced(patch);
+    return this.flush();
+  }
+
   /** 通道 2：串行即时切换当前宠物角色 */
   setCurrentPet(petId: PetId): Promise<void> {
     if (this.cachedState.settings.petId === petId && !this.hasPendingPetSwitch()) {

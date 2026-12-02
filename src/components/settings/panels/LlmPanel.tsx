@@ -1,7 +1,13 @@
 import { useRef, useState, type FormEvent } from "react";
 import { getPetProfile } from "../../../core/petRegistry";
 import { LlmDirtyBar } from "../chrome/LlmDirtyBar";
-import { SettingField, SettingGroup, SettingRow, SettingSwitch } from "../primitives";
+import {
+  ResizableTextarea,
+  SettingField,
+  SettingGroup,
+  SettingRow,
+  SettingSwitch,
+} from "../primitives";
 import { useLlmDraft, useSettingsActions } from "../store/SettingsContext";
 
 export interface LlmPanelProps {
@@ -341,10 +347,11 @@ export function LlmPanel({ highlightedSettingId = null }: LlmPanelProps) {
           }
         >
           {({ inputId, describedBy }) => (
-            <textarea
+            <ResizableTextarea
               id={inputId}
-              className="settings-textarea"
-              rows={4}
+              defaultHeight={220}
+              minHeight={140}
+              maxHeight={520}
               placeholder="为桌面宠物设定语气、性格与回复风格（可选）"
               value={llm.systemPrompt}
               aria-describedby={describedBy}

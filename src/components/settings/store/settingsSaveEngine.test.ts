@@ -14,6 +14,7 @@ import {
   ShortcutPauseCoordinator,
   findDuplicateShortcutConflicts,
   normalizeShortcutForConflict,
+  resolveShortcutBindingUpdate,
 } from "./shortcutCoordinator";
 
 function createDeferred<T>() {
@@ -361,6 +362,43 @@ describe("SettingsSaveEngine 并发设置会话与三通道保存引擎", () => 
 
     engine.dispose();
   });
+
+  it("6) patchImmediate() 跳过防抖等待立即提交快捷键补丁", async () => {
+    const initial = makeSettings({ revision: 1 });
+    const env = createMockEnv(initial);
+    const engine = new SettingsSaveEngine(env.transport, { debounceMs: 120 });
+    await engine.initialize();
+
+    const nextBindings = {
+      ...DEFAULT_APP_SETTINGS.shortcuts.bindings,
+      toggleVisibility: "Alt+ArrowUp",
+    };
+    const immediateReq = engine.patchImmediate({
+      shortcuts: {
+        enabled: true,
+        bindings: nextBindings,
+      },
+    });
+
+    // 不推进防抖计时器，patchSettings 也应立即发出
+    expect(env.patchDeferreds).toHaveLength(1);
+    expect(env.patchDeferreds[0].patch.shortcuts?.bindings.toggleVisibility).toBe(
+      "Alt+ArrowUp"
+    );
+
+    env.patchDeferreds[0].deferred.resolve(
+      makeSettings({
+        revision: 2,
+        shortcuts: { enabled: true, bindings: nextBindings },
+      })
+    );
+    await immediateReq;
+    expect(engine.getState().serverSettings.shortcuts.bindings.toggleVisibility).toBe(
+      "Alt+ArrowUp"
+    );
+
+    engine.dispose();
+  });
 });
 
 describe("ShortcutPauseCoordinator 串行暂停恢复与状态匹配", () => {
@@ -442,5 +480,86 @@ describe("ShortcutPauseCoordinator 串行暂停恢复与状态匹配", () => {
     expect(mismatched.openChat).toBeUndefined();
 
     coordinator.dispose();
+  });
+
+  it("StrictMode 重挂载期间旧 mountToken 异步 dispose 不破坏新挂载的 setRecording", async () => {
+    const coordinator = new ShortcutPauseCoordinator({
+      getShortcutStatuses: vi.fn(async () => []),
+      setShortcutsPaused: vi.fn(async () => []),
+    });
+
+    // 模拟 React StrictMode：首次挂载 -> 卸载安排异步 dispose(token1) -> 二次挂载 revive()
+    const token1 = coordinator.revive();
+    const pendingCleanup = coordinator.restoreIfPaused().finally(() => {
+      coordinator.dispose(token1);
+    });
+    const token2 = coordinator.revive();
+    expect(token2).toBeGreaterThan(token1);
+
+    // 首次卸载的异步 cleanup 落盘后，不得把二次挂载的协调器置为 disposed
+    await pendingCleanup;
+    expect(await coordinator.setRecording("openChat", true)).toBe(true);
+    expect(coordinator.getState().paused).toBe(true);
+    expect(await coordinator.setRecording("openChat", false)).toBe(true);
+    expect(coordinator.getState().paused).toBe(false);
+
+    // 使用当前最新 token2 释放后，才真正进入 disposed 态
+    coordinator.dispose(token2);
+    expect(await coordinator.setRecording("openChat", true)).toBe(false);
+  });
+
+  it("保留 Alt+ArrowUp 等功能键大小写，并按 activeFeatureIds 精确隔离专属热键冲突", () => {
+    // 写入绑定保留原始大小写（不得写入全大写 ALT+ARROWUP）
+    const updated = resolveShortcutBindingUpdate(
+      "toggleVisibility",
+      "  Alt+ArrowUp  ",
+      DEFAULT_APP_SETTINGS.shortcuts.bindings,
+      []
+    );
+    expect(updated.ok).toBe(true);
+    if (updated.ok) {
+      expect(updated.value).toBe("Alt+ArrowUp");
+      expect(updated.nextBindings.toggleVisibility).toBe("Alt+ArrowUp");
+    }
+
+    // 非像素角色（activeFeatureIds=[]）占用 Alt+Shift+M 时不得与像素专属热键误报冲突
+    const noFeatureConflict = resolveShortcutBindingUpdate(
+      "openChat",
+      "Alt+Shift+M",
+      DEFAULT_APP_SETTINGS.shortcuts.bindings,
+      []
+    );
+    expect(noFeatureConflict.ok).toBe(true);
+
+    const noFeatureDuplicates = findDuplicateShortcutConflicts(
+      {
+        ...DEFAULT_APP_SETTINGS.shortcuts.bindings,
+        openChat: "Alt+Shift+M",
+      },
+      []
+    );
+    expect(noFeatureDuplicates.openChat).toBeUndefined();
+
+    // 具备 pixel-form 的角色启用同一组合键时应精确提示冲突
+    const withFeatureConflict = resolveShortcutBindingUpdate(
+      "openChat",
+      "alt+shift+m",
+      DEFAULT_APP_SETTINGS.shortcuts.bindings,
+      ["pixel-form"]
+    );
+    expect(withFeatureConflict).toEqual({
+      ok: false,
+      conflictLabel: "手动切换形态",
+    });
+
+    const withFeatureDuplicates = findDuplicateShortcutConflicts(
+      {
+        ...DEFAULT_APP_SETTINGS.shortcuts.bindings,
+        openChat: "Alt+Shift+F",
+      },
+      ["pixel-form"]
+    );
+    expect(withFeatureDuplicates.openChat).toBe("手动控制飞行");
+    expect(withFeatureDuplicates.togglePixelFlight).toBe("AI 对话");
   });
 });

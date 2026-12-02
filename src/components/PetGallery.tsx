@@ -1,4 +1,12 @@
-import { useMemo, useState, type CSSProperties } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type FocusEvent,
+} from "react";
 import {
   PET_CATEGORIES,
   PET_LIST,
@@ -23,6 +31,67 @@ export function PetGallery({
 }: PetGalleryProps) {
   const [selectedCategory, setSelectedCategory] = useState<"all" | PetCategoryId>("all");
   const [searchQuery, setSearchQuery] = useState("");
+  const [searchExpanded, setSearchExpanded] = useState(false);
+  const [filterOverflow, setFilterOverflow] = useState({ left: false, right: false });
+
+  const filtersRef = useRef<HTMLDivElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  const updateFilterOverflow = useCallback(() => {
+    const el = filtersRef.current;
+    if (!el) {
+      return;
+    }
+    const left = el.scrollLeft > 2;
+    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 2;
+    setFilterOverflow((prev) =>
+      prev.left === left && prev.right === right ? prev : { left, right }
+    );
+  }, []);
+
+  // 监听分类栏尺寸变化，更新左右溢出渐变提示，并将竖向滚轮映射为横向滑动
+  useEffect(() => {
+    const el = filtersRef.current;
+    if (!el) {
+      return;
+    }
+    updateFilterOverflow();
+
+    const handleWheel = (event: WheelEvent) => {
+      if (Math.abs(event.deltaY) > Math.abs(event.deltaX) && el.scrollWidth > el.clientWidth) {
+        event.preventDefault();
+        el.scrollLeft += event.deltaY;
+      }
+    };
+
+    el.addEventListener("wheel", handleWheel, { passive: false });
+    window.addEventListener("resize", updateFilterOverflow);
+
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver(() => {
+        updateFilterOverflow();
+      });
+      observer.observe(el);
+    }
+
+    return () => {
+      el.removeEventListener("wheel", handleWheel);
+      window.removeEventListener("resize", updateFilterOverflow);
+      observer?.disconnect();
+    };
+  }, [updateFilterOverflow]);
+
+  // 搜索栏展开后自动聚焦输入框
+  useEffect(() => {
+    if (!searchExpanded) {
+      return;
+    }
+    const frameId = requestAnimationFrame(() => {
+      searchInputRef.current?.focus();
+    });
+    return () => cancelAnimationFrame(frameId);
+  }, [searchExpanded]);
 
   const currentProfile = getPetProfile(currentPetId);
   const currentCategory = getPetCategory(currentProfile.categoryId);
@@ -67,6 +136,29 @@ export function PetGallery({
   const handleResetFilters = () => {
     setSelectedCategory("all");
     setSearchQuery("");
+    setSearchExpanded(false);
+  };
+
+  const handleSearchToggle = () => {
+    if (!searchExpanded) {
+      setSearchExpanded(true);
+      return;
+    }
+    if (searchQuery === "") {
+      setSearchExpanded(false);
+      return;
+    }
+    searchInputRef.current?.focus();
+  };
+
+  const handleSearchBlur = (event: FocusEvent<HTMLDivElement>) => {
+    const nextFocused = event.relatedTarget as Node | null;
+    if (nextFocused && event.currentTarget.contains(nextFocused)) {
+      return;
+    }
+    if (searchQuery === "") {
+      setSearchExpanded(false);
+    }
   };
 
   const renderPetCard = (pet: PetProfile) => {
@@ -160,69 +252,112 @@ export function PetGallery({
         </div>
       </section>
 
-      {/* 分类筛选按钮组 + 实时搜索框 */}
+      {/* 单行分类横向滑动筛选条 + 图标展开式搜索框 */}
       <div className="pet-gallery-toolbar">
-        <div className="pet-gallery-filters" role="group" aria-label="按作品分类筛选角色">
-          <button
-            type="button"
-            aria-pressed={selectedCategory === "all"}
-            className={`pet-gallery-filter-btn ${selectedCategory === "all" ? "is-active" : ""}`}
-            onClick={() => setSelectedCategory("all")}
+        <div
+          className={[
+            "pet-gallery-filters-wrap",
+            filterOverflow.left ? "has-overflow-left" : "",
+            filterOverflow.right ? "has-overflow-right" : "",
+          ]
+            .filter(Boolean)
+            .join(" ")}
+        >
+          <div
+            ref={filtersRef}
+            className="pet-gallery-filters"
+            role="group"
+            aria-label="按作品分类筛选角色"
+            onScroll={updateFilterOverflow}
           >
-            <span>全部</span>
-            <span className="pet-gallery-filter-count">
-              {categoryCounts.all ?? PET_LIST.length}
-            </span>
-          </button>
-          {PET_CATEGORIES.map((category) => {
-            const active = selectedCategory === category.id;
-            const count = categoryCounts[category.id] ?? 0;
-            return (
-              <button
-                key={category.id}
-                type="button"
-                aria-pressed={active}
-                className={`pet-gallery-filter-btn ${active ? "is-active" : ""} ${
-                  count === 0 ? "is-empty-category" : ""
-                }`}
-                onClick={() => setSelectedCategory(category.id)}
-              >
-                <span>{category.name}</span>
-                <span className="pet-gallery-filter-count">{count}</span>
-              </button>
-            );
-          })}
+            <button
+              type="button"
+              aria-pressed={selectedCategory === "all"}
+              className={`pet-gallery-filter-btn ${selectedCategory === "all" ? "is-active" : ""}`}
+              onClick={() => setSelectedCategory("all")}
+            >
+              <span>全部</span>
+              <span className="pet-gallery-filter-count">
+                {categoryCounts.all ?? PET_LIST.length}
+              </span>
+            </button>
+            {PET_CATEGORIES.map((category) => {
+              const active = selectedCategory === category.id;
+              const count = categoryCounts[category.id] ?? 0;
+              return (
+                <button
+                  key={category.id}
+                  type="button"
+                  aria-pressed={active}
+                  className={`pet-gallery-filter-btn ${active ? "is-active" : ""} ${
+                    count === 0 ? "is-empty-category" : ""
+                  }`}
+                  onClick={() => setSelectedCategory(category.id)}
+                >
+                  <span>{category.name}</span>
+                  <span className="pet-gallery-filter-count">{count}</span>
+                </button>
+              );
+            })}
+          </div>
         </div>
 
-        <div className="pet-gallery-search">
-          <svg
-            className="pet-gallery-search-icon"
-            viewBox="0 0 20 20"
-            fill="none"
-            aria-hidden="true"
+        <div
+          className={`pet-gallery-search ${searchExpanded ? "is-expanded" : ""}`}
+          onBlur={handleSearchBlur}
+        >
+          <button
+            type="button"
+            className="pet-gallery-search-toggle"
+            aria-label={searchExpanded ? "搜索角色" : "展开角色搜索"}
+            aria-expanded={searchExpanded}
+            title={searchExpanded ? "搜索角色" : "展开角色搜索"}
+            onClick={handleSearchToggle}
           >
-            <circle cx="9" cy="9" r="5.5" stroke="currentColor" strokeWidth="1.5" />
-            <path
-              d="m13.2 13.2 3.3 3.3"
-              stroke="currentColor"
-              strokeWidth="1.5"
-              strokeLinecap="round"
-            />
-          </svg>
+            <svg
+              className="pet-gallery-search-icon"
+              viewBox="0 0 20 20"
+              fill="none"
+              aria-hidden="true"
+            >
+              <circle cx="9" cy="9" r="5.5" stroke="currentColor" strokeWidth="1.5" />
+              <path
+                d="m13.2 13.2 3.3 3.3"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+              />
+            </svg>
+          </button>
           <input
+            ref={searchInputRef}
             type="text"
-            className="settings-input pet-gallery-search-input"
-            placeholder="搜索角色名、描述、标签或作品分类..."
+            className="pet-gallery-search-input"
+            placeholder="搜索角色名、描述、标签..."
             value={searchQuery}
-            onChange={(event) => setSearchQuery(event.target.value)}
+            tabIndex={searchExpanded ? 0 : -1}
             aria-label="搜索角色"
+            aria-hidden={!searchExpanded || undefined}
             spellCheck={false}
+            onChange={(event) => setSearchQuery(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                event.preventDefault();
+                event.stopPropagation();
+                setSearchQuery("");
+                setSearchExpanded(false);
+                event.currentTarget.blur();
+              }
+            }}
           />
-          {searchQuery.length > 0 && (
+          {searchExpanded && searchQuery.length > 0 && (
             <button
               type="button"
               className="pet-gallery-search-clear"
-              onClick={() => setSearchQuery("")}
+              onClick={() => {
+                setSearchQuery("");
+                searchInputRef.current?.focus();
+              }}
               aria-label="清空搜索词"
               title="清空搜索词"
             >

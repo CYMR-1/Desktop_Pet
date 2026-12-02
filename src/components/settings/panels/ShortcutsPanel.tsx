@@ -1,16 +1,90 @@
+import { useMemo } from "react";
 import { DEFAULT_APP_SETTINGS } from "../../../core/types";
 import { ShortcutRecorder } from "../../ShortcutRecorder";
 import { SettingGroup, SettingRow } from "../primitives";
-import { SHORTCUT_ITEMS } from "../shortcutItems";
-import { useShortcutSettings } from "../store/SettingsContext";
+import {
+  SHORTCUT_ITEMS,
+  getShortcutStatusBadge,
+  type ShortcutItemMeta,
+} from "../shortcutItems";
+import { useSettingsState, useShortcutSettings } from "../store/SettingsContext";
+import type { ShortcutController } from "../store/useShortcutController";
 
 export interface ShortcutsPanelProps {
   highlightedSettingId?: string | null;
 }
 
+export interface ShortcutBindingRowProps {
+  item: ShortcutItemMeta;
+  shortcuts: ShortcutController;
+  settingId?: string;
+  highlighted?: boolean;
+}
+
+/** 可复用的单条快捷键录制行（供「快捷键」面板与专属功能页共用） */
+export function ShortcutBindingRow({
+  item,
+  shortcuts,
+  settingId = `shortcut-${item.action}`,
+  highlighted = false,
+}: ShortcutBindingRowProps) {
+  const binding = shortcuts.bindings[item.action] ?? "";
+  const statusItem = shortcuts.statuses[item.action];
+  const conflictLabel = shortcuts.duplicateConflicts[item.action] ?? null;
+  const badge = getShortcutStatusBadge({
+    enabled: shortcuts.enabled,
+    binding,
+    statusItem,
+    conflictLabel,
+    paused: shortcuts.paused,
+  });
+
+  return (
+    <SettingRow
+      settingId={settingId}
+      label={item.label}
+      description={item.description}
+      badge={<span className={badge.className}>{badge.text}</span>}
+      highlighted={highlighted}
+    >
+      <ShortcutRecorder
+        actionLabel={item.label}
+        value={binding}
+        defaultValue={DEFAULT_APP_SETTINGS.shortcuts.bindings[item.action]}
+        conflictLabel={conflictLabel}
+        statusError={statusItem?.error ?? null}
+        disabled={!shortcuts.enabled}
+        onChange={(nextValue) => shortcuts.setBinding(item.action, nextValue)}
+        onRecordingChange={(recording) =>
+          shortcuts.setRecording(item.action, recording)
+        }
+      />
+    </SettingRow>
+  );
+}
+
 /** 「快捷键」工作区面板 */
 export function ShortcutsPanel({ highlightedSettingId = null }: ShortcutsPanelProps) {
   const shortcuts = useShortcutSettings();
+  const { visibleFeatureDescriptors, currentPetProfile } = useSettingsState();
+
+  const activeFeatureSet = useMemo(
+    () => new Set(visibleFeatureDescriptors.map((item) => item.id)),
+    [visibleFeatureDescriptors]
+  );
+
+  const globalItems = useMemo(
+    () => SHORTCUT_ITEMS.filter((item) => !item.featureId),
+    []
+  );
+
+  const featureItems = useMemo(
+    () =>
+      SHORTCUT_ITEMS.filter(
+        (item) => Boolean(item.featureId) && activeFeatureSet.has(item.featureId!)
+      ),
+    [activeFeatureSet]
+  );
 
   return (
     <div className="settings-section">
@@ -54,56 +128,14 @@ export function ShortcutsPanel({ highlightedSettingId = null }: ShortcutsPanelPr
           )}
         </SettingRow>
 
-        {SHORTCUT_ITEMS.map((item) => {
-          const binding = shortcuts.bindings[item.action] ?? "";
-          const statusItem = shortcuts.statuses[item.action];
-          const conflictLabel = shortcuts.duplicateConflicts[item.action] ?? null;
-
-          let statusBadgeText = "未设置";
-          let statusBadgeClass = "shortcut-status-badge";
-          if (!shortcuts.enabled) {
-            statusBadgeText = "总开关已关闭";
-          } else if (conflictLabel) {
-            statusBadgeText = "存在冲突";
-            statusBadgeClass = "shortcut-status-badge is-error";
-          } else if (!binding.trim()) {
-            statusBadgeText = "未设置";
-          } else if (statusItem?.registered) {
-            statusBadgeText = "已生效";
-            statusBadgeClass = "shortcut-status-badge is-ok";
-          } else if (statusItem?.error) {
-            statusBadgeText = "注册失败";
-            statusBadgeClass = "shortcut-status-badge is-error";
-          } else if (statusItem || shortcuts.paused) {
-            statusBadgeText = "已暂停";
-          }
-
-          const settingId = `shortcut-${item.action}`;
-
-          return (
-            <SettingRow
-              key={item.action}
-              settingId={settingId}
-              label={item.label}
-              description={item.description}
-              badge={<span className={statusBadgeClass}>{statusBadgeText}</span>}
-              highlighted={highlightedSettingId === settingId}
-            >
-              <ShortcutRecorder
-                actionLabel={item.label}
-                value={binding}
-                defaultValue={DEFAULT_APP_SETTINGS.shortcuts.bindings[item.action]}
-                conflictLabel={conflictLabel}
-                statusError={statusItem?.error ?? null}
-                disabled={!shortcuts.enabled}
-                onChange={(nextValue) => shortcuts.setBinding(item.action, nextValue)}
-                onRecordingChange={(recording) =>
-                  shortcuts.setRecording(item.action, recording)
-                }
-              />
-            </SettingRow>
-          );
-        })}
+        {globalItems.map((item) => (
+          <ShortcutBindingRow
+            key={item.action}
+            item={item}
+            shortcuts={shortcuts}
+            highlighted={highlightedSettingId === `shortcut-${item.action}`}
+          />
+        ))}
 
         <div className="shortcut-footer-actions">
           <div className="settings-desc">
@@ -118,6 +150,22 @@ export function ShortcutsPanel({ highlightedSettingId = null }: ShortcutsPanelPr
           </button>
         </div>
       </SettingGroup>
+
+      {featureItems.length > 0 && (
+        <SettingGroup
+          title="当前角色专属快捷键"
+          description={`跟随上方全局快捷键总开关；仅当前角色具备对应专属功能时生效（当前：${currentPetProfile.name}）`}
+        >
+          {featureItems.map((item) => (
+            <ShortcutBindingRow
+              key={item.action}
+              item={item}
+              shortcuts={shortcuts}
+              highlighted={highlightedSettingId === `shortcut-${item.action}`}
+            />
+          ))}
+        </SettingGroup>
+      )}
     </div>
   );
 }

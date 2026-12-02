@@ -46,6 +46,9 @@ function SettingsStudioShell() {
   // Ctrl+K / Cmd+K 呼出全局设置搜索
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) {
+        return;
+      }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
         event.preventDefault();
         setSearchOpen((prev) => !prev);

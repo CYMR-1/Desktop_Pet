@@ -1,4 +1,8 @@
 import { useEffect, useRef, useState } from "react";
+import {
+  PROJECT_REPOSITORY_URL,
+  openProjectRepository,
+} from "../../../core/windowController";
 import { InlineConfirmButton, SettingGroup, SettingRow, SettingSwitch } from "../primitives";
 import { useLlmDraft, useSettingsActions, useSettingsState } from "../store/SettingsContext";
 
@@ -27,15 +31,20 @@ export function GeneralPanel({
   const llm = useLlmDraft();
 
   const [copiedPath, setCopiedPath] = useState(false);
+  const [copiedRepo, setCopiedRepo] = useState(false);
   const [resetting, setResetting] = useState(false);
   const [confirmingExit, setConfirmingExit] = useState(false);
   const [exiting, setExiting] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copyRepoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     return () => {
       if (copyTimerRef.current !== null) {
         clearTimeout(copyTimerRef.current);
+      }
+      if (copyRepoTimerRef.current !== null) {
+        clearTimeout(copyRepoTimerRef.current);
       }
     };
   }, []);
@@ -72,6 +81,32 @@ export function GeneralPanel({
       }, 1800);
     } catch {
       showToast("复制失败，请手动选中复制");
+    }
+  };
+
+  const handleCopyRepoUrl = async () => {
+    try {
+      await navigator.clipboard.writeText(PROJECT_REPOSITORY_URL);
+      setCopiedRepo(true);
+      showToast("已复制开源仓库地址");
+      if (copyRepoTimerRef.current !== null) {
+        clearTimeout(copyRepoTimerRef.current);
+      }
+      copyRepoTimerRef.current = setTimeout(() => {
+        setCopiedRepo(false);
+        copyRepoTimerRef.current = null;
+      }, 1800);
+    } catch {
+      showToast("复制失败，请手动选中复制");
+    }
+  };
+
+  const handleOpenProjectRepository = async () => {
+    try {
+      await openProjectRepository();
+    } catch (error: unknown) {
+      const reason = error instanceof Error ? error.message : String(error);
+      showToast(reason || "打开仓库页面失败");
     }
   };
 
@@ -242,6 +277,50 @@ export function GeneralPanel({
           </div>
           <div className="settings-desc">
             配置文件 settings.json 与按角色隔离的聊天记录目录 chat_history/ 均保存在同一用户本机目录，点击「打开目录」即可直达查看
+          </div>
+        </div>
+
+        <div
+          className="settings-field-row"
+          data-setting-id="project-repo"
+          data-setting-highlight={highlightedSettingId === "project-repo" ? "true" : undefined}
+        >
+          <div className="settings-label">开源仓库</div>
+          <div className="settings-path-group">
+            <a
+              href={PROJECT_REPOSITORY_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="settings-path-code settings-repo-link"
+              title={PROJECT_REPOSITORY_URL}
+              onClick={(event) => {
+                event.preventDefault();
+                void handleOpenProjectRepository();
+              }}
+            >
+              {PROJECT_REPOSITORY_URL}
+            </a>
+            <button
+              type="button"
+              className="settings-btn"
+              onClick={() => {
+                void handleCopyRepoUrl();
+              }}
+            >
+              {copiedRepo ? "已复制" : "复制地址"}
+            </button>
+            <button
+              type="button"
+              className="settings-btn"
+              onClick={() => {
+                void handleOpenProjectRepository();
+              }}
+            >
+              打开仓库
+            </button>
+          </div>
+          <div className="settings-desc">
+            前往 GitHub 远程仓库查看完整源代码、更新日志或提交问题反馈
           </div>
         </div>
       </SettingGroup>

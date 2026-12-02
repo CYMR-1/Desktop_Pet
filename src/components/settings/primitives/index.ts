@@ -1,5 +1,9 @@
 export { InlineConfirmButton, type InlineConfirmButtonProps } from "./InlineConfirmButton";
 export {
+  ResizableTextarea,
+  type ResizableTextareaProps,
+} from "./ResizableTextarea";
+export {
   SettingField,
   type SettingFieldProps,
   type SettingFieldRenderContext,
