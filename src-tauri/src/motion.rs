@@ -81,7 +81,7 @@ pub(crate) fn step_pet_walk(
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        if guard.menu_open || guard.bubble_chat_open || guard.settings.lock_position {
+        if guard.menu_open || guard.bubble_chat_open || guard.dragging || guard.settings.lock_position {
             return Ok(WalkStepResult {
                 moved: false,
                 hit_edge: false,
@@ -394,6 +394,16 @@ pub(crate) struct DockSnapOutcome {
 /// 但步进只移动 1 像素，对左右各有 12 像素余量的输入仍差 11 像素且 `hit_edge=false`，
 /// 所以角色根本贴不住边缘。这里改为由前端上报**停靠贴图**的 alpha 轮廓，
 /// 后端按该轮廓与目标工作区直接算出唯一落位，不再依赖步进与固定等待。
+/// 校验角色轮廓矩形是否为有限正尺寸，防止 NaN/零尺寸污染 `visual_bounds`
+fn is_valid_visual_bounds(bounds: &InteractiveRect) -> bool {
+    bounds.x.is_finite()
+        && bounds.y.is_finite()
+        && bounds.width.is_finite()
+        && bounds.height.is_finite()
+        && bounds.width > 0.0
+        && bounds.height > 0.0
+}
+
 #[tauri::command]
 pub(crate) fn dock_pet_to_edge(
     side: String,
@@ -407,6 +417,14 @@ pub(crate) fn dock_pet_to_edge(
         "right" => DockSide::Right,
         other => return Err(format!("停靠方向无效：{other}")),
     };
+    if !is_valid_visual_bounds(&bounds) {
+        return Ok(DockSnapOutcome {
+            moved: false,
+            snapped: false,
+            x: 0,
+            y: 0,
+        });
+    }
     let Some(main_win) = app.get_webview_window("main") else {
         return Err("主窗口不存在".to_string());
     };
@@ -419,14 +437,14 @@ pub(crate) fn dock_pet_to_edge(
         });
     }
 
-    // 菜单 / 气泡聊天展开时窗口处于临时布局，此时的轮廓与工作区都不代表角色真实落点
+    // 菜单 / 气泡聊天展开、拖拽中或锁定位置时不动窗口，也不得覆盖 visual_bounds
     {
         let pet_state = app.state::<PetWindowState>();
         let guard = match pet_state.inner.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        if guard.menu_open || guard.bubble_chat_open || guard.settings.lock_position {
+        if guard.menu_open || guard.bubble_chat_open || guard.dragging || guard.settings.lock_position {
             return Ok(DockSnapOutcome {
                 moved: false,
                 snapped: false,
@@ -625,5 +643,45 @@ pub(crate) fn reset_pet_position_inner(app: &AppHandle) -> Result<(), String> {
 pub(crate) fn reset_pet_position(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
     ensure_window_label(&window, &["main", "settings"])?;
     reset_pet_position_inner(&app)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_valid_visual_bounds;
+    use crate::window_math::InteractiveRect;
+
+    #[test]
+    fn valid_visual_bounds_rejects_non_finite_and_non_positive_dimensions() {
+        assert!(is_valid_visual_bounds(&InteractiveRect {
+            x: 10.0,
+            y: 20.0,
+            width: 100.0,
+            height: 120.0,
+        }));
+        assert!(!is_valid_visual_bounds(&InteractiveRect {
+            x: f64::NAN,
+            y: 20.0,
+            width: 100.0,
+            height: 120.0,
+        }));
+        assert!(!is_valid_visual_bounds(&InteractiveRect {
+            x: 10.0,
+            y: 20.0,
+            width: 0.0,
+            height: 120.0,
+        }));
+        assert!(!is_valid_visual_bounds(&InteractiveRect {
+            x: 10.0,
+            y: 20.0,
+            width: 100.0,
+            height: -5.0,
+        }));
+        assert!(!is_valid_visual_bounds(&InteractiveRect {
+            x: 10.0,
+            y: 20.0,
+            width: f64::INFINITY,
+            height: 120.0,
+        }));
+    }
 }
 

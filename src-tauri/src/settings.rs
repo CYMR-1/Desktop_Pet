@@ -68,18 +68,15 @@ impl Default for ShortcutSettings {
 }
 
 /// 本地持久化大模型配置（仅保存在本机用户配置目录，禁止直接对外序列化广播）
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase", default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LlmSettings {
     pub enabled: bool,
     pub base_url: String,
     pub model: String,
     /// 落盘时经 DPAPI 加密（`secret` 模块），内存中始终为明文
-    #[serde(
-        serialize_with = "crate::secret::serialize_api_key",
-        deserialize_with = "crate::secret::deserialize_api_key"
-    )]
     pub api_key: String,
+    /// DPAPI 解密失败时保留的原始密文，避免后续非密钥保存将磁盘密文静默抹掉
+    pub(crate) preserved_encrypted_api_key: Option<String>,
     /// 旧版全局人设提示词（仅用于 v2 → v3 迁移读取）
     ///
     /// v3 起人设改为按角色隔离保存在 [`AppSettings::pet_system_prompts`]，
@@ -87,6 +84,64 @@ pub struct LlmSettings {
     pub system_prompt: String,
     /// 是否允许宠物在对话中按用户指令查看当前屏幕（默认关闭，需用户显式开启）
     pub screen_view_enabled: bool,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct LlmSettingsWire {
+    enabled: bool,
+    base_url: String,
+    model: String,
+    api_key: String,
+    system_prompt: String,
+    screen_view_enabled: bool,
+}
+
+impl Serialize for LlmSettings {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        let stored_api_key = crate::secret::encode_api_key_with_preservation(
+            &self.api_key,
+            self.preserved_encrypted_api_key.as_deref(),
+        )
+        .map_err(serde::ser::Error::custom)?;
+        LlmSettingsWire {
+            enabled: self.enabled,
+            base_url: self.base_url.clone(),
+            model: self.model.clone(),
+            api_key: stored_api_key,
+            system_prompt: self.system_prompt.clone(),
+            screen_view_enabled: self.screen_view_enabled,
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for LlmSettings {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let wire = LlmSettingsWire::deserialize(deserializer)?;
+        let (api_key, preserved_encrypted_api_key) =
+            crate::secret::decode_api_key_with_preservation(&wire.api_key);
+        Ok(Self {
+            enabled: wire.enabled,
+            base_url: wire.base_url,
+            model: wire.model,
+            api_key,
+            preserved_encrypted_api_key,
+            system_prompt: wire.system_prompt,
+            screen_view_enabled: wire.screen_view_enabled,
+        })
+    }
+}
+
+/// 缺少 `schemaVersion` 字段的旧配置文件反序列化时默认归零，确保进入迁移链
+fn deserialized_missing_schema_version() -> u32 {
+    0
 }
 
 /// 对外返回的脱敏大模型配置（绝不含明文 `apiKey`）
@@ -105,6 +160,7 @@ pub struct PublicLlmSettings {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AppSettings {
+    #[serde(default = "deserialized_missing_schema_version")]
     pub schema_version: u32,
     pub pet_id: String,
     pub scale: f64,
@@ -347,6 +403,9 @@ impl AppSettings {
         self.llm.base_url = self.llm.base_url.trim().to_string();
         self.llm.model = self.llm.model.trim().to_string();
         self.llm.api_key = self.llm.api_key.trim().to_string();
+        if !self.llm.api_key.is_empty() {
+            self.llm.preserved_encrypted_api_key = None;
+        }
         self.normalize_pet_scoped_settings();
         self
     }
@@ -363,15 +422,19 @@ impl AppSettings {
         }
 
         // v3 起人设按角色隔离：旧版只有一份全局 `llm.systemPrompt`。
-        // 若它与当前角色的官方人设不同，说明是用户自定义过的，迁到该角色名下；
-        // 与官方默认一致或为空时不写任何东西，让它继续回落到目录官方人设。
+        // 若当前角色尚未配置专属人设，且旧人设与当前角色官方默认不同，则迁到该角色名下；
+        // 已有角色人设时不覆盖，与官方默认一致或为空时继续回落到目录官方人设。
         if self.schema_version < 3 {
             let legacy = self.llm.system_prompt.trim().to_string();
             if !legacy.is_empty() {
+                let has_existing_pet_prompt = self
+                    .pet_system_prompts
+                    .get(&self.pet_id)
+                    .is_some_and(|existing| !existing.trim().is_empty());
                 let official = catalog::default_system_prompt_for_pet(&self.pet_id)
                     .trim()
                     .to_string();
-                if legacy != official {
+                if !has_existing_pet_prompt && legacy != official {
                     self.pet_system_prompts.insert(self.pet_id.clone(), legacy);
                 }
             }
@@ -654,19 +717,44 @@ pub fn resolve_settings_path(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(config_dir.join(SETTINGS_FILE_NAME))
 }
 
-/// 从指定路径加载配置；若文件损坏则保留备份为 `settings.json.corrupt` 并返回警告文本
-pub fn load_settings_from_disk_path(path: &Path) -> (AppSettings, Option<String>) {
-    if !path.exists() {
-        return (AppSettings::default(), None);
-    }
+/// 配置文件加载结果：除归一化设置与告警文案外，显式标出是否处于磁盘读取降级态
+#[derive(Debug, Clone)]
+pub struct LoadedSettings {
+    pub settings: AppSettings,
+    pub warning: Option<String>,
+    pub disk_read_degraded: bool,
+}
 
-    let raw = match fs::read_to_string(path) {
+/// 从指定路径加载配置并返回降级态标识（供调用方保护原始磁盘文件不被后台自动落盘覆盖）
+pub fn load_settings_from_disk_path_with_status(path: &Path) -> LoadedSettings {
+    let raw_bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return LoadedSettings {
+                settings: AppSettings::default(),
+                warning: None,
+                disk_read_degraded: false,
+            };
+        }
+        Err(err) => {
+            return LoadedSettings {
+                settings: AppSettings::default(),
+                warning: Some(format!("读取配置文件失败，已临时使用默认配置：{err}")),
+                disk_read_degraded: true,
+            };
+        }
+    };
+
+    let raw = match String::from_utf8(raw_bytes) {
         Ok(content) => content,
         Err(err) => {
-            return (
-                AppSettings::default(),
-                Some(format!("读取配置文件失败，已临时使用默认配置：{err}")),
-            );
+            return LoadedSettings {
+                settings: AppSettings::default(),
+                warning: Some(format!(
+                    "读取配置文件失败（文件编码不是有效 UTF-8），已临时使用默认配置：{err}"
+                )),
+                disk_read_degraded: true,
+            };
         }
     };
 
@@ -680,7 +768,11 @@ pub fn load_settings_from_disk_path(path: &Path) -> (AppSettings, Option<String>
             if !settings.llm.api_key.is_empty() && crate::secret::contains_plaintext_secret(&raw) {
                 let _ = save_settings_to_disk_path(path, &settings);
             }
-            (settings, decrypt_warning)
+            LoadedSettings {
+                settings,
+                warning: decrypt_warning,
+                disk_read_degraded: false,
+            }
         }
         Err(err) => {
             let corrupt_path = path.with_file_name(CORRUPT_SETTINGS_FILE_NAME);
@@ -690,39 +782,49 @@ pub fn load_settings_from_disk_path(path: &Path) -> (AppSettings, Option<String>
             // 写出失败时保留原文件并明确报错，绝不把原文件移走却又声称已生成脱敏备份
             match fs::write(&corrupt_path, redacted) {
                 Ok(()) => match fs::remove_file(path) {
-                    Ok(()) => (
-                        AppSettings::default(),
-                        Some(format!(
+                    Ok(()) => LoadedSettings {
+                        settings: AppSettings::default(),
+                        warning: Some(format!(
                             "检测到配置文件格式损坏（{err}），已备份脱敏后的原文件至 {CORRUPT_SETTINGS_FILE_NAME} 并恢复默认配置"
                         )),
-                    ),
-                    Err(remove_err) => (
-                        AppSettings::default(),
-                        Some(format!(
+                        disk_read_degraded: false,
+                    },
+                    Err(remove_err) => LoadedSettings {
+                        settings: AppSettings::default(),
+                        warning: Some(format!(
                             "检测到配置文件格式损坏（{err}），已备份脱敏后的原文件至 {CORRUPT_SETTINGS_FILE_NAME}，但未能移除原配置文件（{remove_err}），请手动删除原文件以免损坏配置反复触发告警"
                         )),
-                    ),
+                        disk_read_degraded: true,
+                    },
                 },
-                Err(write_err) => (
-                    AppSettings::default(),
-                    Some(format!(
+                Err(write_err) => LoadedSettings {
+                    settings: AppSettings::default(),
+                    warning: Some(format!(
                         "检测到配置文件格式损坏（{err}），但脱敏备份写入 {CORRUPT_SETTINGS_FILE_NAME} 失败（{write_err}），已保留原配置文件未做改动，请检查磁盘空间或文件占用后重启应用"
                     )),
-                ),
+                    disk_read_degraded: true,
+                },
             }
         }
     }
 }
 
-/// 从磁盘读取配置，不存在或损坏时安全回退默认配置并附带告警信息
-pub fn load_settings_from_disk(app: &AppHandle) -> (AppSettings, Option<String>) {
+/// 从指定路径加载配置；若文件损坏则保留备份为 `settings.json.corrupt` 并返回警告文本
+pub fn load_settings_from_disk_path(path: &Path) -> (AppSettings, Option<String>) {
+    let loaded = load_settings_from_disk_path_with_status(path);
+    (loaded.settings, loaded.warning)
+}
+
+/// 从磁盘读取配置，不存在或损坏时安全回退默认配置并附带告警信息与降级标识
+pub fn load_settings_from_disk(app: &AppHandle) -> LoadedSettings {
     let Ok(path) = resolve_settings_path(app) else {
-        return (
-            AppSettings::default(),
-            Some("无法解析本机配置目录，已临时使用默认配置".to_string()),
-        );
+        return LoadedSettings {
+            settings: AppSettings::default(),
+            warning: Some("无法解析本机配置目录，已临时使用默认配置".to_string()),
+            disk_read_degraded: true,
+        };
     };
-    load_settings_from_disk_path(&path)
+    load_settings_from_disk_path_with_status(&path)
 }
 
 /// 将配置通过同目录唯一临时文件 + `sync_all` + `rename` 原子写入指定路径
@@ -772,9 +874,10 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use super::{
-        load_settings_from_disk_path, resolve_persisted_position, save_settings_to_disk_path,
-        AppSettings, AppSettingsPatch, LlmSettings, ShortcutBindings, ShortcutSettings,
-        CORRUPT_SETTINGS_FILE_NAME, CURRENT_SCHEMA_VERSION, SETTINGS_FILE_NAME,
+        load_settings_from_disk_path, load_settings_from_disk_path_with_status,
+        resolve_persisted_position, save_settings_to_disk_path, AppSettings, AppSettingsPatch,
+        LlmSettings, ShortcutBindings, ShortcutSettings, CORRUPT_SETTINGS_FILE_NAME,
+        CURRENT_SCHEMA_VERSION,
     };
     use crate::catalog;
 
@@ -822,6 +925,7 @@ mod tests {
                 api_key: "  sk-test  ".to_string(),
                 system_prompt: "保持俏皮".to_string(),
                 screen_view_enabled: true,
+                ..LlmSettings::default()
             },
             pet_features: Default::default(),
             pet_system_prompts: Default::default(),
@@ -904,6 +1008,7 @@ mod tests {
                 api_key: "sk-super-secret".to_string(),
                 system_prompt: "测试人设".to_string(),
                 screen_view_enabled: false,
+                ..LlmSettings::default()
             },
             ..AppSettings::default()
         };
@@ -943,6 +1048,7 @@ mod tests {
                 api_key: "sk-keep-me".to_string(),
                 system_prompt: catalog::default_system_prompt_for_pet("hutao").to_string(),
                 screen_view_enabled: true,
+                ..LlmSettings::default()
             },
             ..AppSettings::default()
         };
@@ -1204,50 +1310,101 @@ mod tests {
     }
 
     #[test]
-    fn real_user_settings_file_migrates_in_memory_without_data_loss() {
-        // 用本机真实的 v2 配置做只读迁移回归：只解析、不写回，绝不改动用户文件。
-        // 合成的测试 JSON 未必覆盖真实配置的形状（字段顺序、可选字段、DPAPI 密文等），
-        // 这一条能发现「合成样本能过、真实文件过不去」的迁移问题。
-        let Ok(appdata) = std::env::var("APPDATA") else {
-            return; // 非 Windows 或没有用户目录：静默跳过
-        };
-        let path = std::path::Path::new(&appdata)
-            .join("com.cymr.desktop-pet")
-            .join(SETTINGS_FILE_NAME);
-        let Ok(raw) = fs::read_to_string(&path) else {
-            return; // 本机还没有配置：静默跳过（CI 环境属于这种情况）
-        };
-        let Ok(launch_parsed) = serde_json::from_str::<AppSettings>(&raw) else {
-            return; // 用户配置已损坏时不在这里重复 fail，交给加载路径统一处理
-        };
-        // 只有确实是旧版本才做迁移断言，避免这条用例在 v3 之后变成无意义的老黄历
-        if launch_parsed.schema_version >= CURRENT_SCHEMA_VERSION {
-            return;
-        }
+    fn legacy_settings_fixtures_migrate_missing_version_v1_v2_and_keep_existing_pet_prompt() {
+        let temp_dir = temp_workspace("legacy-migration-fixtures");
 
-        let original_pet_id = launch_parsed.pet_id.clone();
-        let original_scale = launch_parsed.scale;
-        let original_last_x = launch_parsed.last_x;
-        let original_last_y = launch_parsed.last_y;
-        let migrated = launch_parsed.sanitized();
-
-        assert_eq!(migrated.schema_version, CURRENT_SCHEMA_VERSION);
-        // 角色、缩放与窗口位置不能因为迁移而丢
-        assert_eq!(migrated.pet_id, original_pet_id);
-        assert_eq!(migrated.scale, original_scale);
-        assert_eq!((migrated.last_x, migrated.last_y), (original_last_x, original_last_y));
-        // 人设必须始终能解析出非空内容（自定义或官方默认）
-        assert!(!migrated.system_prompt_for(&migrated.pet_id).trim().is_empty());
-        // 迁移后旧全局字段被清空，不再参与解析
-        assert!(migrated.llm.system_prompt.trim().is_empty());
-        // 全新的按角色设置域应为空，迁移不应凭空造数据
-        assert!(migrated.pet_features.is_empty());
-        // 扁平化的未知字段容器不能把已知字段吞进去
-        assert!(
-            migrated.unknown_fields.is_empty(),
-            "已知字段被误判为未知字段: {:?}",
-            migrated.unknown_fields.keys().collect::<Vec<_>>()
+        // 1. 缺 schemaVersion 字段的早期配置：必须按 v0 进入完整迁移链，并保留原 llm.systemPrompt
+        let missing_version_path = temp_dir.join("missing-version.json");
+        fs::write(
+            &missing_version_path,
+            r#"{
+                "petId": "hutao",
+                "proactiveChatSeconds": 600,
+                "llm": {
+                    "enabled": true,
+                    "baseUrl": "https://api.example.com/v1",
+                    "model": "gpt-4o",
+                    "systemPrompt": "缺版本号旧配置人设"
+                }
+            }"#,
+        )
+        .expect("写入缺版本夹具失败");
+        let missing = load_settings_from_disk_path_with_status(&missing_version_path);
+        assert!(!missing.disk_read_degraded);
+        assert_eq!(missing.settings.schema_version, CURRENT_SCHEMA_VERSION);
+        assert_eq!(missing.settings.proactive_chat_seconds, 0);
+        assert_eq!(
+            missing.settings.system_prompt_for("hutao"),
+            "缺版本号旧配置人设"
         );
+        assert_eq!(missing.settings.llm.system_prompt, "");
+
+        // 2. schemaVersion = 1：主动搭话默认值 600 归零 + 旧人设迁入当前角色
+        let v1_path = temp_dir.join("v1.json");
+        fs::write(
+            &v1_path,
+            r#"{
+                "schemaVersion": 1,
+                "petId": "odette",
+                "proactiveChatSeconds": 600,
+                "llm": {
+                    "systemPrompt": "v1 自定义人设"
+                }
+            }"#,
+        )
+        .expect("写入 v1 夹具失败");
+        let v1 = load_settings_from_disk_path_with_status(&v1_path);
+        assert_eq!(v1.settings.schema_version, CURRENT_SCHEMA_VERSION);
+        assert_eq!(v1.settings.proactive_chat_seconds, 0);
+        assert_eq!(v1.settings.system_prompt_for("odette"), "v1 自定义人设");
+        assert_eq!(v1.settings.llm.system_prompt, "");
+
+        // 3. schemaVersion = 2：不再覆盖主动搭话设置，仅迁移旧全局人设
+        let v2_path = temp_dir.join("v2.json");
+        fs::write(
+            &v2_path,
+            r#"{
+                "schemaVersion": 2,
+                "petId": "hutao",
+                "proactiveChatSeconds": 600,
+                "llm": {
+                    "systemPrompt": "v2 自定义人设"
+                }
+            }"#,
+        )
+        .expect("写入 v2 夹具失败");
+        let v2 = load_settings_from_disk_path_with_status(&v2_path);
+        assert_eq!(v2.settings.schema_version, CURRENT_SCHEMA_VERSION);
+        assert_eq!(v2.settings.proactive_chat_seconds, 600);
+        assert_eq!(v2.settings.system_prompt_for("hutao"), "v2 自定义人设");
+        assert_eq!(v2.settings.llm.system_prompt, "");
+
+        // 4. 已有角色专属人设时，迁移不得被旧全局 llm.systemPrompt 覆盖
+        let existing_prompt_path = temp_dir.join("existing-pet-prompt.json");
+        fs::write(
+            &existing_prompt_path,
+            r#"{
+                "schemaVersion": 2,
+                "petId": "hutao",
+                "llm": {
+                    "systemPrompt": "旧全局人设不应覆盖"
+                },
+                "petSystemPrompts": {
+                    "hutao": "已有角色专属人设"
+                }
+            }"#,
+        )
+        .expect("写入已有角色人设夹具失败");
+        let existing = load_settings_from_disk_path_with_status(&existing_prompt_path);
+        assert_eq!(existing.settings.schema_version, CURRENT_SCHEMA_VERSION);
+        assert_eq!(
+            existing.settings.system_prompt_for("hutao"),
+            "已有角色专属人设"
+        );
+        assert_eq!(existing.settings.llm.system_prompt, "");
+        assert!(existing.settings.unknown_fields.is_empty());
+
+        let _ = fs::remove_dir_all(&temp_dir);
     }
 
     #[test]
@@ -1312,6 +1469,7 @@ mod tests {
                 api_key: "sk-plaintext-probe".to_string(),
                 system_prompt: "测试人设".to_string(),
                 screen_view_enabled: false,
+                ..LlmSettings::default()
             },
             ..AppSettings::default()
         };
@@ -1361,6 +1519,7 @@ mod tests {
                 api_key: "sk-test-kept".to_string(),
                 system_prompt: "测试人设".to_string(),
                 screen_view_enabled: false,
+                ..LlmSettings::default()
             },
             ..AppSettings::default()
         };
@@ -1501,5 +1660,95 @@ mod tests {
             resolve_persisted_position(true, (None, None), (Some(640), Some(360)), None),
             (Some(640), Some(360))
         );
+    }
+
+    #[test]
+    fn undecryptable_api_key_is_preserved_when_unrelated_settings_save() {
+        let temp_dir = temp_workspace("preserve-cipher");
+        let path = temp_dir.join("settings.json");
+        let foreign_cipher = "dpapi:v1:bm90LWEtdmFsaWQtY2lwaGVy";
+        fs::write(
+            &path,
+            format!(
+                r#"{{
+                    "schemaVersion": 3,
+                    "petId": "hutao",
+                    "llm": {{
+                        "enabled": true,
+                        "baseUrl": "https://api.example.com/v1",
+                        "model": "gpt-4o",
+                        "apiKey": "{foreign_cipher}"
+                    }}
+                }}"#
+            ),
+        )
+        .expect("写入无法解密密文配置失败");
+
+        let loaded = load_settings_from_disk_path_with_status(&path);
+        assert!(loaded.warning.is_some());
+        assert!(!loaded.disk_read_degraded);
+        assert_eq!(loaded.settings.llm.api_key, "");
+        assert_eq!(
+            loaded.settings.llm.preserved_encrypted_api_key.as_deref(),
+            Some(foreign_cipher)
+        );
+        assert!(!loaded.settings.to_public(1).llm.has_api_key);
+
+        // 模拟后台位置保存（只改坐标，未更新密钥）：磁盘上的原密文不得被抹掉
+        let mut moved = loaded.settings.clone();
+        moved.last_x = Some(300);
+        moved.last_y = Some(400);
+        save_settings_to_disk_path(&path, &moved).expect("保存位置更新失败");
+
+        let after_pos_save = fs::read_to_string(&path).expect("读取落盘配置失败");
+        assert!(
+            after_pos_save.contains(foreign_cipher),
+            "普通保存不得抹掉原密文：{after_pos_save}"
+        );
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn disk_read_degraded_flag_distinguishes_not_found_and_failures() {
+        let temp_dir = temp_workspace("degraded-flag");
+
+        // 1. NotFound 不置位降级标志
+        let missing_path = temp_dir.join("missing.json");
+        let missing = load_settings_from_disk_path_with_status(&missing_path);
+        assert!(missing.warning.is_none());
+        assert!(!missing.disk_read_degraded);
+
+        // 2. 非法 UTF-8 置位降级标志，且保留原文件
+        let invalid_utf8_path = temp_dir.join("invalid-utf8.json");
+        fs::write(&invalid_utf8_path, [0xffu8, 0xfe, 0x00, 0x80]).expect("写入非法 UTF-8 失败");
+        let utf8_res = load_settings_from_disk_path_with_status(&invalid_utf8_path);
+        assert!(utf8_res.warning.is_some());
+        assert!(utf8_res.disk_read_degraded);
+        assert!(invalid_utf8_path.is_file());
+
+        // 3. 读取故障（目录占位）置位降级标志
+        let dir_as_file = temp_dir.join("dir-settings.json");
+        fs::create_dir(&dir_as_file).expect("创建占位目录失败");
+        let io_res = load_settings_from_disk_path_with_status(&dir_as_file);
+        assert!(io_res.warning.is_some());
+        assert!(io_res.disk_read_degraded);
+
+        // 4. 损坏 JSON：备份失败置位 true，备份成功且移除原文件后不置位
+        let corrupt_dir = temp_dir.join("corrupt-case");
+        fs::create_dir_all(&corrupt_dir).expect("创建子目录失败");
+        let corrupt_settings = corrupt_dir.join("settings.json");
+        let corrupt_backup = corrupt_dir.join(CORRUPT_SETTINGS_FILE_NAME);
+        fs::write(&corrupt_settings, "{ broken").expect("写入损坏 JSON 失败");
+        fs::create_dir(&corrupt_backup).expect("创建同名备份目录失败");
+
+        let backup_fail = load_settings_from_disk_path_with_status(&corrupt_settings);
+        assert!(backup_fail.disk_read_degraded);
+
+        fs::remove_dir(&corrupt_backup).expect("移除占位目录失败");
+        let backup_ok = load_settings_from_disk_path_with_status(&corrupt_settings);
+        assert!(!backup_ok.disk_read_degraded);
+
+        let _ = fs::remove_dir_all(&temp_dir);
     }
 }

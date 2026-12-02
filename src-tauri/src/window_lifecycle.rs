@@ -46,19 +46,26 @@ pub(crate) fn exit_application(app: &AppHandle) {
     app.exit(0);
 }
 
+/// 仅在存在明确目标分区时更新 `pending_settings_section`，避免空跳转覆写并发请求刚写入的值
+fn apply_pending_settings_section(pending: &mut Option<String>, incoming: Option<&str>) {
+    if let Some(sec) = incoming {
+        *pending = Some(sec.to_string());
+    }
+}
+
 /// 恢复并聚焦已存在的设置窗口，并按需定向发送分区跳转事件
 fn focus_existing_settings_window(
     app: &AppHandle,
     window: &WebviewWindow,
     section: Option<&str>,
 ) -> Result<(), String> {
-    if let Some(sec) = section {
+    if section.is_some() {
         let state = app.state::<PetWindowState>();
         let mut guard = match state.inner.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        guard.pending_settings_section = Some(sec.to_string());
+        apply_pending_settings_section(&mut guard.pending_settings_section, section);
     }
     let _ = window.unminimize();
     window.show().map_err(|err| err.to_string())?;
@@ -99,18 +106,20 @@ pub(crate) fn create_or_focus_settings_window(
         return focus_existing_settings_window(&app, &window, section.as_deref());
     }
 
+    // 在抢占建窗锁前先写入有明确目标的 section，避免后到的新跳转被先抢到锁但无目标的旧请求覆写
+    if section.is_some() {
+        let state = app.state::<PetWindowState>();
+        let mut guard = match state.inner.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        apply_pending_settings_section(&mut guard.pending_settings_section, section.as_deref());
+    }
+
     if SETTINGS_WINDOW_OPENING
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
         .is_err()
     {
-        if let Some(sec) = section {
-            let state = app.state::<PetWindowState>();
-            let mut guard = match state.inner.lock() {
-                Ok(guard) => guard,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            guard.pending_settings_section = Some(sec);
-        }
         return Ok(());
     }
     let _guard = FlagResetGuard(&SETTINGS_WINDOW_OPENING);
@@ -120,16 +129,17 @@ pub(crate) fn create_or_focus_settings_window(
         return focus_existing_settings_window(&app, &window, section.as_deref());
     }
 
-    {
+    // 建窗前仅读取并保留并发请求可能刚写入的最新 pending_settings_section，不再覆写为旧值
+    let effective_section = {
         let state = app.state::<PetWindowState>();
-        let mut guard = match state.inner.lock() {
+        let guard = match state.inner.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        guard.pending_settings_section = section.clone();
-    }
+        guard.pending_settings_section.clone()
+    };
 
-    let settings_url = match section {
+    let settings_url = match effective_section {
         Some(sec) => format!("index.html?window=settings&section={sec}"),
         None => "index.html?window=settings".to_string(),
     };
@@ -316,4 +326,21 @@ pub(crate) fn create_or_focus_chat_window(app: AppHandle) -> Result<(), String> 
 
     let _ = window.set_focus();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::apply_pending_settings_section;
+
+    #[test]
+    fn pending_settings_section_is_not_overwritten_by_none() {
+        let mut pending = Some("llm".to_string());
+        // 无目标分区请求不得覆写并发请求写入的目标分区
+        apply_pending_settings_section(&mut pending, None);
+        assert_eq!(pending.as_deref(), Some("llm"));
+
+        // 有明确新分区时正常更新为最新请求
+        apply_pending_settings_section(&mut pending, Some("shortcuts"));
+        assert_eq!(pending.as_deref(), Some("shortcuts"));
+    }
 }

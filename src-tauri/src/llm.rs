@@ -269,6 +269,16 @@ fn is_loopback_url_host(url: &Url) -> bool {
     }
 }
 
+/// 判断两个 URL 是否同源（协议、主机名与已知默认/显式端口一致）
+pub fn is_same_origin(a: &Url, b: &Url) -> bool {
+    let (Some(host_a), Some(host_b)) = (a.host_str(), b.host_str()) else {
+        return false;
+    };
+    a.scheme().eq_ignore_ascii_case(b.scheme())
+        && host_a.eq_ignore_ascii_case(host_b)
+        && a.port_or_known_default() == b.port_or_known_default()
+}
+
 /// 使用 `url::Url` 严格校验并归一化 OpenAI 兼容 `/chat/completions` 地址
 pub fn normalize_chat_completions_url(base_url: &str) -> Result<String, String> {
     let trimmed = base_url.trim();
@@ -979,7 +989,10 @@ pub fn enforce_screen_view_authorization(
     messages: &mut [ChatRequestMessage],
     screen_view_enabled: bool,
 ) -> bool {
-    let last_user_index = messages.iter().rposition(|msg| msg.role == "user");
+    // 与 build_chat_payload_messages 保持一致：role 先 trim 且跳过空白消息
+    let last_user_index = messages
+        .iter()
+        .rposition(|msg| msg.role.trim() == "user" && !msg.content.trim().is_empty());
     let authorized = screen_view_enabled
         && last_user_index
             .map(|index| crate::screen_view::is_screen_view_request(&messages[index].content))
@@ -997,6 +1010,15 @@ pub fn enforce_screen_view_authorization(
         }
     }
     stripped
+}
+
+/// 生成发送边界拦截屏幕截图时的非致命提示文案
+fn screen_view_stripped_notice(screen_view_enabled: bool) -> &'static str {
+    if screen_view_enabled {
+        "本轮未识别为查看屏幕请求（或仅历史消息附带了屏幕画面），已剥离屏幕画面仅按文字发送"
+    } else {
+        "已在设置中关闭「查看屏幕」，本轮不会发送屏幕画面"
+    }
 }
 
 /// 严格校验 base64 字符集（仅允许标准字母表、`+`、`/` 与结尾填充 `=`）
@@ -1124,7 +1146,7 @@ pub async fn send_llm_chat(
             &req_id_trimmed,
             String::new(),
             false,
-            Some("已在设置中关闭「查看屏幕」，本轮不会发送屏幕画面".to_string()),
+            Some(screen_view_stripped_notice(settings.llm.screen_view_enabled).to_string()),
         );
     }
 
@@ -1644,7 +1666,32 @@ pub fn cancel_llm_chat(
     Ok(())
 }
 
-/// 使用轻量非流式请求测试大模型接口连通性（仅允许 `settings` 窗口调用；`apiKey` 为 `None` 时复用后端已存密钥）
+/// 解析测试连接时使用的 API Key：未显式提供密钥时，仅允许与已保存配置同源复用旧密钥
+fn resolve_test_connection_api_key(
+    provided_api_key: Option<&str>,
+    request_endpoint: &Url,
+    saved_base_url: &str,
+    saved_api_key: &str,
+) -> Result<String, String> {
+    if let Some(raw) = provided_api_key {
+        return Ok(raw.trim().to_string());
+    }
+    let saved_key = saved_api_key.trim();
+    if saved_key.is_empty() {
+        return Ok(String::new());
+    }
+    let saved_url = Url::parse(saved_base_url.trim()).ok();
+    let same_origin = saved_url
+        .as_ref()
+        .is_some_and(|saved| is_same_origin(request_endpoint, saved));
+    if same_origin {
+        Ok(saved_key.to_string())
+    } else {
+        Err("当前测试地址与已保存接口地址不同源，已拒绝复用旧 API Key，请重新填写密钥".to_string())
+    }
+}
+
+/// 使用轻量非流式请求测试大模型接口连通性（仅允许 `settings` 窗口调用；`apiKey` 为 `None` 时仅同源复用后端已存密钥）
 #[tauri::command]
 pub async fn test_llm_connection(
     base_url: String,
@@ -1662,10 +1709,13 @@ pub async fn test_llm_connection(
         return Err("请先填写模型名称（Model）".to_string());
     }
 
-    let effective_key = match api_key {
-        Some(raw) => raw.trim().to_string(),
-        None => pet_state.snapshot_settings().llm.api_key.trim().to_string(),
-    };
+    let saved_llm = pet_state.snapshot_settings().llm;
+    let effective_key = resolve_test_connection_api_key(
+        api_key.as_deref(),
+        &parsed_endpoint,
+        &saved_llm.base_url,
+        &saved_llm.api_key,
+    )?;
 
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(TEST_TIMEOUT_SECS))
@@ -1760,7 +1810,8 @@ mod tests {
     use super::{
         build_chat_payload_messages, build_single_message_value, compose_screen_view_system_prompt,
         enforce_screen_view_authorization, extract_non_stream_content, is_plain_base64,
-        normalize_chat_completions_url, plan_chat_finish, sanitize_error_message,
+        is_same_origin, normalize_chat_completions_url, plan_chat_finish,
+        resolve_test_connection_api_key, sanitize_error_message, screen_view_stripped_notice,
         should_emit_reply_bubble, should_mirror_to_bubble, summarize_reply_for_bubble,
         ChatFinishPlan, ChatImagePayload, ChatRequestMessage, LlmChatState, RegisterTokenResult,
         SseEventOutcome, SseFrameDecoder, MAX_EARLY_CANCELS, MAX_INPUT_BYTES,
@@ -1769,6 +1820,7 @@ mod tests {
     use serde_json::json;
     use std::sync::{Arc, Barrier};
     use std::thread;
+    use url::Url;
 
     #[test]
     fn normalize_chat_completions_url_enforces_https_and_loopback_http() {
@@ -2073,6 +2125,107 @@ fn enforce_screen_view_authorization_requires_enabled_and_explicit_request() {
         }];
         assert!(enforce_screen_view_authorization(&mut assistant_only, true));
         assert!(assistant_only[0].images.is_empty());
+
+        // 6. 尾部存在空白用户消息时跳过空消息，role 带前后空白也能正确对齐 build_chat_payload_messages
+        let mut trailing_empty = vec![
+            ChatRequestMessage {
+                role: " user ".to_string(),
+                content: "帮我看看屏幕".to_string(),
+                images: vec![img()],
+            },
+            user("   \n\t ", false),
+        ];
+        assert!(!enforce_screen_view_authorization(&mut trailing_empty, true));
+        assert_eq!(trailing_empty[0].images.len(), 1);
+
+        // 7. 尾部空白用户消息自己携带图片时也必须被剥离
+        let mut image_on_empty = vec![user("帮我看看屏幕", false), user("   ", true)];
+        assert!(enforce_screen_view_authorization(&mut image_on_empty, true));
+        assert!(image_on_empty[1].images.is_empty());
+
+        // 8. 提示文案区分「设置已关闭」与「非看屏请求/历史图片已剥离」
+        let disabled_msg = screen_view_stripped_notice(false);
+        let non_request_msg = screen_view_stripped_notice(true);
+        assert!(disabled_msg.contains("关闭"));
+        assert!(non_request_msg.contains("未识别为查看屏幕请求"));
+        assert_ne!(disabled_msg, non_request_msg);
+    }
+
+    #[test]
+    fn is_same_origin_checks_scheme_host_and_port() {
+        let a = Url::parse("https://API.Example.com/v1/chat/completions").unwrap();
+        let b = Url::parse("https://api.example.com:443/v2/models").unwrap();
+        let diff_port = Url::parse("https://api.example.com:8443/v1").unwrap();
+        let diff_host = Url::parse("https://evil.example.com/v1").unwrap();
+        let diff_scheme = Url::parse("http://api.example.com/v1").unwrap();
+
+        assert!(is_same_origin(&a, &b));
+        assert!(!is_same_origin(&a, &diff_port));
+        assert!(!is_same_origin(&a, &diff_host));
+        assert!(!is_same_origin(&a, &diff_scheme));
+    }
+
+    #[test]
+    fn test_connection_api_key_enforces_same_origin_when_reusing_saved_key() {
+        let req_same_host = Url::parse("https://api.example.com/v2/chat/completions").unwrap();
+        let req_other_host = Url::parse("https://attacker.example.com/v1/chat/completions").unwrap();
+        let req_other_port = Url::parse("https://api.example.com:8443/v1/chat/completions").unwrap();
+
+        // 同源改路径：允许复用已保存密钥
+        assert_eq!(
+            resolve_test_connection_api_key(
+                None,
+                &req_same_host,
+                "https://api.example.com/v1",
+                "sk-saved"
+            )
+            .unwrap(),
+            "sk-saved"
+        );
+
+        // 跨源且已保存密钥非空：拒绝复用
+        let cross_err = resolve_test_connection_api_key(
+            None,
+            &req_other_host,
+            "https://api.example.com/v1",
+            "sk-saved",
+        )
+        .expect_err("跨源测试必须拒绝复用已保存密钥");
+        assert!(cross_err.contains("不同源"));
+
+        // 同主机换端口：同样视为跨源拒绝复用
+        let port_err = resolve_test_connection_api_key(
+            None,
+            &req_other_port,
+            "https://api.example.com/v1",
+            "sk-saved",
+        )
+        .expect_err("换端口必须拒绝复用已保存密钥");
+        assert!(port_err.contains("不同源"));
+
+        // 显式传入新密钥时允许测试新地址
+        assert_eq!(
+            resolve_test_connection_api_key(
+                Some("  sk-new  "),
+                &req_other_host,
+                "https://api.example.com/v1",
+                "sk-saved"
+            )
+            .unwrap(),
+            "sk-new"
+        );
+
+        // 已保存密钥本为空时，切换地址不涉及密钥泄露
+        assert_eq!(
+            resolve_test_connection_api_key(
+                None,
+                &req_other_host,
+                "https://api.example.com/v1",
+                "   "
+            )
+            .unwrap(),
+            ""
+        );
     }
 
     #[test]

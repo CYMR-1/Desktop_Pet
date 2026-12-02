@@ -178,11 +178,11 @@ mod win32 {
         fn DeleteDC(hdc: *mut c_void) -> i32;
     }
 
-    /// 将 BGRA 像素行按 24 位 BMP 语义（BGR，行尾 4 字节对齐）编码为 PNG
+    /// 将 GDI 输出的自下而上 BGRA 像素行（B、G、R、A 字节序）重排为 RGB 并编码为 PNG
     ///
     /// 4K 桌面的原始 PNG 常在 5–15 MB，base64 后必然越过后端图片载荷上限，
-    /// 因此这里按字节预算自动等比降采样（从不上采样），返回实际编码尺寸供前端展示。
-    fn bgra_rows_to_png(
+    /// 因此这里按长边等比自动降采样（保留宽高比、从不上采样），返回实际编码尺寸供前端展示。
+    pub(super) fn bgra_rows_to_png(
         bgra: &[u8],
         width: u32,
         height: u32,
@@ -194,7 +194,7 @@ mod win32 {
             return Err("像素缓冲区尺寸不匹配".to_string());
         }
 
-        // GDI 输出为自下而上的行序，逐行倒序采样并丢弃 alpha 通道，得到连续 RGB 缓冲
+        // GDI 输出为自下而上的 BGRA 行序，逐行倒序采样并交换 R/B 通道（丢弃 alpha），得到连续 RGB 缓冲
         let mut packed = vec![0u8; pixel_count * 3];
         let (dest_pixels, _remainder) = packed.as_chunks_mut::<3>();
         let mut dest_iter = dest_pixels.iter_mut();
@@ -206,7 +206,10 @@ mod win32 {
                 let Some(dest_pixel) = dest_iter.next() else {
                     break;
                 };
-                dest_pixel.copy_from_slice(&src_pixel[..3]);
+                // GDI 32bpp 像素按 [B, G, R, A] 排列，编码 RGB PNG 前必须显式重排为 [R, G, B]
+                dest_pixel[0] = src_pixel[2];
+                dest_pixel[1] = src_pixel[1];
+                dest_pixel[2] = src_pixel[0];
             }
         }
 
@@ -231,8 +234,10 @@ mod win32 {
                 return Ok((std::mem::take(&mut png_bytes), current_w, current_h));
             }
 
-            let next_w = downsample_edge(current_w, MIN_CAPTURE_EDGE);
-            let next_h = downsample_edge(current_h, MIN_CAPTURE_EDGE);
+            let (next_w, next_h) = downsample_dimensions(current_w, current_h, MIN_CAPTURE_EDGE);
+            if next_w == current_w && next_h == current_h {
+                return Ok((std::mem::take(&mut png_bytes), current_w, current_h));
+            }
             image = image::imageops::resize(
                 &image,
                 next_w,
@@ -242,9 +247,34 @@ mod win32 {
         }
     }
 
-    /// 单边降采样一档（约 80%），并保证不低于最小边
+    /// 单边降采样一档（约 80%），并保证不低于安全下限（原边小于 `floor` 时不下限倒挂）
     pub(super) fn downsample_edge(edge: u32, floor: u32) -> u32 {
-        ((edge as u64 * 4).div_ceil(5)).clamp(u64::from(floor), u64::from(edge)) as u32
+        let safe_floor = floor.min(edge);
+        ((edge as u64 * 4).div_ceil(5)).clamp(u64::from(safe_floor), u64::from(edge)) as u32
+    }
+
+    /// 按长边等比降采样一档，保留原始宽高比并杜绝超宽屏/超窄屏被压扁为 1:1
+    pub(super) fn downsample_dimensions(
+        width: u32,
+        height: u32,
+        min_long_edge: u32,
+    ) -> (u32, u32) {
+        if width == 0 || height == 0 {
+            return (width, height);
+        }
+        if width >= height {
+            let next_w = downsample_edge(width, min_long_edge);
+            let next_h = ((u64::from(height) * u64::from(next_w) + u64::from(width) / 2)
+                / u64::from(width))
+            .clamp(1, u64::from(height)) as u32;
+            (next_w, next_h)
+        } else {
+            let next_h = downsample_edge(height, min_long_edge);
+            let next_w = ((u64::from(width) * u64::from(next_h) + u64::from(height) / 2)
+                / u64::from(height))
+            .clamp(1, u64::from(width)) as u32;
+            (next_w, next_h)
+        }
     }
 
     /// 采集宠物所在显示器的完整画面并编码为 base64 PNG
@@ -295,6 +325,11 @@ mod win32 {
                 }
 
                 let previous = SelectObject(memory_dc, bitmap);
+                if previous.is_null() || previous == (-1isize as *mut c_void) {
+                    DeleteObject(bitmap);
+                    DeleteDC(memory_dc);
+                    return Err("将兼容位图选入设备上下文失败".to_string());
+                }
 
                 let copied = BitBlt(
                     memory_dc,
@@ -308,8 +343,10 @@ mod win32 {
                     SRCCOPY | CAPTUREBLT,
                 );
 
+                // 按 Win32 GDI 规范，在调用 GetDIBits 或销毁位图前先将位图从内存 DC 选出
+                SelectObject(memory_dc, previous);
+
                 if copied == 0 {
-                    SelectObject(memory_dc, previous);
                     DeleteObject(bitmap);
                     DeleteDC(memory_dc);
                     return Err("位块传输失败，可能被受保护内容阻断".to_string());
@@ -335,11 +372,10 @@ mod win32 {
                     DIB_RGB_COLORS,
                 );
 
-                SelectObject(memory_dc, previous);
                 DeleteObject(bitmap);
                 DeleteDC(memory_dc);
 
-                if lines == 0 {
+                if lines <= 0 || lines as u32 != height {
                     return Err("读取位图像素失败".to_string());
                 }
 
@@ -365,7 +401,7 @@ mod win32 {
 
 #[cfg(all(windows, test))]
 mod win32_budget_tests {
-    use super::win32::downsample_edge;
+    use super::win32::{bgra_rows_to_png, downsample_dimensions, downsample_edge};
     use super::MIN_CAPTURE_EDGE;
 
     #[test]
@@ -375,6 +411,61 @@ mod win32_budget_tests {
         // 低于下限时不再继续缩小，保证画面仍然可辨认
         assert_eq!(downsample_edge(700, MIN_CAPTURE_EDGE), MIN_CAPTURE_EDGE);
         assert_eq!(downsample_edge(640, MIN_CAPTURE_EDGE), 640);
+        // 原始边本身小于下限时不能触发 clamp(floor, edge) panic
+        assert_eq!(downsample_edge(400, MIN_CAPTURE_EDGE), 400);
+    }
+
+    #[test]
+    fn bgra_rows_to_png_swaps_red_and_blue_channels_with_bottom_up_order() {
+        // GDI 自下而上行序：[row_bottom (y=1), row_top (y=0)]，每像素为 [B, G, R, A]
+        let bgra = vec![
+            // y = 1（底行）：左红 (B=0,G=0,R=255)、右蓝 (B=255,G=0,R=0)
+            0, 0, 255, 255, 255, 0, 0, 255, // y = 0（顶行）：左绿 (B=0,G=255,R=0)、右白
+            0, 255, 0, 255, 255, 255, 255, 255,
+        ];
+        let (png, w, h) = bgra_rows_to_png(&bgra, 2, 2).expect("BGRA 编码 PNG 不应失败");
+        assert_eq!((w, h), (2, 2));
+
+        let decoded = image::load_from_memory_with_format(&png, image::ImageFormat::Png)
+            .expect("解码 PNG 失败")
+            .to_rgb8();
+        assert_eq!(decoded.dimensions(), (2, 2));
+        assert_eq!(decoded.get_pixel(0, 0).0, [0, 255, 0]);
+        assert_eq!(decoded.get_pixel(1, 0).0, [255, 255, 255]);
+        assert_eq!(decoded.get_pixel(0, 1).0, [255, 0, 0], "红像素 R/B 通道不得颠倒");
+        assert_eq!(decoded.get_pixel(1, 1).0, [0, 0, 255], "蓝像素 R/B 通道不得颠倒");
+    }
+
+    #[test]
+    fn downsample_dimensions_handles_short_edge_below_floor_and_preserves_ultrawide_ratio() {
+        // 短边 < 640 的宽屏（1600x400）：逐步降采样不得 panic 且保持 4:1 比例
+        let mut w = 1600;
+        let mut h = 400;
+        while w.max(h) > MIN_CAPTURE_EDGE {
+            let (next_w, next_h) = downsample_dimensions(w, h, MIN_CAPTURE_EDGE);
+            assert!(next_w < w && next_h < h);
+            let ratio_diff = ((next_w as f64 / next_h as f64) - 4.0).abs();
+            assert!(ratio_diff < 0.05, "1600x400 降采样畸变：{next_w}x{next_h}");
+            w = next_w;
+            h = next_h;
+        }
+        assert_eq!((w, h), (640, 160));
+
+        // 超宽屏（5120x1080）：反复降采样不会压扁成 1:1 640x640
+        let mut uw = 5120;
+        let mut uh = 1080;
+        while uw.max(uh) > MIN_CAPTURE_EDGE {
+            let (next_w, next_h) = downsample_dimensions(uw, uh, MIN_CAPTURE_EDGE);
+            assert!(next_w < uw && next_h < uh);
+            uw = next_w;
+            uh = next_h;
+        }
+        assert_eq!(uw, 640);
+        assert!(uh < 200, "超宽屏降采样后高度应保持约 135，实际为 {uh}");
+
+        // 窄高竖屏（400x1600）：按长边缩放，同样不 panic 且保持 1:4 比例
+        let (pw, ph) = downsample_dimensions(400, 1600, MIN_CAPTURE_EDGE);
+        assert_eq!((pw, ph), (320, 1280));
     }
 }
 

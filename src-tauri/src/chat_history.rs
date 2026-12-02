@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 
 use crate::ensure_window_label;
 
@@ -41,27 +41,31 @@ pub struct ChatMessage {
 
 /// 跨窗口聊天记录同步事件载荷（事件名：`pet:chat-history-changed`）
 ///
-/// `revision` 为该角色本次提交的单调修订号，前端据此丢弃迟到的旧事件。
+/// `revision` 为该角色本次提交的单调修订号，`clear_generation` 为清空代次，前端据此丢弃迟到事件。
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatHistoryChangedEvent {
     pub pet_id: String,
     pub messages: Vec<ChatMessage>,
     pub revision: u64,
+    pub clear_generation: u64,
 }
 
-/// 追加消息命令的返回值：追加并裁剪后的完整记录 + 本次提交修订号
+/// 追加/迁移消息命令的返回值：合并裁剪后的完整记录 + 本次提交修订号 + 清空代次
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatHistoryAppendResult {
     pub messages: Vec<ChatMessage>,
     pub revision: u64,
+    pub clear_generation: u64,
+    pub discarded_stale: bool,
 }
 
-/// 临界区内的可变状态：每个角色最近一次提交的修订号
+/// 临界区内的可变状态：每个角色最近一次提交的修订号与清空代次
 #[derive(Default)]
 struct ChatHistoryInner {
     revisions: HashMap<String, u64>,
+    clear_generations: HashMap<String, u64>,
 }
 
 /// 聊天记录写入的单一临界区：追加、整份覆盖、清空与修订号递增都在这把锁内完成
@@ -89,12 +93,59 @@ impl ChatHistoryState {
         *entry += 1;
         *entry
     }
+
+    /// 获取该角色当前的清空代次
+    fn current_clear_generation(inner: &ChatHistoryInner, pet_id: &str) -> u64 {
+        *inner.clear_generations.get(pet_id).unwrap_or(&0)
+    }
+
+    /// 递增并返回该角色的清空代次（用于拦截早于本次清空的过期追加）
+    fn next_clear_generation(inner: &mut ChatHistoryInner, pet_id: &str) -> u64 {
+        let entry = inner
+            .clear_generations
+            .entry(pet_id.to_string())
+            .or_insert(0);
+        *entry += 1;
+        *entry
+    }
 }
 
-/// 校验并净化角色 ID，仅允许 ASCII 字母、数字、下划线与连字符，防止路径遍历
+/// 判断是否为 Windows 设备保留文件名（大小写不敏感）
+fn is_windows_reserved_name(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+/// 校验并净化角色 ID，仅允许长度 `<=64` 的 ASCII 字母、数字、下划线与连字符，拦截路径遍历与 Windows 保留名
 pub fn sanitize_pet_id(pet_id: &str) -> Result<String, String> {
     let trimmed = pet_id.trim();
     if trimmed.is_empty()
+        || trimmed.len() > 64
+        || is_windows_reserved_name(trimmed)
         || !trimmed
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
@@ -332,12 +383,109 @@ pub fn append_messages_to_path(
     })
 }
 
+/// 在同一临界区内把旧版历史记录合并迁移到当前记录文件：
+/// 先读取磁盘当前内容，将未出现过的旧消息按原顺序置于并发新消息之前（保留并发新消息不被覆盖），
+/// 最后裁剪并原子写盘。
+pub fn migrate_messages_to_path(
+    path: &Path,
+    legacy_messages: &[ChatMessage],
+) -> Result<Vec<ChatMessage>, String> {
+    with_io_lock(|| {
+        let current = read_messages_tolerant(path)?;
+        let existing_ids: HashSet<&str> = current.iter().map(|msg| msg.id.as_str()).collect();
+        let mut legacy_seen: HashSet<&str> = HashSet::with_capacity(legacy_messages.len());
+        let mut merged: Vec<ChatMessage> =
+            Vec::with_capacity(legacy_messages.len().saturating_add(current.len()));
+
+        for msg in legacy_messages {
+            if !existing_ids.contains(msg.id.as_str()) && legacy_seen.insert(msg.id.as_str()) {
+                merged.push(msg.clone());
+            }
+        }
+        merged.extend(current);
+        write_messages_atomic(path, &merged)
+    })
+}
+
 /// 删除指定路径的聊天记录文件
 pub fn clear_chat_history_at_path(path: &Path) -> Result<(), String> {
     with_io_lock(|| match fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(err) => Err(err.to_string()),
+    })
+}
+
+/// 在临界区内执行带清空代次校验的追加，并返回 `(结果, 是否需要广播变更)`
+fn append_chat_messages_in_state(
+    state: &ChatHistoryState,
+    path: &Path,
+    pet_id: &str,
+    messages: &[ChatMessage],
+    expected_clear_generation: Option<u64>,
+) -> Result<(ChatHistoryAppendResult, bool), String> {
+    state.with_lock(|inner| {
+        let clear_generation = ChatHistoryState::current_clear_generation(inner, pet_id);
+        if expected_clear_generation.is_some_and(|expected| expected < clear_generation) {
+            let latest = load_chat_history_from_path(path)?;
+            let revision = *inner.revisions.get(pet_id).unwrap_or(&0);
+            return Ok((
+                ChatHistoryAppendResult {
+                    messages: latest,
+                    revision,
+                    clear_generation,
+                    discarded_stale: true,
+                },
+                false,
+            ));
+        }
+
+        let saved = append_messages_to_path(path, messages)?;
+        let revision = ChatHistoryState::next_revision(inner, pet_id);
+        Ok((
+            ChatHistoryAppendResult {
+                messages: saved,
+                revision,
+                clear_generation,
+                discarded_stale: false,
+            },
+            true,
+        ))
+    })
+}
+
+/// 在临界区内执行旧消息迁移，并返回合并后的最新快照与修订号
+fn migrate_chat_history_in_state(
+    state: &ChatHistoryState,
+    path: &Path,
+    pet_id: &str,
+    legacy_messages: &[ChatMessage],
+) -> Result<ChatHistoryAppendResult, String> {
+    state.with_lock(|inner| {
+        let saved = migrate_messages_to_path(path, legacy_messages)?;
+        let revision = ChatHistoryState::next_revision(inner, pet_id);
+        let clear_generation = ChatHistoryState::current_clear_generation(inner, pet_id);
+        Ok(ChatHistoryAppendResult {
+            messages: saved,
+            revision,
+            clear_generation,
+            discarded_stale: false,
+        })
+    })
+}
+
+/// 在临界区内清空历史文件并推进修订号与清空代次
+fn clear_chat_history_in_state(
+    state: &ChatHistoryState,
+    path: &Path,
+    pet_id: &str,
+) -> Result<(u64, u64), String> {
+    state.with_lock(|inner| {
+        // 删除失败（非 NotFound）直接报错：不递增修订号与代次，避免前端误以为已清空
+        clear_chat_history_at_path(path)?;
+        let revision = ChatHistoryState::next_revision(inner, pet_id);
+        let clear_generation = ChatHistoryState::next_clear_generation(inner, pet_id);
+        Ok((revision, clear_generation))
     })
 }
 
@@ -371,6 +519,7 @@ pub async fn get_chat_history(
 pub async fn append_chat_messages(
     pet_id: String,
     messages: Vec<ChatMessage>,
+    expected_clear_generation: Option<u64>,
     window: WebviewWindow,
     app: AppHandle,
 ) -> Result<ChatHistoryAppendResult, String> {
@@ -380,13 +529,50 @@ pub async fn append_chat_messages(
 
     let pet_id_for_lock = safe_id.clone();
     let app_for_append = app.clone();
-    let (saved, revision) = tauri::async_runtime::spawn_blocking(move || {
+    let (result, should_emit) = tauri::async_runtime::spawn_blocking(move || {
         let state = app_for_append.state::<ChatHistoryState>();
-        state.with_lock(|inner| -> Result<(Vec<ChatMessage>, u64), String> {
-            let saved = append_messages_to_path(&path, &messages)?;
-            let revision = ChatHistoryState::next_revision(inner, &pet_id_for_lock);
-            Ok((saved, revision))
-        })
+        append_chat_messages_in_state(
+            &state,
+            &path,
+            &pet_id_for_lock,
+            &messages,
+            expected_clear_generation,
+        )
+    })
+    .await
+    .map_err(|err| err.to_string())??;
+
+    if should_emit {
+        let _ = app.emit(
+            CHAT_HISTORY_EVENT,
+            ChatHistoryChangedEvent {
+                pet_id: safe_id,
+                messages: result.messages.clone(),
+                revision: result.revision,
+                clear_generation: result.clear_generation,
+            },
+        );
+    }
+    Ok(result)
+}
+
+/// 在同一临界区内迁移旧版聊天记录：按 `id` 合并去重且不覆盖并发写入的新消息（仅允许 `main`/`chat` 窗口）
+#[tauri::command]
+pub async fn migrate_chat_history(
+    pet_id: String,
+    legacy_messages: Vec<ChatMessage>,
+    window: WebviewWindow,
+    app: AppHandle,
+) -> Result<ChatHistoryAppendResult, String> {
+    ensure_window_label(&window, &["main", "chat"])?;
+    let safe_id = sanitize_pet_id(&pet_id)?;
+    let path = resolve_chat_history_path(&app, &safe_id)?;
+
+    let pet_id_for_lock = safe_id.clone();
+    let app_for_migrate = app.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let state = app_for_migrate.state::<ChatHistoryState>();
+        migrate_chat_history_in_state(&state, &path, &pet_id_for_lock, &legacy_messages)
     })
     .await
     .map_err(|err| err.to_string())??;
@@ -395,14 +581,12 @@ pub async fn append_chat_messages(
         CHAT_HISTORY_EVENT,
         ChatHistoryChangedEvent {
             pet_id: safe_id,
-            messages: saved.clone(),
-            revision,
+            messages: result.messages.clone(),
+            revision: result.revision,
+            clear_generation: result.clear_generation,
         },
     );
-    Ok(ChatHistoryAppendResult {
-        messages: saved,
-        revision,
-    })
+    Ok(result)
 }
 
 /// 保存指定角色的整份聊天记录到本地文件，并向所有窗口广播同步事件
@@ -421,12 +605,13 @@ pub async fn save_chat_history(
 
     let pet_id_for_lock = safe_id.clone();
     let app_for_write = app.clone();
-    let (saved, revision) = tauri::async_runtime::spawn_blocking(move || {
+    let (saved, revision, clear_generation) = tauri::async_runtime::spawn_blocking(move || {
         let state = app_for_write.state::<ChatHistoryState>();
-        state.with_lock(|inner| -> Result<(Vec<ChatMessage>, u64), String> {
+        state.with_lock(|inner| -> Result<(Vec<ChatMessage>, u64, u64), String> {
             let saved = save_chat_history_to_path(&path, &messages)?;
             let revision = ChatHistoryState::next_revision(inner, &pet_id_for_lock);
-            Ok((saved, revision))
+            let clear_generation = ChatHistoryState::current_clear_generation(inner, &pet_id_for_lock);
+            Ok((saved, revision, clear_generation))
         })
     })
     .await
@@ -438,40 +623,45 @@ pub async fn save_chat_history(
             pet_id: safe_id,
             messages: saved.clone(),
             revision,
+            clear_generation,
         },
     );
     Ok(saved)
 }
 
-/// 清空指定角色的本地聊天记录文件，并向所有窗口广播空列表事件
+/// 清空指定角色的本地聊天记录文件，并在释放状态锁后向所有窗口广播空列表事件
 ///
-/// 删除文件、递增修订号与广播都在同一临界区内完成，因此清空之后的迟到写入只会追加
-/// 自身消息（读盘时已看不到旧记录），不会把清空前的历史写回。
+/// 删除文件、递增修订号与递增清空代次均放到阻塞线程池临界区内完成；
+/// 事件广播在锁外执行，避免监听器回调重入或阻塞其它角色的历史操作。
 #[tauri::command]
-pub fn clear_chat_history(
+pub async fn clear_chat_history(
     pet_id: String,
     window: WebviewWindow,
     app: AppHandle,
-    state: State<'_, ChatHistoryState>,
 ) -> Result<(), String> {
     ensure_window_label(&window, &["main", "chat", "settings"])?;
     let safe_id = sanitize_pet_id(&pet_id)?;
     let path = resolve_chat_history_path(&app, &safe_id)?;
 
-    state.with_lock(|inner| -> Result<(), String> {
-        // 删除失败（非 NotFound）直接报错：不递增修订号、不广播，避免前端误以为已清空
-        clear_chat_history_at_path(&path)?;
-        let revision = ChatHistoryState::next_revision(inner, &safe_id);
-        let _ = app.emit(
-            CHAT_HISTORY_EVENT,
-            ChatHistoryChangedEvent {
-                pet_id: safe_id.clone(),
-                messages: Vec::new(),
-                revision,
-            },
-        );
-        Ok(())
+    let pet_id_for_lock = safe_id.clone();
+    let app_for_clear = app.clone();
+    let (revision, clear_generation) = tauri::async_runtime::spawn_blocking(move || {
+        let state = app_for_clear.state::<ChatHistoryState>();
+        clear_chat_history_in_state(&state, &path, &pet_id_for_lock)
     })
+    .await
+    .map_err(|err| err.to_string())??;
+
+    let _ = app.emit(
+        CHAT_HISTORY_EVENT,
+        ChatHistoryChangedEvent {
+            pet_id: safe_id,
+            messages: Vec::new(),
+            revision,
+            clear_generation,
+        },
+    );
+    Ok(())
 }
 
 #[cfg(test)]
@@ -480,7 +670,8 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use super::{
-        append_messages_to_path, clear_chat_history_at_path, load_chat_history_from_path,
+        append_chat_messages_in_state, append_messages_to_path, clear_chat_history_at_path,
+        clear_chat_history_in_state, load_chat_history_from_path, migrate_chat_history_in_state,
         sanitize_pet_id, save_chat_history_to_path, ChatHistoryInner, ChatHistoryState, ChatMessage,
         MAX_CHAT_HISTORY_MESSAGES,
     };
@@ -521,6 +712,20 @@ mod tests {
         assert!(sanitize_pet_id("a\\b").is_err());
         assert!(sanitize_pet_id("pet.json").is_err());
         assert!(sanitize_pet_id("胡桃").is_err());
+
+        // 长度限制 <= 64 字符
+        assert_eq!(sanitize_pet_id(&"a".repeat(64)).unwrap().len(), 64);
+        assert!(sanitize_pet_id(&"a".repeat(65)).is_err());
+
+        // Windows 设备保留名（大小写不敏感）必须拦截
+        for reserved in [
+            "CON", "con", "Prn", "AUX", "nul", "COM1", "com9", "LPT1", "lpt9",
+        ] {
+            assert!(
+                sanitize_pet_id(reserved).is_err(),
+                "Windows 保留名 {reserved} 必须被拦截"
+            );
+        }
     }
 
     #[test]
@@ -745,5 +950,118 @@ mod tests {
         // 不同角色的修订号互相独立
         assert_eq!(ChatHistoryState::next_revision(&mut inner, "odette"), 1);
         assert_eq!(ChatHistoryState::next_revision(&mut inner, "hutao"), 4);
+    }
+
+    #[test]
+    fn 清空代次拦截过期追加且不同角色互不干扰() {
+        let dir = make_temp_dir("clear-generation-guard");
+        let path_hutao = dir.join("hutao.json");
+        let path_odette = dir.join("odette.json");
+        let state = ChatHistoryState::default();
+
+        // 1. 第 0 代正常追加
+        let (first, emit_first) = append_chat_messages_in_state(
+            &state,
+            &path_hutao,
+            "hutao",
+            &[make_msg("m1", 100)],
+            Some(0),
+        )
+        .unwrap();
+        assert!(emit_first);
+        assert!(!first.discarded_stale);
+        assert_eq!(first.clear_generation, 0);
+        assert_eq!(first.messages.len(), 1);
+
+        // 2. 清空后，hutao 的 clear_generation 变为 1，odette 仍为 0
+        let (_clear_rev, gen_after_clear) =
+            clear_chat_history_in_state(&state, &path_hutao, "hutao").unwrap();
+        assert_eq!(gen_after_clear, 1);
+
+        // 3. 携带过期代次 expected_clear_generation = 0 的迟到追加必须被丢弃
+        let (stale_res, emit_stale) = append_chat_messages_in_state(
+            &state,
+            &path_hutao,
+            "hutao",
+            &[make_msg("m-stale", 101)],
+            Some(0),
+        )
+        .unwrap();
+        assert!(!emit_stale);
+        assert!(stale_res.discarded_stale);
+        assert_eq!(stale_res.clear_generation, 1);
+        assert!(stale_res.messages.is_empty());
+        assert!(load_chat_history_from_path(&path_hutao).unwrap().is_empty());
+
+        // 4. 携带最新代次 expected_clear_generation = 1 或未传（None）时正常追加
+        let (fresh_res, emit_fresh) = append_chat_messages_in_state(
+            &state,
+            &path_hutao,
+            "hutao",
+            &[make_msg("m2", 102)],
+            Some(1),
+        )
+        .unwrap();
+        assert!(emit_fresh);
+        assert!(!fresh_res.discarded_stale);
+        assert_eq!(fresh_res.messages.len(), 1);
+        assert_eq!(fresh_res.messages[0].id, "m2");
+
+        // 5. odette 代次不受 hutao 清空影响
+        let (odette_res, _) = append_chat_messages_in_state(
+            &state,
+            &path_odette,
+            "odette",
+            &[make_msg("o1", 103)],
+            Some(0),
+        )
+        .unwrap();
+        assert!(!odette_res.discarded_stale);
+        assert_eq!(odette_res.clear_generation, 0);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn 迁移合并保留并发新消息且按id去重() {
+        let dir = make_temp_dir("migrate-merge");
+        let path = dir.join("hutao.json");
+        let state = ChatHistoryState::default();
+
+        // 模拟迁移完成前已有并发写入的新消息（含同 id 新内容）
+        append_messages_to_path(
+            &path,
+            &[
+                ChatMessage {
+                    id: "shared-id".to_string(),
+                    role: "user".to_string(),
+                    content: "并发最新内容".to_string(),
+                    created_at: 200,
+                },
+                make_msg("concurrent-new", 201),
+            ],
+        )
+        .unwrap();
+
+        let legacy = vec![
+            make_msg("legacy-1", 100),
+            ChatMessage {
+                id: "shared-id".to_string(),
+                role: "user".to_string(),
+                content: "旧版过时内容".to_string(),
+                created_at: 150,
+            },
+            make_msg("legacy-1", 100), // 旧数据内部重复
+        ];
+
+        let migrated =
+            migrate_chat_history_in_state(&state, &path, "hutao", &legacy).expect("迁移应成功");
+        assert_eq!(migrated.revision, 1);
+        assert!(!migrated.discarded_stale);
+        let ids: Vec<&str> = migrated.messages.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, vec!["legacy-1", "shared-id", "concurrent-new"]);
+        assert_eq!(migrated.messages[1].content, "并发最新内容");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

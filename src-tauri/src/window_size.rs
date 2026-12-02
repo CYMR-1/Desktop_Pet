@@ -51,6 +51,17 @@ pub fn compute_main_window_logical_size(
 ///
 /// 返回窗口尺寸是否**确实**已等于目标值：写入失败时调用方不应再清空轮廓或广播尺寸变化，
 /// 否则前端会按错误的布局重排，留下「让位内边距与真实窗口尺寸不一致」的错位。
+/// 判定尺寸调整后是否允许关闭鼠标穿透（全屏游戏穿透态下绝不能强设 `set_ignore_cursor_events(false)`）
+fn should_disable_ignore_cursor_events(
+    passthrough_locked: bool,
+    game_fullscreen_active: bool,
+    game_compat_behavior: &str,
+) -> bool {
+    let game_passthrough_active = game_fullscreen_active
+        && (game_compat_behavior == "overlay" || game_compat_behavior == "passthrough");
+    !passthrough_locked && !game_passthrough_active
+}
+
 pub(crate) fn apply_main_window_scale(window: &WebviewWindow, scale: f64, bubble_chat_open: bool) -> bool {
     let state = window.state::<PetWindowState>();
     let (menu_panel_side, menu_panel_width) = {
@@ -97,7 +108,23 @@ pub(crate) fn apply_main_window_scale(window: &WebviewWindow, scale: f64, bubble
         let _ = clamp_window_position_inner(window);
     }
 
-    if !passthrough_locked && window.set_ignore_cursor_events(false).is_ok() {
+    let (game_fullscreen_active, game_compat_behavior) = {
+        let guard = match state.inner.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        (
+            guard.game_fullscreen_active,
+            guard.settings.game_compat_behavior.clone(),
+        )
+    };
+
+    if should_disable_ignore_cursor_events(
+        passthrough_locked,
+        game_fullscreen_active,
+        &game_compat_behavior,
+    ) && window.set_ignore_cursor_events(false).is_ok()
+    {
         state.set_last_cursor_ignored(Some(false));
     }
     let _ = window.emit("pet:main-window-resized", ());
@@ -205,4 +232,18 @@ fn resize_window_atomically(
     }
 
     game_compat::set_window_bounds_atomic(window, next_x, next_y, new_width, new_height)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_disable_ignore_cursor_events;
+
+    #[test]
+    fn game_fullscreen_passthrough_prevents_disabling_ignore_cursor_events() {
+        assert!(!should_disable_ignore_cursor_events(false, true, "overlay"));
+        assert!(!should_disable_ignore_cursor_events(false, true, "passthrough"));
+        assert!(!should_disable_ignore_cursor_events(true, false, "overlay"));
+        assert!(should_disable_ignore_cursor_events(false, true, "hide"));
+        assert!(should_disable_ignore_cursor_events(false, false, "overlay"));
+    }
 }

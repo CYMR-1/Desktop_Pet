@@ -54,10 +54,47 @@ pub struct ContextMenuPlacement {
     pub nominal_width: f64,
 }
 
+/// 纯几何决策：按未展开菜单时的名义窗口左右边界决定面板展开侧（优先右侧，其次左侧）
+///
+/// 若当前已处于展开态，先从当前窗口边界中扣除已展开的 `prev_panel_px`，
+/// 防止重复打开或查询预案时因「窗口自身已经占用了右侧净空」而误判翻转到另一侧导致瞬移。
+#[allow(clippy::too_many_arguments)]
+fn choose_menu_panel_side(
+    window_left: i64,
+    window_right: i64,
+    work_left: i64,
+    work_right: i64,
+    panel_px: i64,
+    margin_px: i64,
+    prev_side: MenuPanelSide,
+    prev_panel_px: i64,
+) -> MenuPanelSide {
+    let safe_prev_px = prev_panel_px.max(0);
+    let (nominal_left, nominal_right) = match prev_side {
+        MenuPanelSide::Right => (window_left, (window_right - safe_prev_px).max(window_left)),
+        MenuPanelSide::Left => ((window_left + safe_prev_px).min(window_right), window_right),
+        MenuPanelSide::None => (window_left, window_right),
+    };
+    let room_right = work_right - nominal_right - margin_px;
+    let room_left = nominal_left - work_left - margin_px;
+
+    if room_right >= panel_px {
+        MenuPanelSide::Right
+    } else if room_left >= panel_px {
+        MenuPanelSide::Left
+    } else {
+        MenuPanelSide::None
+    }
+}
+
 /// 按当前显示器工作区的可用空间决定菜单面板展开侧（优先右侧，其次左侧）
 ///
 /// 只在水平方向申请净空，不改动窗口高度与顶边坐标，避免开/关右键菜单时宠物上下闪烁。
-pub(crate) fn resolve_menu_panel_layout(window: &WebviewWindow) -> (MenuPanelSide, f64) {
+pub(crate) fn resolve_menu_panel_layout(
+    window: &WebviewWindow,
+    prev_side: MenuPanelSide,
+    prev_width: f64,
+) -> (MenuPanelSide, f64) {
     let (Ok(pos), Ok(size)) = (window.outer_position(), window.outer_size()) else {
         return (MenuPanelSide::None, 0.0);
     };
@@ -78,6 +115,11 @@ pub(crate) fn resolve_menu_panel_layout(window: &WebviewWindow) -> (MenuPanelSid
         1.0
     };
     let panel_px = (MENU_PANEL_WIDTH * safe_dpi).round().max(0.0) as i64;
+    let prev_panel_px = if prev_width > 0.0 {
+        (prev_width * safe_dpi).round().max(0.0) as i64
+    } else {
+        0
+    };
     let margin_px = (MENU_PANEL_EDGE_MARGIN * safe_dpi).round().max(0.0) as i64;
 
     let area = monitor.work_area();
@@ -85,16 +127,17 @@ pub(crate) fn resolve_menu_panel_layout(window: &WebviewWindow) -> (MenuPanelSid
     let work_right = work_left + i64::from(area.size.width);
     let window_left = i64::from(pos.x);
     let window_right = window_left + i64::from(size.width);
-    let room_right = work_right - window_right - margin_px;
-    let room_left = window_left - work_left - margin_px;
 
-    let side = if room_right >= panel_px {
-        MenuPanelSide::Right
-    } else if room_left >= panel_px {
-        MenuPanelSide::Left
-    } else {
-        MenuPanelSide::None
-    };
+    let side = choose_menu_panel_side(
+        window_left,
+        window_right,
+        work_left,
+        work_right,
+        panel_px,
+        margin_px,
+        prev_side,
+        prev_panel_px,
+    );
     if side == MenuPanelSide::None {
         return (MenuPanelSide::None, 0.0);
     }
@@ -107,59 +150,57 @@ pub(crate) fn resolve_menu_panel_layout(window: &WebviewWindow) -> (MenuPanelSid
 /// 返回是否实际执行了一次尺寸回收（调用方可据此避免重复 apply）。
 pub(crate) fn collapse_menu_panel(app: &AppHandle, window: &WebviewWindow) -> bool {
     let state = app.state::<PetWindowState>();
-    let (panel_side, panel_width, menu_open, scale, bubble_chat_open) = {
-        let guard = match state.inner.lock() {
+    let (panel_side, panel_width, scale, bubble_chat_open, collapse_gen) = {
+        let mut guard = match state.inner.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
+        if !guard.menu_open
+            && guard.menu_panel_width <= 0.0
+            && guard.menu_panel_side == MenuPanelSide::None
+        {
+            return false;
+        }
+        let prev_side = guard.menu_panel_side;
+        let prev_width = guard.menu_panel_width;
+        let scale = guard.settings.scale;
+        let bubble_chat_open = guard.bubble_chat_open;
+
+        // 「菜单打开」标记必须无条件清掉：两侧都放不下时 `panel_width` 恒为 0，
+        // 若在这里提前返回，`menu_open` 会永久为 true —— 依赖它的
+        // `WS_EX_NOACTIVATE` 防抢焦点与游戏上方保活都会永久失效，只能重启恢复。
+        guard.menu_open = false;
+        guard.menu_panel_width = 0.0;
+        if prev_side == MenuPanelSide::None || prev_width <= 0.0 {
+            guard.menu_panel_side = MenuPanelSide::None;
+            return false;
+        }
+        guard.menu_generation = guard.menu_generation.saturating_add(1);
         (
-            guard.menu_panel_side,
-            guard.menu_panel_width,
-            guard.menu_open,
-            guard.settings.scale,
-            guard.bubble_chat_open,
+            prev_side,
+            prev_width,
+            scale,
+            bubble_chat_open,
+            guard.menu_generation,
         )
     };
 
-    if !menu_open && panel_width <= 0.0 {
-        return false;
-    }
-
-    // 「菜单打开」标记必须无条件清掉：两侧都放不下时 `panel_width` 恒为 0，
-    // 若在这里提前返回，`menu_open` 会永久为 true —— 依赖它的
-    // `WS_EX_NOACTIVATE` 防抢焦点与游戏上方保活都会永久失效，只能重启恢复。
-    {
-        let mut guard = match state.inner.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        guard.menu_open = false;
-        guard.menu_panel_width = 0.0;
-    }
-
-    if panel_side == MenuPanelSide::None || panel_width <= 0.0 {
-        let mut guard = match state.inner.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        guard.menu_panel_side = MenuPanelSide::None;
-        return false;
-    }
-
     // 按旧面板侧把窗口收回常态尺寸（apply 内部固定对侧边缘，角色不会横向跳动）。
-    // 收缩失败必须把面板状态写回，否则状态变成「已收起」而窗口仍停在展开尺寸，
-    // 之后再调用也因 `panel_width <= 0` 提前返回，窗口就再也回不来了。
+    // 若收起期间有并发请求重新展开了新菜单（menu_generation 已变化或 menu_open 为 true），
+    // 绝不能把新菜单的 menu_panel_side 清回 None。
     let restored = apply_main_window_scale(window, scale, bubble_chat_open);
 
     let mut guard = match state.inner.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     };
-    if restored {
-        guard.menu_panel_side = MenuPanelSide::None;
-    } else {
-        guard.menu_panel_side = panel_side;
-        guard.menu_panel_width = panel_width;
+    if guard.menu_generation == collapse_gen && !guard.menu_open {
+        if restored {
+            guard.menu_panel_side = MenuPanelSide::None;
+        } else {
+            guard.menu_panel_side = panel_side;
+            guard.menu_panel_width = panel_width;
+        }
     }
     restored
 }
@@ -171,15 +212,20 @@ pub(crate) fn get_context_menu_placement(
     state: State<'_, PetWindowState>,
 ) -> Result<ContextMenuPlacement, String> {
     ensure_window_label(&window, &["main"])?;
-    let (scale, bubble_chat_open) = {
+    let (scale, bubble_chat_open, prev_side, prev_width) = {
         let guard = match state.inner.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        (guard.settings.scale, guard.bubble_chat_open)
+        (
+            guard.settings.scale,
+            guard.bubble_chat_open,
+            guard.menu_panel_side,
+            guard.menu_panel_width,
+        )
     };
 
-    let (side, panel_width) = resolve_menu_panel_layout(&window);
+    let (side, panel_width) = resolve_menu_panel_layout(&window, prev_side, prev_width);
     let nominal_width = compute_main_window_logical_size(scale, bubble_chat_open, 0.0).0;
 
     Ok(ContextMenuPlacement {
@@ -199,7 +245,7 @@ pub(crate) fn set_context_menu_open(
 ) -> Result<ContextMenuLayout, String> {
     ensure_window_label(&window, &["main"])?;
 
-    let (scale, bubble_chat_open, prev_side, prev_width) = {
+    let (scale, bubble_chat_open, prev_open, prev_side, prev_width) = {
         let guard = match state.inner.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
@@ -207,30 +253,39 @@ pub(crate) fn set_context_menu_open(
         (
             guard.settings.scale,
             guard.bubble_chat_open,
+            guard.menu_open,
             guard.menu_panel_side,
             guard.menu_panel_width,
         )
     };
 
     let layout = if open {
-        let (side, panel_width) = resolve_menu_panel_layout(&window);
-        if side != prev_side || (panel_width - prev_width).abs() > f64::EPSILON {
-            {
-                let mut guard = match state.inner.lock() {
-                    Ok(guard) => guard,
-                    Err(poisoned) => poisoned.into_inner(),
-                };
-                guard.menu_panel_side = side;
-                guard.menu_panel_width = panel_width;
-            }
-            apply_main_window_scale(&window, scale, bubble_chat_open);
-        }
-        {
+        let (side, panel_width) = resolve_menu_panel_layout(&window, prev_side, prev_width);
+        let needs_resize = side != prev_side || (panel_width - prev_width).abs() > f64::EPSILON;
+        let open_gen = {
             let mut guard = match state.inner.lock() {
                 Ok(guard) => guard,
                 Err(poisoned) => poisoned.into_inner(),
             };
+            guard.menu_generation = guard.menu_generation.saturating_add(1);
             guard.menu_open = true;
+            if needs_resize {
+                guard.menu_panel_side = side;
+                guard.menu_panel_width = panel_width;
+            }
+            guard.menu_generation
+        };
+        if needs_resize && !apply_main_window_scale(&window, scale, bubble_chat_open) {
+            let mut guard = match state.inner.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            if guard.menu_generation == open_gen {
+                guard.menu_open = prev_open;
+                guard.menu_panel_side = prev_side;
+                guard.menu_panel_width = prev_width;
+            }
+            return Err("调整右键菜单窗口尺寸失败".to_string());
         }
         ContextMenuLayout {
             side: side.as_str().to_string(),
@@ -246,4 +301,30 @@ pub(crate) fn set_context_menu_open(
         let _ = window.set_focus();
     }
     Ok(layout)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::choose_menu_panel_side;
+    use crate::window_math::MenuPanelSide;
+
+    #[test]
+    fn choose_menu_panel_side_deducts_existing_panel_width_when_already_open() {
+        // 工作区 [0, 1000]，未展开窗口 [700, 960] 占 260px，展开右侧 192px 后变成 [700, 1152]（或靠边 [540, 992]）
+        // 靠边 [540, 992] 已展开右侧面板 192px：未展开名义窗口为 [540, 800]
+        // 若不扣除 prev_panel_px=192，room_right = 1000 - 992 - 10 = -2 < 192 会翻转到左侧；
+        // 扣除后 room_right = 1000 - 800 - 10 = 190 < 192 → 试改 [530, 982]（留白 18px）：
+        // 扣除后 nominal_right = 790 -> room_right = 1000 - 790 - 10 = 200 >= 192，保持右侧不翻转！
+        assert_eq!(
+            choose_menu_panel_side(530, 982, 0, 1000, 192, 10, MenuPanelSide::Right, 192),
+            MenuPanelSide::Right
+        );
+
+        // 左侧已展开态 [10, 462]（名义窗口 [202, 462]，右侧若空间不足则保持左侧）：
+        // 假设工作区 [0, 600]，nominal_right=462 -> room_right=128<192，nominal_left=202 -> room_left=192>=192
+        assert_eq!(
+            choose_menu_panel_side(10, 462, 0, 600, 192, 10, MenuPanelSide::Left, 192),
+            MenuPanelSide::Left
+        );
+    }
 }

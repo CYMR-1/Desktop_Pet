@@ -209,25 +209,16 @@ fn compute_shortcut_diff(
     }
 }
 
-/// 差异同步全局快捷键注册状态（串行加锁，未变热键不注销也不重注册），并返回最新状态列表
-pub fn sync_shortcuts(app: &AppHandle, settings: &ShortcutSettings) -> Vec<ShortcutStatusItem> {
-    let state = app.state::<ShortcutRuntimeState>();
-    let _sync_guard = match state.sync_lock.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-
-    let (paused, prev_registered) = {
-        let guard = match state.inner.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        (guard.paused, guard.registered_by_action.clone())
-    };
-
-    let diff = compute_shortcut_diff(&prev_registered, settings, paused);
-    let global_shortcut = app.global_shortcut();
-
+/// 汇总热键注销/注册结果：注销失败的旧热键必须保留在 `next_registered` 中以便后续重试
+fn reconcile_sync_results(
+    diff: ShortcutDiffPlan,
+    prev_registered: &HashMap<&'static str, (Shortcut, String)>,
+    unregister_errors: &HashMap<&'static str, String>,
+    register_results: &HashMap<&'static str, Result<Shortcut, String>>,
+) -> (
+    Vec<ShortcutStatusItem>,
+    HashMap<&'static str, (Shortcut, String)>,
+) {
     let mut next_registered: HashMap<&'static str, (Shortcut, String)> = HashMap::new();
     for action in &diff.kept_actions {
         if let Some(entry) = prev_registered.get(action) {
@@ -235,45 +226,19 @@ pub fn sync_shortcuts(app: &AppHandle, settings: &ShortcutSettings) -> Vec<Short
         }
     }
 
-    // 先注销变更、冲突或待停用的热键，释放系统占用的热键 ID
-    let mut unregister_errors: HashMap<&'static str, String> = HashMap::new();
-    for (action, old_shortcut) in diff.to_unregister {
-        if let Err(err) = global_shortcut.unregister(old_shortcut) {
-            unregister_errors.insert(action, format!("注销旧快捷键失败: {err}"));
-        }
-    }
-
-    let mut register_results: HashMap<&'static str, Result<Shortcut, String>> = HashMap::new();
-    for (action, shortcut) in diff.to_register {
-        match global_shortcut.register(shortcut) {
-            Ok(()) => {
-                register_results.insert(action, Ok(shortcut));
-            }
-            Err(err) => {
-                register_results.insert(
-                    action,
-                    Err(format!("快捷键注册失败（可能已被其他程序占用）: {err}")),
-                );
-            }
-        }
-    }
-
     let mut statuses = diff.statuses;
     for status in &mut statuses {
         let action_key = status.action.as_str();
-        if let Some(res) = register_results.get(action_key) {
+        if let Some((&static_action, res)) = register_results
+            .iter()
+            .find(|(k, _)| **k == action_key)
+        {
             match res {
                 Ok(shortcut) => {
                     status.registered = true;
                     status.error = None;
-                    if let Some((&static_action, _)) =
-                        register_results.iter().find(|(k, _)| **k == action_key)
-                    {
-                        next_registered.insert(
-                            static_action,
-                            (*shortcut, status.accelerator.clone()),
-                        );
-                    }
+                    next_registered
+                        .insert(static_action, (*shortcut, status.accelerator.clone()));
                 }
                 Err(err_msg) => {
                     status.registered = false;
@@ -286,6 +251,79 @@ pub fn sync_shortcuts(app: &AppHandle, settings: &ShortcutSettings) -> Vec<Short
             }
         }
     }
+
+    // 注销失败的热键仍占着 OS 热键表：保留到 next_registered 中，后续 sync/diff 才能再次尝试注销
+    for &action in unregister_errors.keys() {
+        if !next_registered.contains_key(action) {
+            if let Some(prev_entry) = prev_registered.get(action) {
+                next_registered.insert(action, prev_entry.clone());
+            }
+        }
+    }
+
+    (statuses, next_registered)
+}
+
+/// 差异同步全局快捷键的内部实现：在持有 `sync_lock` 后按需更新暂停态并读取最新配置
+fn sync_shortcuts_inner(
+    app: &AppHandle,
+    explicit_settings: Option<&ShortcutSettings>,
+    paused_override: Option<bool>,
+) -> Vec<ShortcutStatusItem> {
+    let state = app.state::<ShortcutRuntimeState>();
+    let _sync_guard = match state.sync_lock.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+
+    let (paused, prev_registered) = {
+        let mut guard = match state.inner.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if let Some(next_paused) = paused_override {
+            guard.paused = next_paused;
+        }
+        (guard.paused, guard.registered_by_action.clone())
+    };
+
+    let owned_latest;
+    let settings = match explicit_settings {
+        Some(cfg) => cfg,
+        None => {
+            owned_latest = app.state::<PetWindowState>().snapshot_settings().shortcuts;
+            &owned_latest
+        }
+    };
+
+    let diff = compute_shortcut_diff(&prev_registered, settings, paused);
+    let global_shortcut = app.global_shortcut();
+
+    // 先注销变更、冲突或待停用的热键，释放系统占用的热键 ID
+    let mut unregister_errors: HashMap<&'static str, String> = HashMap::new();
+    for (action, old_shortcut) in &diff.to_unregister {
+        if let Err(err) = global_shortcut.unregister(*old_shortcut) {
+            unregister_errors.insert(*action, format!("注销旧快捷键失败: {err}"));
+        }
+    }
+
+    let mut register_results: HashMap<&'static str, Result<Shortcut, String>> = HashMap::new();
+    for (action, shortcut) in &diff.to_register {
+        match global_shortcut.register(*shortcut) {
+            Ok(()) => {
+                register_results.insert(*action, Ok(*shortcut));
+            }
+            Err(err) => {
+                register_results.insert(
+                    *action,
+                    Err(format!("快捷键注册失败（可能已被其他程序占用）: {err}")),
+                );
+            }
+        }
+    }
+
+    let (statuses, next_registered) =
+        reconcile_sync_results(diff, &prev_registered, &unregister_errors, &register_results);
 
     let mut action_by_id = HashMap::new();
     for (&action, (shortcut, _)) in &next_registered {
@@ -301,6 +339,11 @@ pub fn sync_shortcuts(app: &AppHandle, settings: &ShortcutSettings) -> Vec<Short
     guard.registered_by_action = next_registered;
 
     statuses
+}
+
+/// 差异同步全局快捷键注册状态（串行加锁，未变热键不注销也不重注册），并返回最新状态列表
+pub fn sync_shortcuts(app: &AppHandle, settings: &ShortcutSettings) -> Vec<ShortcutStatusItem> {
+    sync_shortcuts_inner(app, Some(settings), None)
 }
 
 /// 处理全局快捷键按下事件（仅响应 Pressed）
@@ -330,29 +373,24 @@ pub fn handle_shortcut_triggered(app: &AppHandle, shortcut: &Shortcut, state: Sh
             toggle_main_window_visibility(app);
         }
         "togglePassthrough" => {
-            let next_locked = {
-                let pet_state = app.state::<PetWindowState>();
-                !pet_state.snapshot_settings().passthrough_locked
-            };
-            if update_settings_and_apply(app, |s| s.passthrough_locked = next_locked).is_ok() {
-                let _ = app.emit("pet:passthrough-changed", next_locked);
+            // 在写锁闭包内部取反，避免「先读快照再写入」的 TOCTOU 竞态
+            if let Ok(updated) = update_settings_and_apply(app, |s| {
+                s.passthrough_locked = !s.passthrough_locked;
+            }) {
+                let _ = app.emit("pet:passthrough-changed", updated.passthrough_locked);
             }
         }
         "toggleAlwaysOnTop" => {
-            let next_enabled = {
-                let pet_state = app.state::<PetWindowState>();
-                !pet_state.snapshot_settings().always_on_top
-            };
-            if update_settings_and_apply(app, |s| s.always_on_top = next_enabled).is_ok() {
-                let _ = app.emit("pet:always-on-top-changed", next_enabled);
+            if let Ok(updated) = update_settings_and_apply(app, |s| {
+                s.always_on_top = !s.always_on_top;
+            }) {
+                let _ = app.emit("pet:always-on-top-changed", updated.always_on_top);
             }
         }
         "toggleAutoWalk" => {
-            let next_enabled = {
-                let pet_state = app.state::<PetWindowState>();
-                !pet_state.snapshot_settings().auto_walk_enabled
-            };
-            let _ = update_settings_and_apply(app, |s| s.auto_walk_enabled = next_enabled);
+            let _ = update_settings_and_apply(app, |s| {
+                s.auto_walk_enabled = !s.auto_walk_enabled;
+            });
         }
         "openChat" => {
             let app_clone = app.clone();
@@ -384,25 +422,15 @@ pub fn get_shortcut_statuses(
     Ok(guard.statuses.clone())
 }
 
-/// 暂停或恢复全局快捷键（仅允许 `settings` 窗口调用），并返回最新注册状态列表
+/// 暂停或恢复全局快捷键（仅允许 `settings` 窗口调用），并在 `sync_lock` 内读取最新配置后同步
 #[tauri::command]
 pub fn set_shortcuts_paused(
     paused: bool,
     window: WebviewWindow,
     app: AppHandle,
-    pet_state: State<'_, PetWindowState>,
-    shortcut_state: State<'_, ShortcutRuntimeState>,
 ) -> Result<Vec<ShortcutStatusItem>, String> {
     ensure_window_label(&window, &["settings"])?;
-    {
-        let mut guard = match shortcut_state.inner.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        guard.paused = paused;
-    }
-    let shortcuts = pet_state.snapshot_settings().shortcuts;
-    Ok(sync_shortcuts(&app, &shortcuts))
+    Ok(sync_shortcuts_inner(&app, None, Some(paused)))
 }
 
 #[cfg(test)]
@@ -411,7 +439,7 @@ mod tests {
 
     use tauri_plugin_global_shortcut::Shortcut;
 
-    use super::{compute_shortcut_diff, plan_shortcut_registrations};
+    use super::{compute_shortcut_diff, plan_shortcut_registrations, reconcile_sync_results};
     use crate::settings::{ShortcutBindings, ShortcutSettings};
 
     #[test]
@@ -495,5 +523,42 @@ mod tests {
         assert_eq!(paused_diff.to_unregister.len(), 3);
         assert!(paused_diff.to_register.is_empty());
         assert!(paused_diff.statuses.iter().all(|s| !s.registered && s.error.is_none()));
+    }
+
+    #[test]
+    fn unregister_failure_keeps_shortcut_in_next_registered_for_retry() {
+        let mut prev: HashMap<&'static str, (Shortcut, String)> = HashMap::new();
+        let old_shortcut: Shortcut = "Alt+Shift+C".parse().unwrap();
+        prev.insert("openChat", (old_shortcut, "Alt+Shift+C".to_string()));
+
+        let next = ShortcutSettings {
+            enabled: true,
+            bindings: ShortcutBindings {
+                toggle_visibility: "".to_string(),
+                toggle_passthrough: "".to_string(),
+                toggle_always_on_top: "".to_string(),
+                toggle_auto_walk: "".to_string(),
+                open_chat: "".to_string(),
+                open_settings: "".to_string(),
+            },
+        };
+
+        let diff = compute_shortcut_diff(&prev, &next, false);
+        let mut unregister_errors = HashMap::new();
+        unregister_errors.insert("openChat", "注销旧快捷键失败: OS busy".to_string());
+
+        let (statuses, next_registered) =
+            reconcile_sync_results(diff, &prev, &unregister_errors, &HashMap::new());
+        assert!(
+            next_registered.contains_key("openChat"),
+            "注销失败的热键必须保留在 next_registered 以便下次重试"
+        );
+        let open_chat_status = statuses.iter().find(|s| s.action == "openChat").unwrap();
+        assert!(!open_chat_status.registered);
+        assert!(open_chat_status
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("注销旧快捷键失败"));
     }
 }

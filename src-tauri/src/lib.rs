@@ -147,14 +147,20 @@ pub(crate) struct PetWindowInner {
     pub(crate) menu_panel_side: MenuPanelSide,
     /// 为右键菜单额外展开的横向净空（逻辑像素，未展开时为 0）
     pub(crate) menu_panel_width: f64,
+    /// 菜单面板状态机代次，用于拦截失焦收起回写并发新展开的菜单侧向
+    pub(crate) menu_generation: u64,
     pub(crate) bubble_chat_open: bool,
     pub(crate) last_cursor_ignored: Option<bool>,
     pub(crate) game_fullscreen_active: bool,
     pub(crate) hidden_by_game_compat: bool,
     pub(crate) settings: AppSettings,
     pub(crate) revision: u64,
+    /// 仅由显式配置提交路径递增的顺序号，用于释放写锁后判定副作用是否已过期
+    pub(crate) commit_seq: u64,
     pub(crate) llm_revision: u64,
     pub(crate) load_warning: Option<String>,
+    /// 磁盘配置读取是否处于降级态（读取故障/非法 UTF-8/损坏备份失败），为 true 时禁止后台位置自动落盘覆写
+    pub(crate) disk_read_degraded: bool,
     /// 设置窗口创建 / 聚焦期间缓冲的目标分区（含按角色动态生成的 `feature:<id>`）
     pub(crate) pending_settings_section: Option<String>,
 }
@@ -167,8 +173,12 @@ pub struct PetWindowState {
 }
 
 impl PetWindowState {
-    /// 使用已初始化的磁盘配置与可选告警创建共享状态
-    pub fn new(initial_settings: AppSettings, load_warning: Option<String>) -> Self {
+    /// 使用已初始化的磁盘配置、可选告警及降级标志创建共享状态
+    pub fn new(
+        initial_settings: AppSettings,
+        load_warning: Option<String>,
+        disk_read_degraded: bool,
+    ) -> Self {
         let passthrough_locked = initial_settings.passthrough_locked;
         Self {
             write_lock: Mutex::new(()),
@@ -183,14 +193,17 @@ impl PetWindowState {
                 menu_open: false,
                 menu_panel_side: MenuPanelSide::None,
                 menu_panel_width: 0.0,
+                menu_generation: 0,
                 bubble_chat_open: false,
                 last_cursor_ignored: None,
                 game_fullscreen_active: false,
                 hidden_by_game_compat: false,
                 settings: initial_settings,
                 revision: 0,
+                commit_seq: 0,
                 llm_revision: 0,
                 load_warning,
+                disk_read_degraded,
                 pending_settings_section: None,
             }),
         }
@@ -286,6 +299,21 @@ impl PetWindowState {
             Err(poisoned) => poisoned.into_inner(),
         };
         guard.content_bounds.is_some()
+    }
+
+    /// 获取提交顺序号、修订号与最新运行期状态快照（供释放写锁后做副作用过期判定）
+    pub(crate) fn snapshot_commit_state(&self) -> (u64, u64, AppSettings, bool, bool) {
+        let guard = match self.inner.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        (
+            guard.commit_seq,
+            guard.revision,
+            guard.settings.clone(),
+            guard.bubble_chat_open,
+            guard.game_fullscreen_active,
+        )
     }
 }
 
@@ -542,12 +570,17 @@ pub fn run() {
             // 优先初始化外置宠物目录，确保后续默认配置与人设读取使用外置目录数据
             catalog::init_catalog_from_app(app.handle());
 
-            let (mut initial_settings, load_warning) = load_settings_from_disk(app.handle());
+            let loaded_settings = load_settings_from_disk(app.handle());
+            let mut initial_settings = loaded_settings.settings;
             if let Ok(autostart_enabled) = app.autolaunch().is_enabled() {
                 initial_settings.auto_start = autostart_enabled;
             }
 
-            app.manage(PetWindowState::new(initial_settings.clone(), load_warning));
+            app.manage(PetWindowState::new(
+                initial_settings.clone(),
+                loaded_settings.warning,
+                loaded_settings.disk_read_degraded,
+            ));
 
             setup_tray(app, &initial_settings)?;
             shortcuts::sync_shortcuts(app.handle(), &initial_settings.shortcuts);
@@ -664,6 +697,7 @@ pub fn run() {
             chat_history::save_chat_history,
             chat_history::clear_chat_history,
             chat_history::append_chat_messages,
+            chat_history::migrate_chat_history,
             shortcuts::get_shortcut_statuses,
             shortcuts::set_shortcuts_paused,
             window_lifecycle::exit_app,
@@ -806,13 +840,14 @@ mod tests {
 
     #[test]
     fn pet_window_state_initializes_with_warning_and_zero_revisions() {
-        let state = PetWindowState::new(AppSettings::default(), Some("损坏备份".to_string()));
+        let state = PetWindowState::new(AppSettings::default(), Some("损坏备份".to_string()), true);
         let (public, warn) = state.snapshot_payload_meta();
         assert_eq!(public.revision, 0);
         assert_eq!(warn.as_deref(), Some("损坏备份"));
         let (_, rev, llm_rev) = state.snapshot_with_revisions();
         assert_eq!(rev, 0);
         assert_eq!(llm_rev, 0);
+        assert!(state.inner.lock().unwrap().disk_read_degraded);
     }
 
     #[test]
@@ -892,6 +927,7 @@ mod tests {
                 ..AppSettings::default()
             },
             None,
+            false,
         );
         {
             let mut guard = state.inner.lock().unwrap();

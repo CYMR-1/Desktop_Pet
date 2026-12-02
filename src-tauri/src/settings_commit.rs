@@ -82,6 +82,21 @@ pub(crate) fn commit_autostart_then_save(
 }
 
 
+/// 判断释放写锁后的本次提交是否仍为最新提交（避免旧提交副作用或事件覆写新提交）
+fn is_latest_commit(committed_seq: u64, latest_seq: u64) -> bool {
+    committed_seq == latest_seq
+}
+
+/// 判断是否应跳过后台自动位置落盘（处于磁盘读取降级态或临时布局期间均保护原文件）
+fn should_skip_position_persist(
+    disk_read_degraded: bool,
+    remember_position: bool,
+    bubble_chat_open: bool,
+    menu_panel_width: f64,
+) -> bool {
+    disk_read_degraded || !remember_position || bubble_chat_open || menu_panel_width > 0.0
+}
+
 pub(crate) fn mutate_and_commit_settings<F>(
     app: &AppHandle,
     mutator: F,
@@ -90,109 +105,156 @@ where
     F: FnOnce(&AppSettings) -> Result<AppSettings, String>,
 {
     let state = app.state::<PetWindowState>();
-    let _write_guard = match state.write_lock.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-
-    let prev_settings = {
-        let guard = match state.inner.lock() {
+    let (
+        committed_commit_seq,
+        committed_revision,
+        sanitized,
+        scale_changed,
+        shortcuts_changed,
+        game_compat_changed,
+        public_settings,
+    ) = {
+        let write_guard = match state.write_lock.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        guard.settings.clone()
-    };
 
-    let candidate = mutator(&prev_settings)?;
-    let sanitized = candidate.sanitized();
-
-    // 先做可回滚的系统副作用（开机自启），再原子落盘；落盘失败会把自启补偿回原状态，
-    // 绝不能出现「前端提示保存失败，但 Windows 自启已经切换」的不一致。
-    commit_autostart_then_save(
-        prev_settings.auto_start,
-        sanitized.auto_start,
-        &mut |enabled| set_autostart_enabled(app, enabled),
-        &mut || save_settings_to_disk(app, &sanitized),
-        &|| app.autolaunch().is_enabled().ok(),
-    )?;
-
-    let llm_changed = sanitized.llm != prev_settings.llm;
-    let shortcuts_changed = sanitized.shortcuts != prev_settings.shortcuts;
-    let game_compat_changed = sanitized.game_compat_mode != prev_settings.game_compat_mode
-        || sanitized.game_compat_behavior != prev_settings.game_compat_behavior;
-    let prev_scale = prev_settings.scale;
-
-    let (bubble_chat_open, game_fullscreen_active, public_settings) = {
-        let mut guard = match state.inner.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
+        let prev_settings = {
+            let guard = match state.inner.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            guard.settings.clone()
         };
-        guard.revision = guard.revision.saturating_add(1);
-        if llm_changed {
-            guard.llm_revision = guard.revision;
-        }
-        guard.settings = sanitized.clone();
-        guard.passthrough_locked = sanitized.passthrough_locked;
+
+        let candidate = mutator(&prev_settings)?;
+        let sanitized = candidate.sanitized();
+
+        // 先做可回滚的系统副作用（开机自启），再原子落盘；落盘失败会把自启补偿回原状态，
+        // 绝不能出现「前端提示保存失败，但 Windows 自启已经切换」的不一致。
+        commit_autostart_then_save(
+            prev_settings.auto_start,
+            sanitized.auto_start,
+            &mut |enabled| set_autostart_enabled(app, enabled),
+            &mut || save_settings_to_disk(app, &sanitized),
+            &|| app.autolaunch().is_enabled().ok(),
+        )?;
+
+        let llm_changed = sanitized.llm != prev_settings.llm;
+        let shortcuts_changed = sanitized.shortcuts != prev_settings.shortcuts;
+        let game_compat_changed = sanitized.game_compat_mode != prev_settings.game_compat_mode
+            || sanitized.game_compat_behavior != prev_settings.game_compat_behavior;
+        let scale_changed = (prev_settings.scale - sanitized.scale).abs() > f64::EPSILON;
+
+        let (committed_commit_seq, committed_revision, public_settings) = {
+            let mut guard = match state.inner.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            guard.revision = guard.revision.saturating_add(1);
+            guard.commit_seq = guard.commit_seq.saturating_add(1);
+            if llm_changed {
+                guard.llm_revision = guard.revision;
+            }
+            guard.settings = sanitized.clone();
+            guard.passthrough_locked = sanitized.passthrough_locked;
+            // 用户显式保存或重置配置成功后，原磁盘问题已恢复，清除读取降级标志
+            guard.disk_read_degraded = false;
+            (
+                guard.commit_seq,
+                guard.revision,
+                sanitized.to_public(guard.revision),
+            )
+        };
+
+        drop(write_guard);
         (
-            guard.bubble_chat_open,
-            guard.game_fullscreen_active,
-            sanitized.to_public(guard.revision),
+            committed_commit_seq,
+            committed_revision,
+            sanitized,
+            scale_changed,
+            shortcuts_changed,
+            game_compat_changed,
+            public_settings,
         )
     };
 
-    if let Some(tray_state) = app.try_state::<TrayMenuState>() {
-        let _ = tray_state
-            .always_on_top_item
-            .set_checked(sanitized.always_on_top);
-        let _ = tray_state
-            .passthrough_item
-            .set_checked(sanitized.passthrough_locked);
-        let _ = tray_state
-            .lock_position_item
-            .set_checked(sanitized.lock_position);
-        let _ = tray_state
-            .auto_walk_item
-            .set_checked(sanitized.auto_walk_enabled);
-        for (id, item) in &tray_state.pet_items {
-            let _ = item.set_checked(id == &sanitized.pet_id);
-        }
-    }
+    // 释放 write_lock 之后再执行托盘、窗口、快捷键与事件广播；
+    // 每次应用前核对单调顺序号与修订号，防止较早释放写锁的提交用旧状态覆写较新提交。
+    let (latest_commit_seq, _latest_rev, latest_settings, latest_bubble_open, latest_game_fullscreen) =
+        state.snapshot_commit_state();
+    let is_latest = is_latest_commit(committed_commit_seq, latest_commit_seq);
 
-    if let Some(tray) = app.tray_by_id("main-tray") {
-        let tooltip = catalog::tray_tooltip_for_pet(&sanitized.pet_id);
-        let _ = tray.set_tooltip(Some(tooltip));
+    if is_latest {
+        if let Some(tray_state) = app.try_state::<TrayMenuState>() {
+            let _ = tray_state
+                .always_on_top_item
+                .set_checked(sanitized.always_on_top);
+            let _ = tray_state
+                .passthrough_item
+                .set_checked(sanitized.passthrough_locked);
+            let _ = tray_state
+                .lock_position_item
+                .set_checked(sanitized.lock_position);
+            let _ = tray_state
+                .auto_walk_item
+                .set_checked(sanitized.auto_walk_enabled);
+            for (id, item) in &tray_state.pet_items {
+                let _ = item.set_checked(id == &sanitized.pet_id);
+            }
+        }
+
+        if let Some(tray) = app.tray_by_id("main-tray") {
+            let tooltip = catalog::tray_tooltip_for_pet(&sanitized.pet_id);
+            let _ = tray.set_tooltip(Some(tooltip));
+        }
     }
 
     if let Some(window) = app.get_webview_window("main") {
-        let compat_passthrough_active = game_fullscreen_active
-            && sanitized.game_compat_mode
-            && sanitized.game_compat_behavior == "passthrough";
-        let compat_overlay_active = game_fullscreen_active
-            && sanitized.game_compat_mode
-            && sanitized.game_compat_behavior == "overlay";
-        if !compat_passthrough_active {
-            let _ = window.set_always_on_top(compat_overlay_active || sanitized.always_on_top);
+        let effective = if is_latest {
+            &sanitized
+        } else {
+            &latest_settings
+        };
+        if is_latest {
+            let compat_passthrough_active = latest_game_fullscreen
+                && effective.game_compat_mode
+                && effective.game_compat_behavior == "passthrough";
+            let compat_overlay_active = latest_game_fullscreen
+                && effective.game_compat_mode
+                && effective.game_compat_behavior == "overlay";
+            if !compat_passthrough_active {
+                let _ = window.set_always_on_top(compat_overlay_active || effective.always_on_top);
+            }
         }
-        if (prev_scale - sanitized.scale).abs() > f64::EPSILON {
-            apply_main_window_scale(&window, sanitized.scale, bubble_chat_open);
+        if scale_changed {
+            apply_main_window_scale(&window, effective.scale, latest_bubble_open);
         }
         if game_compat_changed {
-            let detected = if sanitized.game_compat_mode {
+            let detected = if effective.game_compat_mode {
                 game_compat::detect_fullscreen_game()
             } else {
                 false
             };
             reconcile_game_compat_state(app, &window, detected);
-        } else {
+        } else if is_latest {
             refresh_main_window_no_activate(app);
         }
     }
 
     if shortcuts_changed {
-        shortcuts::sync_shortcuts(app, &sanitized.shortcuts);
+        let effective_shortcuts = if is_latest {
+            &sanitized.shortcuts
+        } else {
+            &latest_settings.shortcuts
+        };
+        shortcuts::sync_shortcuts(app, effective_shortcuts);
     }
 
-    let _ = app.emit("pet:settings-changed", &public_settings);
+    let (cur_commit_seq, cur_rev, _, _, _) = state.snapshot_commit_state();
+    if is_latest_commit(committed_commit_seq, cur_commit_seq) && cur_rev == committed_revision {
+        let _ = app.emit("pet:settings-changed", &public_settings);
+    }
     Ok(public_settings)
 }
 
@@ -287,11 +349,16 @@ pub(crate) fn persist_main_window_position(app: &AppHandle, window: &WebviewWind
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        // 气泡聊天与右键菜单展开期间窗口会临时延展，跳过坐标落盘以免污染常态位置
-        if !guard.settings.remember_position
-            || guard.bubble_chat_open
-            || guard.menu_panel_width > 0.0
-        {
+        // 磁盘读取处于降级态、或处于气泡/右键菜单临时布局期间，跳过位置落盘以免覆写原文件或污染常态坐标
+        if should_skip_position_persist(
+            guard.disk_read_degraded,
+            guard.settings.remember_position,
+            guard.bubble_chat_open,
+            guard.menu_panel_width,
+        ) {
+            if guard.disk_read_degraded {
+                pos_trace("persist-skipped", "disk_read_degraded");
+            }
             return;
         }
         if guard.settings.last_x == Some(pos.x) && guard.settings.last_y == Some(pos.y) {
@@ -314,5 +381,25 @@ pub(crate) fn persist_main_window_position(app: &AppHandle, window: &WebviewWind
             candidate.to_public(guard.revision)
         };
         let _ = app.emit("pet:settings-changed", &public);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_latest_commit, should_skip_position_persist};
+
+    #[test]
+    fn degraded_disk_state_blocks_background_position_persist() {
+        assert!(should_skip_position_persist(true, true, false, 0.0));
+        assert!(should_skip_position_persist(false, false, false, 0.0));
+        assert!(should_skip_position_persist(false, true, true, 0.0));
+        assert!(should_skip_position_persist(false, true, false, 192.0));
+        assert!(!should_skip_position_persist(false, true, false, 0.0));
+    }
+
+    #[test]
+    fn is_latest_commit_rejects_stale_commit_sequence() {
+        assert!(is_latest_commit(5, 5));
+        assert!(!is_latest_commit(4, 5));
     }
 }

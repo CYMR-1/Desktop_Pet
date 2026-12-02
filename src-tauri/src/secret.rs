@@ -63,24 +63,46 @@ where
     }
 }
 
+/// 将读取到的密钥文本解码为「内存中可用的明文 + 需要保底回写的原始密文」
+///
+/// 当 DPAPI 密文无法解开（例如来自其他用户或机器）时，明文返回空串以免当成乱码密钥发送，
+/// 同时保留原始密文字符串，避免位置记忆等无关写盘操作把磁盘上的密文静默抹掉。
+pub(crate) fn decode_api_key_with_preservation(raw: &str) -> (String, Option<String>) {
+    if raw.starts_with(DPAPI_PREFIX) {
+        match decrypt_secret_checked(raw) {
+            Some(plain) => return (plain, None),
+            None => {
+                // 密文来自其它 Windows 用户/其它机器时无法解开：记标记供加载方提示用户重填
+                SECRET_DECRYPT_FAILED.store(true, std::sync::atomic::Ordering::SeqCst);
+                return (String::new(), Some(raw.to_string()));
+            }
+        }
+    }
+    // 历史明文配置或空串原样返回，下次保存时自动迁移为密文
+    (raw.to_string(), None)
+}
+
+/// 将内存中的明文（或保底保留的原始密文）编码为可落盘文本
+pub(crate) fn encode_api_key_with_preservation(
+    plain: &str,
+    preserved_ciphertext: Option<&str>,
+) -> Result<String, String> {
+    if !plain.is_empty() {
+        return encrypt_secret(plain);
+    }
+    if let Some(preserved) = preserved_ciphertext {
+        return Ok(preserved.to_string());
+    }
+    Ok(String::new())
+}
+
 /// `AppSettings::llm.api_key` 的反序列化钩子：读取后解密
 pub fn deserialize_api_key<'de, D>(deserializer: D) -> Result<String, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
     let raw = <String as serde::Deserialize>::deserialize(deserializer)?;
-    if raw.starts_with(DPAPI_PREFIX) {
-        match decrypt_secret_checked(&raw) {
-            Some(plain) => return Ok(plain),
-            None => {
-                // 密文来自其它 Windows 用户/其它机器时无法解开：记标记供加载方提示用户重填
-                SECRET_DECRYPT_FAILED.store(true, std::sync::atomic::Ordering::SeqCst);
-                return Ok(String::new());
-            }
-        }
-    }
-    // 历史明文配置原样返回，下次保存时自动迁移为密文
-    Ok(raw)
+    Ok(decode_api_key_with_preservation(&raw).0)
 }
 
 /// 尝试解密；失败返回 `None`（仅用于区分"空密钥"与"解不开的密文"）
@@ -366,7 +388,8 @@ fn base64_decode(input: &str) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::{
-        contains_plaintext_secret, decrypt_secret, encrypt_secret, redact_secret_fields,
+        contains_plaintext_secret, decode_api_key_with_preservation, decrypt_secret,
+        encode_api_key_with_preservation, encrypt_secret, redact_secret_fields,
         set_protect_failure_for_test, take_decrypt_failure_flag,
     };
 
@@ -508,5 +531,26 @@ mod tests {
         .expect("加密能力恢复后序列化失败");
         assert!(!recovered.contains("sk-test-dpapi-failure"));
         assert!(recovered.contains("dpapi:v1:"), "应写出带前缀的密文：{recovered}");
+    }
+
+    #[test]
+    fn undecryptable_ciphertext_preservation_survives_reencode_until_replaced() {
+        let _ = take_decrypt_failure_flag();
+        let raw_cipher = "dpapi:v1:bm90LWEtdmFsaWQtY2lwaGVy";
+        let (plain, preserved) = decode_api_key_with_preservation(raw_cipher);
+        assert_eq!(plain, "");
+        assert_eq!(preserved.as_deref(), Some(raw_cipher));
+        assert!(take_decrypt_failure_flag());
+
+        // 用户未改密钥时再次序列化，原密文被保底写回
+        let reencoded = encode_api_key_with_preservation("", preserved.as_deref())
+            .expect("保底回写原密文不应失败");
+        assert_eq!(reencoded, raw_cipher);
+
+        // 用户显式写入新密钥并清空保底密文后，不再回写旧密文
+        let replaced = encode_api_key_with_preservation("sk-new-key", None)
+            .expect("新密钥加密不应失败");
+        assert_ne!(replaced, raw_cipher);
+        assert_eq!(decrypt_secret(&replaced), "sk-new-key");
     }
 }
