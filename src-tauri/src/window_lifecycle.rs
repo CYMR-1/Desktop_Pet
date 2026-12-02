@@ -184,6 +184,20 @@ fn focus_existing_chat_window(window: &WebviewWindow) -> Result<(), String> {
 }
 
 
+/// 固定的项目远程仓库地址（禁止接收外部任意 URL，杜绝命令行或协议注入）
+pub const PROJECT_REPOSITORY_URL: &str = "https://github.com/CYMR-1/Desktop_Pet";
+
+/// 在系统默认浏览器中安全打开项目远程仓库（仅允许 `settings` 窗口调用）
+#[tauri::command]
+pub(crate) fn open_project_repository(window: WebviewWindow) -> Result<(), String> {
+    ensure_window_label(&window, &["settings"])?;
+    std::process::Command::new("explorer")
+        .arg(PROJECT_REPOSITORY_URL)
+        .spawn()
+        .map_err(|err| format!("打开项目仓库失败: {err}"))?;
+    Ok(())
+}
+
 #[tauri::command]
 pub(crate) fn open_config_dir(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
     ensure_window_label(&window, &["settings"])?;

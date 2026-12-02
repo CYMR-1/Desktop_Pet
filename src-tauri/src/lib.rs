@@ -685,6 +685,7 @@ pub fn run() {
             settings_commands::set_auto_walk_enabled,
             settings_commands::set_current_pet,
             window_lifecycle::open_config_dir,
+            window_lifecycle::open_project_repository,
             window_lifecycle::open_settings_window,
             window_lifecycle::consume_pending_settings_section,
             window_lifecycle::close_settings_window,

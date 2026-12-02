@@ -35,6 +35,10 @@ pub struct ShortcutBindings {
     pub toggle_auto_walk: String,
     pub open_chat: String,
     pub open_settings: String,
+    /// 像素形态角色专属：切换像素形态
+    pub toggle_pixel_form: String,
+    /// 像素形态角色专属：切换像素飞行模式
+    pub toggle_pixel_flight: String,
 }
 
 impl Default for ShortcutBindings {
@@ -46,6 +50,8 @@ impl Default for ShortcutBindings {
             toggle_auto_walk: "Alt+Shift+W".to_string(),
             open_chat: "Alt+Shift+C".to_string(),
             open_settings: "Alt+Shift+S".to_string(),
+            toggle_pixel_form: "Alt+Shift+M".to_string(),
+            toggle_pixel_flight: "Alt+Shift+F".to_string(),
         }
     }
 }
@@ -399,6 +405,14 @@ impl AppSettings {
         self.shortcuts.bindings.open_chat = self.shortcuts.bindings.open_chat.trim().to_string();
         self.shortcuts.bindings.open_settings =
             self.shortcuts.bindings.open_settings.trim().to_string();
+        self.shortcuts.bindings.toggle_pixel_form =
+            self.shortcuts.bindings.toggle_pixel_form.trim().to_string();
+        self.shortcuts.bindings.toggle_pixel_flight = self
+            .shortcuts
+            .bindings
+            .toggle_pixel_flight
+            .trim()
+            .to_string();
 
         self.llm.base_url = self.llm.base_url.trim().to_string();
         self.llm.model = self.llm.model.trim().to_string();
@@ -916,6 +930,8 @@ mod tests {
                     toggle_auto_walk: " Alt+Shift+W ".to_string(),
                     open_chat: " Alt+Shift+C ".to_string(),
                     open_settings: " Alt+Shift+S ".to_string(),
+                    toggle_pixel_form: " Alt+Shift+M ".to_string(),
+                    toggle_pixel_flight: " Alt+Shift+F ".to_string(),
                 },
             },
             llm: LlmSettings {
@@ -947,6 +963,11 @@ mod tests {
         assert_eq!(sanitized.shortcuts.bindings.toggle_visibility, "Alt+Shift+H");
         assert_eq!(sanitized.shortcuts.bindings.toggle_passthrough, "Alt+Shift+P");
         assert_eq!(sanitized.shortcuts.bindings.toggle_always_on_top, "");
+        assert_eq!(sanitized.shortcuts.bindings.toggle_pixel_form, "Alt+Shift+M");
+        assert_eq!(
+            sanitized.shortcuts.bindings.toggle_pixel_flight,
+            "Alt+Shift+F"
+        );
         assert_eq!(sanitized.llm.base_url, "https://api.example.com/v1");
         assert_eq!(sanitized.llm.model, "gpt-4o-mini");
         assert_eq!(sanitized.llm.api_key, "sk-test");

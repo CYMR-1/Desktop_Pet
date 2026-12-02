@@ -111,6 +111,7 @@ where
         sanitized,
         scale_changed,
         shortcuts_changed,
+        pet_changed,
         game_compat_changed,
         public_settings,
     ) = {
@@ -142,6 +143,7 @@ where
 
         let llm_changed = sanitized.llm != prev_settings.llm;
         let shortcuts_changed = sanitized.shortcuts != prev_settings.shortcuts;
+        let pet_changed = sanitized.pet_id != prev_settings.pet_id;
         let game_compat_changed = sanitized.game_compat_mode != prev_settings.game_compat_mode
             || sanitized.game_compat_behavior != prev_settings.game_compat_behavior;
         let scale_changed = (prev_settings.scale - sanitized.scale).abs() > f64::EPSILON;
@@ -174,6 +176,7 @@ where
             sanitized,
             scale_changed,
             shortcuts_changed,
+            pet_changed,
             game_compat_changed,
             public_settings,
         )
@@ -242,7 +245,7 @@ where
         }
     }
 
-    if shortcuts_changed {
+    if shortcuts_changed || pet_changed {
         let effective_shortcuts = if is_latest {
             &sanitized.shortcuts
         } else {

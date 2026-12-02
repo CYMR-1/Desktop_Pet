@@ -51,43 +51,73 @@ struct ShortcutDiffPlan {
     statuses: Vec<ShortcutStatusItem>,
 }
 
-fn collect_shortcut_entries(settings: &ShortcutSettings) -> [(&'static str, String); 6] {
+/// 单条全局快捷键配置项及其可选的角色专属功能归属
+struct ShortcutEntry {
+    action: &'static str,
+    accelerator: String,
+    feature_id: Option<&'static str>,
+}
+
+fn collect_shortcut_entries(settings: &ShortcutSettings) -> [ShortcutEntry; 8] {
     [
-        (
-            "toggleVisibility",
-            settings.bindings.toggle_visibility.trim().to_string(),
-        ),
-        (
-            "togglePassthrough",
-            settings.bindings.toggle_passthrough.trim().to_string(),
-        ),
-        (
-            "toggleAlwaysOnTop",
-            settings.bindings.toggle_always_on_top.trim().to_string(),
-        ),
-        (
-            "toggleAutoWalk",
-            settings.bindings.toggle_auto_walk.trim().to_string(),
-        ),
-        ("openChat", settings.bindings.open_chat.trim().to_string()),
-        (
-            "openSettings",
-            settings.bindings.open_settings.trim().to_string(),
-        ),
+        ShortcutEntry {
+            action: "toggleVisibility",
+            accelerator: settings.bindings.toggle_visibility.trim().to_string(),
+            feature_id: None,
+        },
+        ShortcutEntry {
+            action: "togglePassthrough",
+            accelerator: settings.bindings.toggle_passthrough.trim().to_string(),
+            feature_id: None,
+        },
+        ShortcutEntry {
+            action: "toggleAlwaysOnTop",
+            accelerator: settings.bindings.toggle_always_on_top.trim().to_string(),
+            feature_id: None,
+        },
+        ShortcutEntry {
+            action: "toggleAutoWalk",
+            accelerator: settings.bindings.toggle_auto_walk.trim().to_string(),
+            feature_id: None,
+        },
+        ShortcutEntry {
+            action: "openChat",
+            accelerator: settings.bindings.open_chat.trim().to_string(),
+            feature_id: None,
+        },
+        ShortcutEntry {
+            action: "openSettings",
+            accelerator: settings.bindings.open_settings.trim().to_string(),
+            feature_id: None,
+        },
+        ShortcutEntry {
+            action: "togglePixelForm",
+            accelerator: settings.bindings.toggle_pixel_form.trim().to_string(),
+            feature_id: Some("pixel-form"),
+        },
+        ShortcutEntry {
+            action: "togglePixelFlight",
+            accelerator: settings.bindings.toggle_pixel_flight.trim().to_string(),
+            feature_id: Some("pixel-form"),
+        },
     ]
 }
 
-/// 预先评估各快捷键条目的解析结果、空串跳过与重复冲突检测
-fn plan_shortcut_registrations(settings: &ShortcutSettings, paused: bool) -> Vec<PlannedShortcut> {
+/// 预先评估各快捷键条目的解析结果、角色专属功能过滤、空串跳过与重复冲突检测
+fn plan_shortcut_registrations(
+    settings: &ShortcutSettings,
+    paused: bool,
+    active_pet_id: &str,
+) -> Vec<PlannedShortcut> {
     let entries = collect_shortcut_entries(settings);
     if paused || !settings.enabled {
         return entries
             .into_iter()
-            .map(|(action, accelerator)| PlannedShortcut {
-                action,
+            .map(|entry| PlannedShortcut {
+                action: entry.action,
                 status: ShortcutStatusItem {
-                    action: action.to_string(),
-                    accelerator,
+                    action: entry.action.to_string(),
+                    accelerator: entry.accelerator,
                     registered: false,
                     error: None,
                 },
@@ -99,12 +129,30 @@ fn plan_shortcut_registrations(settings: &ShortcutSettings, paused: bool) -> Vec
     let mut seen_ids: HashSet<u32> = HashSet::new();
     let mut planned = Vec::with_capacity(entries.len());
 
-    for (action, accelerator) in entries {
-        if accelerator.is_empty() {
+    for entry in entries {
+        // 当前角色未声明该专属功能时，跳过 OS 注册与冲突检测，但保留配置本身
+        if entry
+            .feature_id
+            .is_some_and(|fid| !crate::catalog::pet_declares_feature(active_pet_id, fid))
+        {
             planned.push(PlannedShortcut {
-                action,
+                action: entry.action,
                 status: ShortcutStatusItem {
-                    action: action.to_string(),
+                    action: entry.action.to_string(),
+                    accelerator: entry.accelerator,
+                    registered: false,
+                    error: None,
+                },
+                shortcut: None,
+            });
+            continue;
+        }
+
+        if entry.accelerator.is_empty() {
+            planned.push(PlannedShortcut {
+                action: entry.action,
+                status: ShortcutStatusItem {
+                    action: entry.action.to_string(),
                     accelerator: String::new(),
                     registered: false,
                     error: None,
@@ -114,15 +162,15 @@ fn plan_shortcut_registrations(settings: &ShortcutSettings, paused: bool) -> Vec
             continue;
         }
 
-        match accelerator.parse::<Shortcut>() {
+        match entry.accelerator.parse::<Shortcut>() {
             Ok(shortcut) => {
                 let id = shortcut.id();
                 if !seen_ids.insert(id) {
                     planned.push(PlannedShortcut {
-                        action,
+                        action: entry.action,
                         status: ShortcutStatusItem {
-                            action: action.to_string(),
-                            accelerator,
+                            action: entry.action.to_string(),
+                            accelerator: entry.accelerator,
                             registered: false,
                             error: Some("快捷键与其他操作冲突".to_string()),
                         },
@@ -130,10 +178,10 @@ fn plan_shortcut_registrations(settings: &ShortcutSettings, paused: bool) -> Vec
                     });
                 } else {
                     planned.push(PlannedShortcut {
-                        action,
+                        action: entry.action,
                         status: ShortcutStatusItem {
-                            action: action.to_string(),
-                            accelerator,
+                            action: entry.action.to_string(),
+                            accelerator: entry.accelerator,
                             registered: false,
                             error: None,
                         },
@@ -143,10 +191,10 @@ fn plan_shortcut_registrations(settings: &ShortcutSettings, paused: bool) -> Vec
             }
             Err(_) => {
                 planned.push(PlannedShortcut {
-                    action,
+                    action: entry.action,
                     status: ShortcutStatusItem {
-                        action: action.to_string(),
-                        accelerator,
+                        action: entry.action.to_string(),
+                        accelerator: entry.accelerator,
                         registered: false,
                         error: Some("快捷键格式无效".to_string()),
                     },
@@ -164,8 +212,9 @@ fn compute_shortcut_diff(
     prev_registered: &HashMap<&'static str, (Shortcut, String)>,
     settings: &ShortcutSettings,
     paused: bool,
+    active_pet_id: &str,
 ) -> ShortcutDiffPlan {
-    let planned = plan_shortcut_registrations(settings, paused);
+    let planned = plan_shortcut_registrations(settings, paused, active_pet_id);
     let mut target_by_action: HashMap<&'static str, Shortcut> = HashMap::new();
     for item in &planned {
         if let Some(shortcut) = item.shortcut {
@@ -287,16 +336,11 @@ fn sync_shortcuts_inner(
         (guard.paused, guard.registered_by_action.clone())
     };
 
-    let owned_latest;
-    let settings = match explicit_settings {
-        Some(cfg) => cfg,
-        None => {
-            owned_latest = app.state::<PetWindowState>().snapshot_settings().shortcuts;
-            &owned_latest
-        }
-    };
+    let snapshot = app.state::<PetWindowState>().snapshot_settings();
+    let active_pet_id = snapshot.pet_id;
+    let settings = explicit_settings.unwrap_or(&snapshot.shortcuts);
 
-    let diff = compute_shortcut_diff(&prev_registered, settings, paused);
+    let diff = compute_shortcut_diff(&prev_registered, settings, paused, &active_pet_id);
     let global_shortcut = app.global_shortcut();
 
     // 先注销变更、冲突或待停用的热键，释放系统占用的热键 ID
@@ -404,6 +448,18 @@ pub fn handle_shortcut_triggered(app: &AppHandle, shortcut: &Shortcut, state: Sh
                 let _ = create_or_focus_settings_window(app_clone, None);
             });
         }
+        "togglePixelForm" => {
+            let pet_id = app.state::<PetWindowState>().snapshot_settings().pet_id;
+            if crate::catalog::pet_declares_feature(&pet_id, "pixel-form") {
+                let _ = app.emit("pet:pixel-form-command", "toggleForm");
+            }
+        }
+        "togglePixelFlight" => {
+            let pet_id = app.state::<PetWindowState>().snapshot_settings().pet_id;
+            if crate::catalog::pet_declares_feature(&pet_id, "pixel-form") {
+                let _ = app.emit("pet:pixel-form-command", "toggleFlight");
+            }
+        }
         _ => {}
     }
 }
@@ -453,11 +509,13 @@ mod tests {
                 toggle_auto_walk: "   ".to_string(),
                 open_chat: "Alt+Shift+C".to_string(),
                 open_settings: "Alt+Shift+S".to_string(),
+                toggle_pixel_form: "Alt+Shift+M".to_string(),
+                toggle_pixel_flight: "Alt+Shift+F".to_string(),
             },
         };
 
-        let planned = plan_shortcut_registrations(&settings, false);
-        assert_eq!(planned.len(), 6);
+        let planned = plan_shortcut_registrations(&settings, false, "aemeath");
+        assert_eq!(planned.len(), 8);
 
         assert!(planned[0].shortcut.is_some());
         assert_eq!(planned[0].status.error, None);
@@ -480,6 +538,51 @@ mod tests {
 
         assert!(planned[4].shortcut.is_some());
         assert!(planned[5].shortcut.is_some());
+        assert!(planned[6].shortcut.is_some());
+        assert!(planned[7].shortcut.is_some());
+    }
+
+    #[test]
+    fn plan_shortcut_registrations_gates_pixel_form_shortcuts_by_active_pet() {
+        let settings = ShortcutSettings {
+            enabled: true,
+            bindings: ShortcutBindings {
+                toggle_visibility: "Alt+Shift+H".to_string(),
+                toggle_passthrough: "Alt+Shift+P".to_string(),
+                toggle_always_on_top: "Alt+Shift+T".to_string(),
+                toggle_auto_walk: "Alt+Shift+W".to_string(),
+                open_chat: "Alt+Shift+C".to_string(),
+                open_settings: "Alt+Shift+S".to_string(),
+                // 故意与 toggleVisibility 冲突，验证非专属角色不参与冲突检测
+                toggle_pixel_form: "Alt+Shift+H".to_string(),
+                toggle_pixel_flight: "Alt+Shift+F".to_string(),
+            },
+        };
+
+        // 爱弥斯声明了 pixel-form：规划 8 项并检测出 togglePixelForm 冲突
+        let aemeath_planned = plan_shortcut_registrations(&settings, false, "aemeath");
+        assert_eq!(aemeath_planned.len(), 8);
+        assert_eq!(aemeath_planned[6].action, "togglePixelForm");
+        assert!(aemeath_planned[6].shortcut.is_none());
+        assert_eq!(
+            aemeath_planned[6].status.error.as_deref(),
+            Some("快捷键与其他操作冲突")
+        );
+        assert_eq!(aemeath_planned[7].action, "togglePixelFlight");
+        assert!(aemeath_planned[7].shortcut.is_some());
+        assert_eq!(aemeath_planned[7].status.error, None);
+
+        // 胡桃未声明 pixel-form：跳过 2 项专属快捷键且不报冲突，保留配置字符串
+        let hutao_planned = plan_shortcut_registrations(&settings, false, "hutao");
+        assert_eq!(hutao_planned.len(), 8);
+        assert!(hutao_planned[0].shortcut.is_some());
+        for idx in [6, 7] {
+            assert!(hutao_planned[idx].shortcut.is_none());
+            assert!(!hutao_planned[idx].status.registered);
+            assert_eq!(hutao_planned[idx].status.error, None);
+        }
+        assert_eq!(hutao_planned[6].status.accelerator, "Alt+Shift+H");
+        assert_eq!(hutao_planned[7].status.accelerator, "Alt+Shift+F");
     }
 
     #[test]
@@ -507,10 +610,12 @@ mod tests {
                 toggle_auto_walk: "".to_string(),
                 open_chat: "Ctrl+Shift+C".to_string(), // 变更
                 open_settings: "".to_string(),         // 清空
+                toggle_pixel_form: "".to_string(),
+                toggle_pixel_flight: "".to_string(),
             },
         };
 
-        let diff = compute_shortcut_diff(&prev, &next, false);
+        let diff = compute_shortcut_diff(&prev, &next, false, "aemeath");
         assert!(diff.kept_actions.contains("toggleVisibility"));
         assert_eq!(diff.kept_actions.len(), 1);
         assert_eq!(diff.to_unregister.len(), 2);
@@ -518,11 +623,55 @@ mod tests {
         assert_eq!(diff.to_register[0].0, "openChat");
 
         // 暂停时应仅注销全部已注册项，不重新注册
-        let paused_diff = compute_shortcut_diff(&prev, &next, true);
+        let paused_diff = compute_shortcut_diff(&prev, &next, true, "aemeath");
         assert!(paused_diff.kept_actions.is_empty());
         assert_eq!(paused_diff.to_unregister.len(), 3);
         assert!(paused_diff.to_register.is_empty());
-        assert!(paused_diff.statuses.iter().all(|s| !s.registered && s.error.is_none()));
+        assert!(paused_diff
+            .statuses
+            .iter()
+            .all(|s| !s.registered && s.error.is_none()));
+    }
+
+    #[test]
+    fn compute_shortcut_diff_unregisters_pixel_form_shortcuts_when_switching_to_non_pixel_pet() {
+        let mut prev: HashMap<&'static str, (Shortcut, String)> = HashMap::new();
+        prev.insert(
+            "toggleVisibility",
+            ("Alt+Shift+H".parse().unwrap(), "Alt+Shift+H".to_string()),
+        );
+        prev.insert(
+            "togglePixelForm",
+            ("Alt+Shift+M".parse().unwrap(), "Alt+Shift+M".to_string()),
+        );
+        prev.insert(
+            "togglePixelFlight",
+            ("Alt+Shift+F".parse().unwrap(), "Alt+Shift+F".to_string()),
+        );
+
+        let settings = ShortcutSettings {
+            enabled: true,
+            bindings: ShortcutBindings {
+                toggle_visibility: "Alt+Shift+H".to_string(),
+                toggle_passthrough: "".to_string(),
+                toggle_always_on_top: "".to_string(),
+                toggle_auto_walk: "".to_string(),
+                open_chat: "".to_string(),
+                open_settings: "".to_string(),
+                toggle_pixel_form: "Alt+Shift+M".to_string(),
+                toggle_pixel_flight: "Alt+Shift+F".to_string(),
+            },
+        };
+
+        // 从爱弥斯切到胡桃时，通用快捷键保留，两条像素专属快捷键被纳入注销清单
+        let diff = compute_shortcut_diff(&prev, &settings, false, "hutao");
+        assert!(diff.kept_actions.contains("toggleVisibility"));
+        assert_eq!(diff.kept_actions.len(), 1);
+        assert_eq!(diff.to_unregister.len(), 2);
+        let unreg_actions: Vec<&str> = diff.to_unregister.iter().map(|(a, _)| *a).collect();
+        assert!(unreg_actions.contains(&"togglePixelForm"));
+        assert!(unreg_actions.contains(&"togglePixelFlight"));
+        assert!(diff.to_register.is_empty());
     }
 
     #[test]
@@ -540,10 +689,12 @@ mod tests {
                 toggle_auto_walk: "".to_string(),
                 open_chat: "".to_string(),
                 open_settings: "".to_string(),
+                toggle_pixel_form: "".to_string(),
+                toggle_pixel_flight: "".to_string(),
             },
         };
 
-        let diff = compute_shortcut_diff(&prev, &next, false);
+        let diff = compute_shortcut_diff(&prev, &next, false, "hutao");
         let mut unregister_errors = HashMap::new();
         unregister_errors.insert("openChat", "注销旧快捷键失败: OS busy".to_string());
 
