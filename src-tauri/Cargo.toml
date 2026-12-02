@@ -1,6 +1,6 @@
 [package]
 name = "desktop-pet"
-version = "0.13.0"
+version = "0.14.0"
 description = "基于 Tauri 2 的 Windows 轻量级桌面宠物应用"
 authors = ["CYMR-1"]
 edition = "2021"

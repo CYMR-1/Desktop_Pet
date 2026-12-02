@@ -390,7 +390,7 @@ export function SettingsWindow() {
   const [pixelRuntimeState, setPixelRuntimeState] = useState<PixelFormRuntimeState | null>(null);
   const [loadWarning, setLoadWarning] = useState<string | null>(null);
 
-  const [appVersion, setAppVersion] = useState("0.13.0");
+  const [appVersion, setAppVersion] = useState("0.14.0");
   const [configPath, setConfigPath] = useState("");
   const [copiedPath, setCopiedPath] = useState(false);
   const [confirmingReset, setConfirmingReset] = useState(false);
