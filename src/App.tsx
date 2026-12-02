@@ -123,7 +123,6 @@ import {
   LONG_PRESS_DURATION_MS,
   MAX_DOUBLE_CLICK_MS,
   MIN_DOUBLE_CLICK_MS,
-  TEMP_PIXEL_MANUAL_CONTROLS,
   WALK_POSITION_PERSIST_INTERVAL_MS,
   WALK_STEP_CONFIG,
 } from "./core/petTiming";
@@ -228,6 +227,13 @@ export function App() {
    * 表现为「菜单压住角色或被裁切」且无法自愈。异步回调只允许按这个**最新意图**收尾。
    */
   const menuOpenDesiredRef = useRef(false);
+  /**
+   * 正在进行中的「气泡聊天展开/收起」后端同步 Promise
+   *
+   * 气泡聊天展开时直接右键宠物会同时触发收起气泡与展开菜单；菜单侧先等待气泡收起完成
+   * 再查询摆放预案与扩窗，避免两次 resize 并发或读到旧的 nominalWidth（280 而非 260）。
+   */
+  const pendingBubbleSyncRef = useRef<Promise<void> | null>(null);
 
   /**
    * 把「右键菜单让位规则」写入舞台内联样式
@@ -332,10 +338,8 @@ export function App() {
     sayLine,
     sayAmbientLine,
     finishMicroAction,
-    requestFormSwitch,
     beginFormTransition,
     finishFormTransition,
-    startFlying,
     stopFlying,
   } = usePetStateMachine({
     initialPetId: DEFAULT_APP_SETTINGS.petId,
@@ -1250,23 +1254,31 @@ export function App() {
     let rafId: number | null = null;
     let fallbackTimer: number | null = null;
 
-    void setBubbleChatOpenRemote(bubbleChatOpen).finally(() => {
-      if (cancelled) {
-        return;
-      }
-      rafId = window.requestAnimationFrame(() => {
-        rafId = null;
-        if (!cancelled) {
-          syncInteractiveRects();
+    const syncPromise = setBubbleChatOpenRemote(bubbleChatOpen)
+      .catch(() => {
+        // 同步失败时仍走兜底热区重算，不阻断后续右键菜单串行等待
+      })
+      .finally(() => {
+        if (pendingBubbleSyncRef.current === syncPromise) {
+          pendingBubbleSyncRef.current = null;
         }
+        if (cancelled) {
+          return;
+        }
+        rafId = window.requestAnimationFrame(() => {
+          rafId = null;
+          if (!cancelled) {
+            syncInteractiveRects();
+          }
+        });
+        fallbackTimer = window.setTimeout(() => {
+          fallbackTimer = null;
+          if (!cancelled) {
+            syncInteractiveRects();
+          }
+        }, 80);
       });
-      fallbackTimer = window.setTimeout(() => {
-        fallbackTimer = null;
-        if (!cancelled) {
-          syncInteractiveRects();
-        }
-      }, 80);
-    });
+    pendingBubbleSyncRef.current = syncPromise;
 
     return () => {
       cancelled = true;
@@ -1860,6 +1872,14 @@ export function App() {
     // 4) 最后渲染菜单（此时净空已经存在，菜单不会先出现再跳位或被裁切）。
     void (async () => {
       try {
+        // 若气泡聊天刚刚触发收起，先等后端把窗口缩回常态宽度再查预案与展开菜单，避免竞态
+        const pendingBubbleSync = pendingBubbleSyncRef.current;
+        if (pendingBubbleSync) {
+          await pendingBubbleSync;
+          if (disposed || !menuOpenDesiredRef.current) {
+            return;
+          }
+        }
         const placement = await getContextMenuPlacement();
         if (disposed || !menuOpenDesiredRef.current) {
           return;
@@ -2196,36 +2216,6 @@ export function App() {
       setAutoWalkEnabled(!next);
     });
   };
-
-  /**
-   * 人工测试入口：切换形态
-   *
-   * 只做「请求」：真正开始播放过渡前会先停掉漫步 / 贴边（见 handleFormSwitchRequest），
-   * 重复点击由状态机的过渡阶段与令牌挡住。
-   */
-  const handleManualSwitchForm = useCallback(
-    (target: PetForm) => {
-      if (!profile.supportsPixelForm) {
-        return;
-      }
-      requestFormSwitch(target);
-    },
-    [profile.supportsPixelForm, requestFormSwitch]
-  );
-
-  /** 人工测试入口：开始 / 停止飞行（停止后回到像素待机） */
-  const handleManualToggleFlight = useCallback(() => {
-    if (stateRef.current === "pixelFly") {
-      stopFlying();
-      if (rememberPositionRef.current) {
-        void saveCurrentPetPosition().catch(() => {
-          // 落盘失败不影响后续操作
-        });
-      }
-      return;
-    }
-    startFlying();
-  }, [startFlying, stopFlying]);
 
   /** 命令失败时用台词气泡提示，避免「点了没反应」的静默失败 */
   const notifyCommandFailure = (action: string, error: unknown) => {
@@ -2672,12 +2662,6 @@ export function App() {
         lockPosition={lockPosition}
         autoWalkEnabled={autoWalkEnabled}
         llmEnabled={llmEnabled}
-        showPixelFormControls={TEMP_PIXEL_MANUAL_CONTROLS}
-        supportsPixelForm={profile.supportsPixelForm}
-        pixelForm={form}
-        pixelFlying={state === "pixelFly"}
-        onSwitchForm={handleManualSwitchForm}
-        onToggleFlight={handleManualToggleFlight}
         onSwitchPet={handleSwitchPet}
         onToggleAlwaysOnTop={handleToggleAlwaysOnTop}
         onTogglePassthrough={handleTogglePassthrough}

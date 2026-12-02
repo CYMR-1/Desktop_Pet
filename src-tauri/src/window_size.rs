@@ -12,14 +12,18 @@ use crate::game_compat;
 use crate::window_math::{compute_menu_resize_position, MenuPanelSide};
 use crate::{
     clamp_window_position_inner, pos_trace, PetWindowState, BASE_WINDOW_HEIGHT, BASE_WINDOW_WIDTH,
-    BUBBLE_CHAT_EXTRA_HEIGHT, BUBBLE_CHAT_MIN_WIDTH, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH,
+    BUBBLE_CHAT_EXTRA_HEIGHT, BUBBLE_CHAT_MIN_HEIGHT, BUBBLE_CHAT_MIN_WIDTH, MIN_WINDOW_HEIGHT,
+    MIN_WINDOW_WIDTH,
 };
 /// 计算主窗口在不同缩放、气泡聊天与右键菜单展开状态下的逻辑尺寸
+///
+/// 菜单面板只在水平方向为角色旁边腾出净空，**绝不改变窗口高度**：
+/// 常态最小高度（`MIN_WINDOW_HEIGHT`）已足够容纳完整主菜单；若展开/收起菜单时改动高度，
+/// Win32 向上移动窗口顶边与 WebView2 异步重排之间会出现 1~3 帧空窗，导致角色上下闪烁。
 pub fn compute_main_window_logical_size(
     scale: f64,
     bubble_chat_open: bool,
     menu_panel_width: f64,
-    menu_min_height: f64,
 ) -> (f64, f64) {
     let normal_w = (BASE_WINDOW_WIDTH * scale).round().max(MIN_WINDOW_WIDTH);
     let normal_h = (BASE_WINDOW_HEIGHT * scale).round().max(MIN_WINDOW_HEIGHT);
@@ -27,15 +31,15 @@ pub fn compute_main_window_logical_size(
     let mut height = normal_h;
     if bubble_chat_open {
         width = width.max(BUBBLE_CHAT_MIN_WIDTH);
-        height += BUBBLE_CHAT_EXTRA_HEIGHT;
+        // 气泡聊天高度基于基础缩放高度叠加，并维持既有最小高度下限（440px），
+        // 避免常态最小高度提升到 404px 后把气泡窗口异常撑大。
+        let bubble_h = ((BASE_WINDOW_HEIGHT * scale).round() + BUBBLE_CHAT_EXTRA_HEIGHT)
+            .max(BUBBLE_CHAT_MIN_HEIGHT);
+        height = height.max(bubble_h);
     }
     if menu_panel_width > 0.0 {
-        // 菜单面板是角色旁边的专属净空：只加宽，不挤压原有角色区域；
-        // 高度按「屏幕上方可用空间」补到菜单能完整显示为止（放不下时菜单退化为滚动）。
+        // 菜单面板是角色旁边的专属净空：只加宽，不挤压原有角色区域，也不改动窗口高度
         width += menu_panel_width;
-        if menu_min_height > 0.0 {
-            height = height.max(menu_min_height);
-        }
     }
     (width, height)
 }
@@ -49,20 +53,16 @@ pub fn compute_main_window_logical_size(
 /// 否则前端会按错误的布局重排，留下「让位内边距与真实窗口尺寸不一致」的错位。
 pub(crate) fn apply_main_window_scale(window: &WebviewWindow, scale: f64, bubble_chat_open: bool) -> bool {
     let state = window.state::<PetWindowState>();
-    let (menu_panel_side, menu_panel_width, menu_min_height) = {
+    let (menu_panel_side, menu_panel_width) = {
         let guard = match state.inner.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        (
-            guard.menu_panel_side,
-            guard.menu_panel_width,
-            guard.menu_panel_min_height,
-        )
+        (guard.menu_panel_side, guard.menu_panel_width)
     };
 
     let (width, height) =
-        compute_main_window_logical_size(scale, bubble_chat_open, menu_panel_width, menu_min_height);
+        compute_main_window_logical_size(scale, bubble_chat_open, menu_panel_width);
 
     // 菜单净空路径（含收起）优先走「位置 + 尺寸」一次性下发：
     // 分两笔写会留下一帧中间态，表现为角色在开/关菜单瞬间左右闪一下。

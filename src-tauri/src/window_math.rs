@@ -504,6 +504,33 @@ mod tests {
     }
 
     #[test]
+    fn menu_horizontal_only_resize_keeps_vertical_origin_unchanged() {
+        // 常态窗口高度已覆盖右键主菜单（404px）：仅横向扩宽/收起时 y 必须严格不动
+        let normal = (260u32, 404u32);
+        let expanded = (452u32, 404u32);
+
+        // 右侧展开与收起：左上角坐标完全不动
+        assert_eq!(
+            compute_menu_resize_position(1000, 620, normal, expanded, MenuPanelSide::Right),
+            (1000, 620)
+        );
+        assert_eq!(
+            compute_menu_resize_position(1000, 620, expanded, normal, MenuPanelSide::Right),
+            (1000, 620)
+        );
+
+        // 左侧展开与收起：仅 x 平移面板宽度，y 始终不变
+        assert_eq!(
+            compute_menu_resize_position(1000, 620, normal, expanded, MenuPanelSide::Left),
+            (1000 - 192, 620)
+        );
+        assert_eq!(
+            compute_menu_resize_position(808, 620, expanded, normal, MenuPanelSide::Left),
+            (1000, 620)
+        );
+    }
+
+    #[test]
     fn visual_correction_is_zero_when_content_inside() {
         let area = PhysicalBounds {
             x: 0,

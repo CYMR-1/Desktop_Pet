@@ -63,13 +63,15 @@ use window_math::{
 pub(crate) const BASE_WINDOW_WIDTH: f64 = 260.0;
 pub(crate) const BASE_WINDOW_HEIGHT: f64 = 290.0;
 pub(crate) const MIN_WINDOW_WIDTH: f64 = 220.0;
-pub(crate) const MIN_WINDOW_HEIGHT: f64 = 330.0;
+/// 主窗口逻辑最小高度（逻辑像素）：常态直接覆盖完整右键主菜单（约 384px + 上下 16px 边距 + 跨 DPI 余量），
+/// 使展开/收起右键菜单时**完全不改变窗口高度与纵坐标**，根除 Win32 向上扩窗与 WebView2 异步重排之间的上下闪烁
+pub(crate) const MIN_WINDOW_HEIGHT: f64 = 404.0;
 pub(crate) const BUBBLE_CHAT_MIN_WIDTH: f64 = 280.0;
+/// 气泡聊天展开时的最小窗口高度（逻辑像素）：低缩放下维持既有 440px，不因常态最小高度提升而异常撑大
+pub(crate) const BUBBLE_CHAT_MIN_HEIGHT: f64 = 440.0;
 pub(crate) const BUBBLE_CHAT_EXTRA_HEIGHT: f64 = 110.0;
 /// 右键菜单展开时在角色旁边新增的横向净空（逻辑像素）：菜单本体 192 宽 + 两侧留白
 pub(crate) const MENU_PANEL_WIDTH: f64 = 192.0;
-/// 右键菜单展开时的最小窗口高度（逻辑像素）：让主菜单不需要滚动即可完整显示
-pub(crate) const MENU_PANEL_MIN_HEIGHT: f64 = 392.0;
 /// 判断某一侧是否「放得下面板」时预留的安全边距（逻辑像素）
 pub(crate) const MENU_PANEL_EDGE_MARGIN: f64 = 10.0;
 
@@ -145,8 +147,6 @@ pub(crate) struct PetWindowInner {
     pub(crate) menu_panel_side: MenuPanelSide,
     /// 为右键菜单额外展开的横向净空（逻辑像素，未展开时为 0）
     pub(crate) menu_panel_width: f64,
-    /// 菜单展开时的窗口高度下限（逻辑像素，按屏幕上方可用空间上限收窄；未展开时为 0）
-    pub(crate) menu_panel_min_height: f64,
     pub(crate) bubble_chat_open: bool,
     pub(crate) last_cursor_ignored: Option<bool>,
     pub(crate) game_fullscreen_active: bool,
@@ -183,7 +183,6 @@ impl PetWindowState {
                 menu_open: false,
                 menu_panel_side: MenuPanelSide::None,
                 menu_panel_width: 0.0,
-                menu_panel_min_height: 0.0,
                 bubble_chat_open: false,
                 last_cursor_ignored: None,
                 game_fullscreen_active: false,
@@ -695,12 +694,12 @@ pub fn run() {
 mod tests {
     use super::{
         compute_main_window_logical_size, normalize_settings_section,
-        resolve_settings_section_for_pet, PetWindowState, MENU_PANEL_MIN_HEIGHT, MENU_PANEL_WIDTH,
+        resolve_settings_section_for_pet, PetWindowState, MENU_PANEL_WIDTH, MIN_WINDOW_HEIGHT,
     };
     use crate::catalog;
     use crate::settings::AppSettings;
     use crate::settings_commit::commit_autostart_then_save;
-    use crate::window_math::InteractiveRect;
+    use crate::window_math::{compute_menu_resize_position, InteractiveRect, MenuPanelSide};
     use std::sync::Arc;
 
     #[test]
@@ -819,45 +818,70 @@ mod tests {
     #[test]
     fn compute_main_window_logical_size_expands_only_for_bubble_chat_and_menu_panel() {
         assert_eq!(
-            compute_main_window_logical_size(1.0, false, 0.0, 0.0),
-            (260.0, 330.0)
+            compute_main_window_logical_size(1.0, false, 0.0),
+            (260.0, MIN_WINDOW_HEIGHT)
         );
         assert_eq!(
-            compute_main_window_logical_size(1.0, true, 0.0, 0.0),
+            compute_main_window_logical_size(1.0, true, 0.0),
             (280.0, 440.0)
         );
         assert_eq!(
-            compute_main_window_logical_size(0.5, false, 0.0, 0.0),
-            (220.0, 330.0)
+            compute_main_window_logical_size(0.5, false, 0.0),
+            (220.0, MIN_WINDOW_HEIGHT)
         );
         assert_eq!(
-            compute_main_window_logical_size(0.5, true, 0.0, 0.0),
+            compute_main_window_logical_size(0.5, true, 0.0),
             (280.0, 440.0)
         );
         assert_eq!(
-            compute_main_window_logical_size(1.5, false, 0.0, 0.0),
+            compute_main_window_logical_size(1.5, false, 0.0),
             (390.0, 435.0)
         );
         assert_eq!(
-            compute_main_window_logical_size(1.5, true, 0.0, 0.0),
+            compute_main_window_logical_size(1.5, true, 0.0),
             (390.0, 545.0)
         );
 
-        // 菜单面板：只加宽角色旁边的净空，并把高度补到菜单能完整显示的下限
+        // 菜单面板：只加宽角色旁边的净空，窗口高度严格保持不变
         assert_eq!(
-            compute_main_window_logical_size(1.0, false, MENU_PANEL_WIDTH, MENU_PANEL_MIN_HEIGHT),
-            (260.0 + MENU_PANEL_WIDTH, MENU_PANEL_MIN_HEIGHT)
+            compute_main_window_logical_size(1.0, false, MENU_PANEL_WIDTH),
+            (260.0 + MENU_PANEL_WIDTH, MIN_WINDOW_HEIGHT)
         );
-        // 高缩放时窗口本来就比菜单下限高：不额外增高
         assert_eq!(
-            compute_main_window_logical_size(1.5, false, MENU_PANEL_WIDTH, MENU_PANEL_MIN_HEIGHT),
+            compute_main_window_logical_size(1.5, false, MENU_PANEL_WIDTH),
             (390.0 + MENU_PANEL_WIDTH, 435.0)
         );
-        // 屏幕上方空间不足时按可用高度收窄（菜单退化为滚动，角色不被顶出屏幕）
-        assert_eq!(
-            compute_main_window_logical_size(1.0, false, MENU_PANEL_WIDTH, 350.0),
-            (260.0 + MENU_PANEL_WIDTH, 350.0)
-        );
+    }
+
+    #[test]
+    fn context_menu_open_never_changes_window_height_across_all_scales() {
+        // 覆盖 20%–180% 全缩放区间与气泡开/关状态：展开右键菜单绝不改变高度或纵坐标
+        for scale in [0.2, 0.5, 0.8, 1.0, 1.2, 1.35, 1.4, 1.5, 1.8] {
+            for bubble_open in [false, true] {
+                let (w_closed, h_closed) = compute_main_window_logical_size(scale, bubble_open, 0.0);
+                let (w_open, h_open) =
+                    compute_main_window_logical_size(scale, bubble_open, MENU_PANEL_WIDTH);
+
+                assert_eq!(w_open, w_closed + MENU_PANEL_WIDTH);
+                assert_eq!(h_open, h_closed, "scale={scale}, bubble_open={bubble_open}");
+                assert!(h_closed >= 404.0);
+
+                // 物理尺寸换算后，无论在右侧还是左侧展开/收起，窗口顶边 y 都必须恒等
+                let normal_px = ((w_closed * 1.5).round() as u32, (h_closed * 1.5).round() as u32);
+                let expanded_px = ((w_open * 1.5).round() as u32, (h_open * 1.5).round() as u32);
+
+                let (rx, ry) =
+                    compute_menu_resize_position(1000, 600, normal_px, expanded_px, MenuPanelSide::Right);
+                assert_eq!((rx, ry), (1000, 600));
+                let (lx, ly) =
+                    compute_menu_resize_position(1000, 600, normal_px, expanded_px, MenuPanelSide::Left);
+                assert_eq!(ly, 600);
+                assert_eq!(
+                    compute_menu_resize_position(lx, ly, expanded_px, normal_px, MenuPanelSide::Left),
+                    (1000, 600)
+                );
+            }
+        }
     }
 
     #[test]

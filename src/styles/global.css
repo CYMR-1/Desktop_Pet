@@ -330,6 +330,8 @@ html[data-window="pet"] .speech-bubble-capsule-actions {
   --gaze-x: 0;
   --gaze-y: 0;
   position: relative;
+  /* 防止长台词气泡在纵向 flex 舞台里压缩宠物热区，引发窗口重排时宠物上下弹跳 */
+  flex-shrink: 0;
   pointer-events: auto;
   width: calc(186px * var(--pet-scale, 1));
   height: calc(196px * var(--pet-scale, 1));

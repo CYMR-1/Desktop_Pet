@@ -65,6 +65,69 @@ pub(crate) fn mapping_window_position(mapping: &VisualMapping, visual_x: i32, vi
     (inner_x - mapping.offset_x, inner_y - mapping.offset_y)
 }
 
+/// 根据内容并集 / 角色轮廓 / 客户区物理尺寸解析用于夹紧的屏幕物理矩形
+///
+/// 关键约束：`inner_size` 已经是显示器物理像素，回退到整窗夹紧时绝不能再乘一次 DPI，
+/// 否则在 125%–200% 高 DPI 下参考矩形会被双重放大，误把靠近底边的宠物猛拽向上。
+pub(crate) fn resolve_clamp_visual_bounds(
+    outer_pos: (i32, i32),
+    inner_pos: (i32, i32),
+    inner_size: (u32, u32),
+    safe_scale: f64,
+    content_bounds: Option<InteractiveRect>,
+    visual_bounds: Option<InteractiveRect>,
+) -> (PhysicalBounds, InteractiveRect, &'static str) {
+    let scale = if safe_scale.is_finite() && safe_scale > 0.0 {
+        safe_scale
+    } else {
+        1.0
+    };
+    let (reference, reference_kind, visual) = match (content_bounds, visual_bounds) {
+        (Some(bounds), _) => {
+            let physical = logical_rect_to_physical_bounds(outer_pos, inner_pos, scale, &bounds);
+            (bounds, "content", physical)
+        }
+        (None, Some(bounds)) => {
+            let physical = logical_rect_to_physical_bounds(outer_pos, inner_pos, scale, &bounds);
+            (bounds, "visual", physical)
+        }
+        (None, None) => {
+            // `inner_size` 本身即物理像素：物理边界直接取实测值，日志逻辑尺寸按 DPI 反推
+            let logical_fallback = InteractiveRect {
+                x: 0.0,
+                y: 0.0,
+                width: f64::from(inner_size.0) / scale,
+                height: f64::from(inner_size.1) / scale,
+            };
+            let physical_fallback = PhysicalBounds {
+                x: inner_pos.0,
+                y: inner_pos.1,
+                width: inner_size.0.max(1),
+                height: inner_size.1.max(1),
+            };
+            (logical_fallback, "window", physical_fallback)
+        }
+    };
+    (visual, reference, reference_kind)
+}
+
+/// 把客户区内的逻辑矩形换算成屏幕坐标系下的物理边界（由同一次 inner/outer 读数推出）
+fn logical_rect_to_physical_bounds(
+    outer_pos: (i32, i32),
+    inner_pos: (i32, i32),
+    safe_scale: f64,
+    reference: &InteractiveRect,
+) -> PhysicalBounds {
+    let offset_x = f64::from(inner_pos.0 - outer_pos.0) + reference.x * safe_scale;
+    let offset_y = f64::from(inner_pos.1 - outer_pos.1) + reference.y * safe_scale;
+    PhysicalBounds {
+        x: (f64::from(outer_pos.0) + offset_x).round() as i32,
+        y: (f64::from(outer_pos.1) + offset_y).round() as i32,
+        width: (reference.width * safe_scale).round().max(1.0) as u32,
+        height: (reference.height * safe_scale).round().max(1.0) as u32,
+    }
+}
+
 /// 内部夹紧主窗口位置到当前显示器工作区内部
 ///
 /// 设计约束（位置自移动防护）：
@@ -107,30 +170,15 @@ pub(crate) fn clamp_window_position_inner(window: &WebviewWindow) -> Result<(), 
     let content_bounds = state.snapshot_content_bounds(layout_key);
     let visual_bounds = state.snapshot_visual_bounds(layout_key);
 
-    // 夹紧基准：优先用可见内容并集，其次角色轮廓，最后才退到整个客户区
-    let (reference, reference_kind) = match (content_bounds, visual_bounds) {
-        (Some(bounds), _) => (bounds, "content"),
-        (None, Some(bounds)) => (bounds, "visual"),
-        (None, None) => (
-            InteractiveRect {
-                x: 0.0,
-                y: 0.0,
-                width: f64::from(inner_size.width),
-                height: f64::from(inner_size.height),
-            },
-            "window",
-        ),
-    };
-
-    // 参考矩形在屏幕坐标系下的物理位置（由同一次 inner/outer 读数推出）
-    let offset_x = f64::from(inner_pos.x - pos.x) + reference.x * safe_scale;
-    let offset_y = f64::from(inner_pos.y - pos.y) + reference.y * safe_scale;
-    let visual = PhysicalBounds {
-        x: (f64::from(pos.x) + offset_x).round() as i32,
-        y: (f64::from(pos.y) + offset_y).round() as i32,
-        width: (reference.width * safe_scale).round().max(1.0) as u32,
-        height: (reference.height * safe_scale).round().max(1.0) as u32,
-    };
+    // 夹紧基准：优先用可见内容并集，其次角色轮廓，最后才退到整个客户区（避免高 DPI 双重缩放）
+    let (visual, reference, reference_kind) = resolve_clamp_visual_bounds(
+        (pos.x, pos.y),
+        (inner_pos.x, inner_pos.y),
+        (inner_size.width, inner_size.height),
+        safe_scale,
+        content_bounds,
+        visual_bounds,
+    );
 
     let (correction_x, correction_y) = visual_correction_to_work_area(visual, area_bounds);
     let target = (pos.x + correction_x, pos.y + correction_y);
@@ -205,4 +253,76 @@ pub(crate) fn clamp_window_position_inner(window: &WebviewWindow) -> Result<(), 
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_clamp_visual_bounds;
+    use crate::window_math::{visual_correction_to_work_area, InteractiveRect, PhysicalBounds};
+
+    #[test]
+    fn window_fallback_does_not_double_scale_on_high_dpi() {
+        // 逻辑 260×404 窗口在 1.5x 与 2.0x DPI 下的物理客户区尺寸
+        for (dpi, inner_size) in [(1.0, (260u32, 404u32)), (1.5, (390, 606)), (2.0, (520, 808))] {
+            // 窗口底部正好贴住 1440px 高工作区下边缘
+            let area = PhysicalBounds {
+                x: 0,
+                y: 0,
+                width: 2560,
+                height: 1440,
+            };
+            let pos_y = area.height as i32 - inner_size.1 as i32;
+            let (visual, logical_ref, kind) = resolve_clamp_visual_bounds(
+                (1000, pos_y),
+                (1000, pos_y),
+                inner_size,
+                dpi,
+                None,
+                None,
+            );
+            assert_eq!(kind, "window");
+            // 物理尺寸必须等于真实客户区，不得再次乘以 DPI
+            assert_eq!(
+                visual,
+                PhysicalBounds {
+                    x: 1000,
+                    y: pos_y,
+                    width: inner_size.0,
+                    height: inner_size.1,
+                }
+            );
+            assert!((logical_ref.width - 260.0).abs() < 0.01);
+            assert!((logical_ref.height - 404.0).abs() < 0.01);
+            // 贴在底边工作区内时修正量必须严格为 0，绝不能把宠物往上拽
+            assert_eq!(visual_correction_to_work_area(visual, area), (0, 0));
+        }
+    }
+
+    #[test]
+    fn content_and_visual_bounds_scale_from_logical_to_physical() {
+        let content = InteractiveRect {
+            x: 20.0,
+            y: 100.0,
+            width: 180.0,
+            height: 200.0,
+        };
+        let (visual, _, kind) = resolve_clamp_visual_bounds(
+            (500, 300),
+            (500, 300),
+            (390, 606),
+            1.5,
+            Some(content),
+            None,
+        );
+        assert_eq!(kind, "content");
+        assert_eq!(
+            visual,
+            PhysicalBounds {
+                x: 530,
+                y: 450,
+                width: 270,
+                height: 300,
+            }
+        );
+    }
 }
