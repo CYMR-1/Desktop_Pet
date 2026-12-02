@@ -6,7 +6,7 @@ import {
   getPetProfile,
   getPetsByCategory,
 } from "../core/petRegistry";
-import type { PetCategoryId, PetForm, PetId } from "../core/types";
+import type { PetCategoryId, PetId } from "../core/types";
 
 interface PetContextMenuProps {
   open: boolean;
@@ -24,16 +24,6 @@ interface PetContextMenuProps {
   lockPosition: boolean;
   autoWalkEnabled: boolean;
   llmEnabled: boolean;
-  /** 是否显示像素形态的人工测试项（临时开关，人工验收后关闭） */
-  showPixelFormControls?: boolean;
-  /** 当前角色是否支持像素形态（决定是否出现形态相关菜单项） */
-  supportsPixelForm?: boolean;
-  /** 当前形态 */
-  pixelForm?: PetForm;
-  /** 是否正在飞行 */
-  pixelFlying?: boolean;
-  onSwitchForm?: (target: PetForm) => void;
-  onToggleFlight?: () => void;
   onSwitchPet: (petId: PetId) => void;
   onToggleAlwaysOnTop: () => void;
   onTogglePassthrough: () => void;
@@ -94,12 +84,6 @@ export const PetContextMenu = forwardRef<HTMLDivElement, PetContextMenuProps>(
       lockPosition,
       autoWalkEnabled,
       llmEnabled,
-      showPixelFormControls = false,
-      supportsPixelForm = false,
-      pixelForm = "human",
-      pixelFlying = false,
-      onSwitchForm,
-      onToggleFlight,
       onSwitchPet,
       onToggleAlwaysOnTop,
       onTogglePassthrough,
@@ -329,53 +313,6 @@ export const PetContextMenu = forwardRef<HTMLDivElement, PetContextMenuProps>(
               <span>自主漫步</span>
               <span className="context-menu-badge">{autoWalkEnabled ? "开" : "关"}</span>
             </button>
-
-            {/* 像素形态的人工测试项（临时）：验收完成后把 TEMP_PIXEL_MANUAL_CONTROLS 关掉即可 */}
-            {showPixelFormControls && supportsPixelForm && pixelForm === "human" && (
-              <button
-                type="button"
-                className="context-menu-item"
-                onClick={() => {
-                  onSwitchForm?.("pixel");
-                  onClose();
-                }}
-                role="menuitem"
-              >
-                <span>切换为像素形态</span>
-                <span className="context-menu-badge">测试</span>
-              </button>
-            )}
-
-            {showPixelFormControls && supportsPixelForm && pixelForm === "pixel" && (
-              <>
-                <button
-                  type="button"
-                  className="context-menu-item"
-                  onClick={() => {
-                    onToggleFlight?.();
-                    onClose();
-                  }}
-                  role="menuitemcheckbox"
-                  aria-checked={pixelFlying}
-                >
-                  <span>{pixelFlying ? "停止飞行" : "开始飞行"}</span>
-                  <span className="context-menu-badge">测试</span>
-                </button>
-
-                <button
-                  type="button"
-                  className="context-menu-item"
-                  onClick={() => {
-                    onSwitchForm?.("human");
-                    onClose();
-                  }}
-                  role="menuitem"
-                >
-                  <span>恢复人形</span>
-                  <span className="context-menu-badge">测试</span>
-                </button>
-              </>
-            )}
 
             <button
               type="button"

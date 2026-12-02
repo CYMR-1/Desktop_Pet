@@ -123,7 +123,6 @@ import {
   LONG_PRESS_DURATION_MS,
   MAX_DOUBLE_CLICK_MS,
   MIN_DOUBLE_CLICK_MS,
-  TEMP_PIXEL_MANUAL_CONTROLS,
   WALK_POSITION_PERSIST_INTERVAL_MS,
   WALK_STEP_CONFIG,
 } from "./core/petTiming";
@@ -331,10 +330,8 @@ export function App() {
     wakeUp,
     sayLine,
     sayAmbientLine,
-    requestFormSwitch,
     beginFormTransition,
     finishFormTransition,
-    startFlying,
     stopFlying,
   } = usePetStateMachine({
     initialPetId: DEFAULT_APP_SETTINGS.petId,
@@ -2196,36 +2193,6 @@ export function App() {
     });
   };
 
-  /**
-   * 人工测试入口：切换形态
-   *
-   * 只做「请求」：真正开始播放过渡前会先停掉漫步 / 贴边（见 handleFormSwitchRequest），
-   * 重复点击由状态机的过渡阶段与令牌挡住。
-   */
-  const handleManualSwitchForm = useCallback(
-    (target: PetForm) => {
-      if (!profile.supportsPixelForm) {
-        return;
-      }
-      requestFormSwitch(target);
-    },
-    [profile.supportsPixelForm, requestFormSwitch]
-  );
-
-  /** 人工测试入口：开始 / 停止飞行（停止后回到像素待机） */
-  const handleManualToggleFlight = useCallback(() => {
-    if (stateRef.current === "pixelFly") {
-      stopFlying();
-      if (rememberPositionRef.current) {
-        void saveCurrentPetPosition().catch(() => {
-          // 落盘失败不影响后续操作
-        });
-      }
-      return;
-    }
-    startFlying();
-  }, [startFlying, stopFlying]);
-
   /** 命令失败时用台词气泡提示，避免「点了没反应」的静默失败 */
   const notifyCommandFailure = (action: string, error: unknown) => {
     const reason =
@@ -2664,12 +2631,6 @@ export function App() {
         lockPosition={lockPosition}
         autoWalkEnabled={autoWalkEnabled}
         llmEnabled={llmEnabled}
-        showPixelFormControls={TEMP_PIXEL_MANUAL_CONTROLS}
-        supportsPixelForm={profile.supportsPixelForm}
-        pixelForm={form}
-        pixelFlying={state === "pixelFly"}
-        onSwitchForm={handleManualSwitchForm}
-        onToggleFlight={handleManualToggleFlight}
         onSwitchPet={handleSwitchPet}
         onToggleAlwaysOnTop={handleToggleAlwaysOnTop}
         onTogglePassthrough={handleTogglePassthrough}

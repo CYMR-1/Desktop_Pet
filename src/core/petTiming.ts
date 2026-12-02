@@ -38,14 +38,6 @@ export const WALK_STEP_CONFIG: Record<WalkSpeed, { stepPx: number; intervalMs: n
   fast: { stepPx: 3.8, intervalMs: 55 },
 };
 
-/**
- * 临时人工测试开关
- *
- * 打开时右键菜单会多出「切换为像素形态 / 恢复人形 / 开始飞行 / 停止飞行」四项，
- * 便于人工验收；宠物自身的随机形态切换与自主飞行**不依赖**这个开关。
- * 人工测试完成后把它改成 `false`（或直接删除这几项菜单）即可。
- */
-export const TEMP_PIXEL_MANUAL_CONTROLS = true;
 /** 像素形态飞行的控制节拍（毫秒）：约 25Hz，给 Rust 单步位移留出 IPC 余量 */
 export const FLIGHT_TICK_MS = 40;
 /** 单次自主飞行会话时长（毫秒）：到点自行降落回像素待机 */
