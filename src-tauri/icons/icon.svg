@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-labelledby="title desc">
+  <title id="title">星辉伴侣小灵宠</title>
+  <desc id="desc">一只别着珊瑚金星芒、拖着云尾的奶白色小灵宠，悬浮在深靛蓝徽章中央。</desc>
+  <defs>
+    <radialGradient id="space" cx=".46" cy=".39" r=".72" gradientUnits="objectBoundingBox">
+      <stop stop-color="#2B3458"/>
+      <stop offset=".58" stop-color="#1E263D"/>
+      <stop offset="1" stop-color="#141824"/>
+    </radialGradient>
+    <linearGradient id="rim" x2=".23" y2="1">
+      <stop stop-color="#F3F2FF" stop-opacity=".46"/>
+      <stop offset=".45" stop-color="#BBCBF2" stop-opacity=".12"/>
+      <stop offset="1" stop-color="#0C0F1A" stop-opacity=".8"/>
+    </linearGradient>
+    <linearGradient id="coat" x1=".36" y1=".2" x2=".6" y2="1">
+      <stop stop-color="#FFFFFF"/>
+      <stop offset=".54" stop-color="#FFFCFA"/>
+      <stop offset=".85" stop-color="#F5F6FF"/>
+      <stop offset="1" stop-color="#EEF2FF"/>
+    </linearGradient>
+    <linearGradient id="pearl" x2=".35" y2="1">
+      <stop stop-color="#FFE8E1"/>
+      <stop offset="1" stop-color="#F4E2EF"/>
+    </linearGradient>
+    <linearGradient id="star" x1=".2" y1=".1" x2=".75" y2="1">
+      <stop stop-color="#FF7CA3"/>
+      <stop offset=".5" stop-color="#FF9896"/>
+      <stop offset="1" stop-color="#FFB86C"/>
+    </linearGradient>
+    <radialGradient id="stardust">
+      <stop stop-color="#D3B9E9" stop-opacity=".36"/>
+      <stop offset="1" stop-color="#A9B0E5" stop-opacity="0"/>
+    </radialGradient>
+    <path id="badge" d="M512 64 C720 64 815 65 890 139 S960 314 960 512 S963 810 888 885 S712 960 512 960 S211 963 137 889 S64 714 64 512 S63 212 137 138 S306 64 512 64Z"/>
+  </defs>
+  <!-- 外缘与内侧玻璃反光共用轮廓，保留透明边距。 -->
+  <use href="#badge" fill="url(#space)"/>
+  <use href="#badge" transform="translate(4 4) scale(.9921875)" fill="none" stroke="url(#rim)" stroke-width="4"/>
+  <ellipse cx="491" cy="805" rx="178" ry="20" fill="url(#stardust)"/>
+
+  <!-- 云尾、两只短足和耳朵由连续曲线构成，缩小时保持完整剪影。 -->
+  <path fill="url(#coat)" d="M260 444
+    C248 410 239 370 245 333 C250 300 268 279 294 282
+    C323 285 350 317 370 350 C418 327 467 320 518 325
+    C533 292 554 258 581 250 C609 241 630 261 640 293
+    C649 323 647 353 642 382 C685 415 711 462 718 515
+    C721 539 720 565 715 587 C744 586 768 570 784 543
+    C790 532 802 535 807 550 C827 613 796 673 739 699
+    C707 714 679 716 652 714 C633 739 612 758 591 765
+    C570 772 555 762 551 746 C506 755 459 753 424 745
+    C409 767 387 779 367 774 C344 768 336 749 336 726
+    C277 704 238 658 224 603 C210 546 225 489 260 444Z"/>
+  <g fill="url(#pearl)">
+    <path d="M268 354 C265 330 273 311 285 310 C301 308 325 332 337 354 C315 365 298 377 281 393 C275 381 270 368 268 354Z"/>
+    <path d="M552 324 C563 297 577 278 588 278 C603 278 613 306 614 339 C594 331 573 326 552 324Z"/>
+  </g>
+  <path fill="#DDE4FC" opacity=".72" d="M682 643 C720 646 753 626 767 600 C765 629 736 660 705 665 C691 668 679 662 675 655 Q672 645 682 643Z"/>
+
+  <!-- 面部微向左倾，以两枚分离的高光保留眼神。 -->
+  <g transform="rotate(-5 450 545)">
+    <g fill="#FF8EA8" opacity=".73">
+      <ellipse cx="293" cy="584" rx="32" ry="17"/>
+      <ellipse cx="593" cy="584" rx="34" ry="17"/>
+    </g>
+    <g fill="#1B2138">
+      <ellipse cx="352" cy="533" rx="34" ry="48"/>
+      <ellipse cx="535" cy="533" rx="36" ry="49"/>
+    </g>
+    <g fill="white">
+      <ellipse cx="343" cy="515" rx="11" ry="13"/>
+      <circle cx="365" cy="547" r="5"/>
+      <ellipse cx="525" cy="514" rx="12" ry="14"/>
+      <circle cx="549" cy="547" r="5"/>
+    </g>
+    <path d="M421 574 C430 596 455 599 470 573" fill="none" stroke="#1B2138" stroke-width="13" stroke-linecap="round"/>
+  </g>
+
+  <!-- 四角星发饰用暖色切面收光，右下三枚像素由暗至亮。 -->
+  <g transform="rotate(12 682 355)">
+    <path fill="url(#star)" stroke="#30283D" stroke-width="9" stroke-linejoin="round" d="M682 253 C691 253 692 303 711 324 C727 341 773 345 773 354 C773 363 728 369 711 387 C694 406 691 454 682 454 C673 454 670 407 652 388 C634 369 592 364 592 355 C592 346 636 341 653 322 C671 302 673 253 682 253Z"/>
+    <path d="M681 275 Q685 336 701 349 L682 355 L661 350 Q676 336 681 275Z" fill="#FFE0C8" opacity=".83"/>
+    <path d="M682 355 L703 361 Q689 379 682 424Z" fill="#FFE2B7" opacity=".68"/>
+  </g>
+  <g>
+    <rect x="667" y="778" width="16" height="16" rx="3" fill="#AB93B9"/>
+    <rect x="706" y="747" width="25" height="25" rx="4" fill="#F49CAC"/>
+    <rect x="754" y="705" width="34" height="34" rx="5" fill="#FFBF88"/>
+  </g>
+</svg>
