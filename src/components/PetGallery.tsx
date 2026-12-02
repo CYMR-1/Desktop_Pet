@@ -15,7 +15,7 @@ interface PetGalleryProps {
   onSelectPet: (petId: PetId) => void;
 }
 
-/** 独立「角色库」页面：支持作品分类筛选、实时搜索与角色切换 */
+/** 独立「角色库」视图：支持作品分类筛选、实时搜索与角色切换 */
 export function PetGallery({
   currentPetId,
   flipHorizontal,
@@ -120,7 +120,7 @@ export function PetGallery({
   };
 
   return (
-    <div className="settings-section pet-gallery">
+    <div className="settings-section pet-gallery" data-setting-id="pet-selection">
       {/* 顶部当前陪伴概览条 */}
       <section
         className="pet-gallery-current-banner"
@@ -160,18 +160,17 @@ export function PetGallery({
         </div>
       </section>
 
-      {/* 分类筛选标签栏 + 实时搜索框 */}
+      {/* 分类筛选按钮组 + 实时搜索框 */}
       <div className="pet-gallery-toolbar">
-        <div className="pet-gallery-tabs" role="tablist" aria-label="按作品分类筛选角色">
+        <div className="pet-gallery-filters" role="group" aria-label="按作品分类筛选角色">
           <button
             type="button"
-            role="tab"
-            aria-selected={selectedCategory === "all"}
-            className={`pet-gallery-tab ${selectedCategory === "all" ? "is-active" : ""}`}
+            aria-pressed={selectedCategory === "all"}
+            className={`pet-gallery-filter-btn ${selectedCategory === "all" ? "is-active" : ""}`}
             onClick={() => setSelectedCategory("all")}
           >
             <span>全部</span>
-            <span className="pet-gallery-tab-count">
+            <span className="pet-gallery-filter-count">
               {categoryCounts.all ?? PET_LIST.length}
             </span>
           </button>
@@ -182,15 +181,14 @@ export function PetGallery({
               <button
                 key={category.id}
                 type="button"
-                role="tab"
-                aria-selected={active}
-                className={`pet-gallery-tab ${active ? "is-active" : ""} ${
+                aria-pressed={active}
+                className={`pet-gallery-filter-btn ${active ? "is-active" : ""} ${
                   count === 0 ? "is-empty-category" : ""
                 }`}
                 onClick={() => setSelectedCategory(category.id)}
               >
                 <span>{category.name}</span>
-                <span className="pet-gallery-tab-count">{count}</span>
+                <span className="pet-gallery-filter-count">{count}</span>
               </button>
             );
           })}
@@ -262,7 +260,7 @@ export function PetGallery({
                   </span>
                 </div>
                 <p className="pet-gallery-group-desc">
-                  已预留多作品扩展分类，后续新增角色后将自动归类展示
+                  已预留多作品扩展分类，后续版本更新角色后将在此自动展示
                 </p>
               </div>
               <div className="pet-gallery-upcoming-grid">
@@ -288,19 +286,15 @@ export function PetGallery({
         <div className="pet-gallery-empty-state">
           <div className="pet-gallery-empty-badge">{activeCategory.name}</div>
           <h2 className="pet-gallery-empty-title">该系列角色正在筹备中</h2>
-          <p className="pet-gallery-empty-desc">{activeCategory.description}</p>
-          <p className="pet-gallery-empty-hint">
-            扩展提示：将角色透明贴图放入{" "}
-            <code>src/assets/pets/&lt;pet-id&gt;/</code>，并在{" "}
-            <code>src/core/petCatalog.json</code> 与{" "}
-            <code>src/core/pets/</code> 完成注册后，即可在此分类下自动展示。
+          <p className="pet-gallery-empty-desc">
+            {activeCategory.description}。该系列暂未收录可切换角色，请先查看其他已收录角色。
           </p>
           <button
             type="button"
-            className="settings-btn"
+            className="settings-btn settings-btn-primary"
             onClick={() => setSelectedCategory("all")}
           >
-            查看全部已收录角色
+            查看全部角色
           </button>
         </div>
       ) : filteredPets.length === 0 ? (
@@ -316,7 +310,7 @@ export function PetGallery({
             className="settings-btn settings-btn-primary"
             onClick={handleResetFilters}
           >
-            清空筛选
+            清除筛选
           </button>
         </div>
       ) : (

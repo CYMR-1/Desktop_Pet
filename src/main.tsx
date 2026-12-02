@@ -2,7 +2,6 @@ import { lazy, StrictMode, Suspense } from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";
 import "./styles/global.css";
-import "./styles/settings.css";
 import "./styles/chat.css";
 
 // 独立设置窗口、角色库与 AI 对话窗口按需拆分为独立 chunk，减小主宠物窗口首屏加载体积

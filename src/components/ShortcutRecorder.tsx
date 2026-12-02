@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 
 export interface ShortcutRecorderProps {
   /** 快捷键动作名称（用于无障碍标签） */
@@ -81,6 +81,7 @@ export function ShortcutRecorder({
   onChange,
   onRecordingChange,
 }: ShortcutRecorderProps) {
+  const hintId = useId();
   const [recording, setRecording] = useState(false);
   const [starting, setStarting] = useState(false);
   const [captureHint, setCaptureHint] = useState<string | null>(null);
@@ -291,6 +292,14 @@ export function ShortcutRecorder({
   };
 
   const hasError = Boolean(conflictLabel || statusError);
+  const hintMessage = conflictLabel
+    ? `该快捷键与「${conflictLabel}」冲突`
+    : statusError
+      ? statusError
+      : recording && captureHint
+        ? captureHint
+        : null;
+
   const recorderClassName = [
     "shortcut-recorder",
     recording ? "is-recording" : "",
@@ -310,6 +319,8 @@ export function ShortcutRecorder({
           disabled={disabled}
           title={defaultValue ? `默认快捷键：${defaultValue}` : undefined}
           aria-label={`${actionLabel}快捷键，当前为${keyTokens.length > 0 ? keyTokens.join("+") : "未设置"}，点击开始录制`}
+          aria-describedby={hintMessage ? hintId : undefined}
+          aria-invalid={hasError || undefined}
           onClick={() => {
             void startRecording();
           }}
@@ -337,6 +348,7 @@ export function ShortcutRecorder({
         <button
           type="button"
           className="settings-btn settings-btn-ghost settings-btn-compact"
+          aria-label={`清除${actionLabel}快捷键`}
           disabled={disabled || starting || keyTokens.length === 0}
           onClick={handleClear}
         >
@@ -344,15 +356,15 @@ export function ShortcutRecorder({
         </button>
       </div>
 
-      {conflictLabel ? (
-        <div className="shortcut-recorder-hint is-error">
-          该快捷键与「{conflictLabel}」冲突
+      {hintMessage && (
+        <div
+          id={hintId}
+          role={hasError ? "alert" : "status"}
+          className={`shortcut-recorder-hint ${hasError ? "is-error" : "is-warn"}`}
+        >
+          {hintMessage}
         </div>
-      ) : statusError ? (
-        <div className="shortcut-recorder-hint is-error">{statusError}</div>
-      ) : recording && captureHint ? (
-        <div className="shortcut-recorder-hint is-warn">{captureHint}</div>
-      ) : null}
+      )}
     </div>
   );
 }

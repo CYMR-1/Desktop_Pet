@@ -1,0 +1,110 @@
+/* Companion Studio 桌面陪伴工作台设计令牌与全局无障碍基线 */
+
+html[data-window="settings"] {
+  --bg-rail: #111318;
+  --bg-canvas: #161920;
+  --bg-surface: #1c2029;
+  --bg-elevated: #232834;
+  --bg-hover: rgba(255, 255, 255, 0.05);
+  --bg-active: rgba(255, 255, 255, 0.08);
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.15);
+
+  --text-primary: #eef1f7;
+  --text-secondary: #9aa4b8;
+  --text-muted: #6c768a;
+
+  --accent: #7c8aa5;
+  --accent-hover: #8f9db8;
+  --accent-soft: rgba(124, 138, 165, 0.16);
+  --accent-border: rgba(124, 138, 165, 0.45);
+  --accent-contrast: #ffffff;
+  --switch-thumb: #ffffff;
+  --switch-thumb-unchecked: #dce2ee;
+
+  --danger: #e5636d;
+  --danger-soft: rgba(229, 99, 109, 0.14);
+  --danger-border: rgba(229, 99, 109, 0.44);
+  --success: #56c288;
+  --success-soft: rgba(86, 194, 136, 0.14);
+  --success-border: rgba(86, 194, 136, 0.42);
+  --warning: #e5b353;
+  --warning-soft: rgba(229, 179, 83, 0.14);
+  --warning-border: rgba(229, 179, 83, 0.44);
+
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --font-sans: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  --font-mono: "Cascadia Code", "Consolas", monospace;
+
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  overflow: hidden;
+  user-select: text;
+  -webkit-user-select: text;
+  color-scheme: dark;
+
+  & body,
+  & #root {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    background: var(--bg-canvas);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    overflow: hidden;
+  }
+
+  & .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  & :is(button, input, select, textarea, [tabindex]):focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  & ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  & ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  & ::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, 0.14);
+    border-radius: 999px;
+
+    &:hover {
+      background: rgba(255, 255, 255, 0.24);
+    }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-window="settings"] *,
+  html[data-window="settings"] *::before,
+  html[data-window="settings"] *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

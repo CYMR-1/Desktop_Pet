@@ -1,0 +1,6 @@
+/* 设置窗口按需样式汇总入口（仅由 SettingsWindow 引入，避免打包进主窗口 CSS） */
+@import "./tokens.css";
+@import "./layout.css";
+@import "./controls.css";
+@import "./gallery.css";
+@import "./shortcuts.css";

@@ -1,0 +1,584 @@
+/* 分组卡片、行容器、开关、滑块、分段选择、表单字段与内联确认控件 */
+
+html[data-window="settings"] {
+  & .settings-group {
+    border-radius: var(--radius-md);
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    overflow: hidden;
+
+    &.is-danger {
+      border-color: var(--danger-border);
+    }
+
+    &[data-focus-highlight="true"] {
+      border-color: var(--accent-border);
+      box-shadow: 0 0 0 2px var(--accent-soft);
+    }
+  }
+
+  & .settings-group-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--border-subtle);
+    background: rgba(255, 255, 255, 0.015);
+  }
+
+  & .settings-group-title {
+    margin: 0;
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--text-primary);
+  }
+
+  & .settings-group-desc {
+    margin: 3px 0 0;
+    font-size: 12px;
+    line-height: 1.45;
+    color: var(--text-secondary);
+  }
+
+  & .settings-group-body {
+    display: flex;
+    flex-direction: column;
+  }
+
+  & .settings-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--border-subtle);
+
+    &:last-child {
+      border-bottom: none;
+    }
+
+    &.is-disabled {
+      opacity: 0.65;
+    }
+
+    &.settings-row-danger {
+      background: rgba(229, 99, 109, 0.04);
+    }
+
+    &[data-setting-highlight="true"] {
+      animation: setting-row-highlight 1.5s ease-out;
+    }
+  }
+
+  & .settings-row-info {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+
+  & .settings-label {
+    font-size: 13px;
+    font-weight: 550;
+    color: var(--text-primary);
+  }
+
+  & .settings-desc {
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--text-secondary);
+  }
+
+  & .settings-row-control {
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
+  /* 表单输入字段行 */
+  & .settings-field-row {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--border-subtle);
+
+    &:last-child {
+      border-bottom: none;
+    }
+
+    &[data-setting-highlight="true"] {
+      animation: setting-row-highlight 1.5s ease-out;
+    }
+  }
+
+  & .settings-label-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  & .settings-label-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  & .settings-field-error {
+    font-size: 12px;
+    color: var(--danger);
+    line-height: 1.4;
+  }
+
+  /* 拨动开关（WCAG 高对比拇指） */
+  & .settings-switch {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    width: 42px;
+    height: 23px;
+    padding: 2px;
+    border-radius: 999px;
+    border: 1px solid var(--border-strong);
+    background: rgba(255, 255, 255, 0.12);
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background-color 150ms ease, border-color 150ms ease;
+
+    &:hover:not(:disabled) {
+      border-color: rgba(255, 255, 255, 0.28);
+    }
+
+    &:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    &.is-checked {
+      background: var(--accent);
+      border-color: var(--accent);
+
+      & .settings-switch-thumb {
+        transform: translateX(19px);
+        background: var(--switch-thumb);
+        box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+      }
+    }
+  }
+
+  & .settings-switch-thumb {
+    width: 17px;
+    height: 17px;
+    border-radius: 999px;
+    background: var(--switch-thumb-unchecked);
+    transition: transform 150ms ease, background-color 150ms ease;
+    pointer-events: none;
+  }
+
+  /* 滑块控件 */
+  & .settings-slider-control {
+    min-width: 210px;
+  }
+
+  & .settings-range {
+    width: 124px;
+    accent-color: var(--accent);
+    cursor: pointer;
+
+    &:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+  }
+
+  & .settings-metric {
+    min-width: 44px;
+    text-align: right;
+    font-size: 12.5px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-primary);
+  }
+
+  /* 原生 Radio 驱动的分段选择器 */
+  & .settings-segmented {
+    display: inline-flex;
+    align-items: center;
+    padding: 3px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-rail);
+    border: 1px solid var(--border-subtle);
+    gap: 2px;
+    flex-wrap: wrap;
+
+    &.is-disabled {
+      opacity: 0.48;
+      pointer-events: none;
+    }
+  }
+
+  & .settings-segment-option {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 5px 10px;
+    border-radius: 4px;
+    font-size: 12px;
+    color: var(--text-secondary);
+    cursor: pointer;
+    user-select: none;
+    transition: background-color 140ms ease, color 140ms ease;
+
+    &:hover {
+      color: var(--text-primary);
+    }
+
+    &:has(input:focus-visible) {
+      outline: 2px solid var(--accent);
+      outline-offset: 1px;
+    }
+
+    &.is-active {
+      background: var(--accent);
+      color: var(--accent-contrast);
+      font-weight: 600;
+    }
+  }
+
+  /* 输入框、下拉框、文本域 */
+  & .settings-input,
+  & .settings-select,
+  & .settings-textarea {
+    width: 100%;
+    padding: 8px 11px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-strong);
+    background: var(--bg-rail);
+    color: var(--text-primary);
+    font-family: inherit;
+    font-size: 13px;
+    line-height: 1.45;
+    transition: border-color 140ms ease, box-shadow 140ms ease;
+
+    &::placeholder {
+      color: var(--text-muted);
+    }
+
+    &:focus {
+      outline: none;
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2px var(--accent-soft);
+    }
+
+    &:disabled {
+      opacity: 0.48;
+      cursor: not-allowed;
+    }
+
+    &[aria-invalid="true"] {
+      border-color: var(--danger);
+      box-shadow: 0 0 0 2px var(--danger-soft);
+    }
+  }
+
+  & .settings-select {
+    width: auto;
+    min-width: 112px;
+    cursor: pointer;
+  }
+
+  & .settings-textarea {
+    resize: vertical;
+    min-height: 92px;
+  }
+
+  & .settings-number-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  & .settings-number-input {
+    width: 68px;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+  }
+
+  & .settings-unit-label {
+    font-size: 12px;
+    color: var(--text-secondary);
+  }
+
+  /* 按钮体系 */
+  & .settings-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 7px 12px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-strong);
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    font-family: inherit;
+    font-size: 12.5px;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background-color 140ms ease, border-color 140ms ease, opacity 140ms ease;
+
+    &:hover:not(:disabled) {
+      background: #2c3240;
+      border-color: rgba(255, 255, 255, 0.24);
+    }
+
+    &:disabled {
+      opacity: 0.46;
+      cursor: not-allowed;
+    }
+
+    &.settings-btn-primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: var(--accent-contrast);
+      font-weight: 600;
+
+      &:hover:not(:disabled) {
+        background: var(--accent-hover);
+        border-color: var(--accent-hover);
+      }
+    }
+
+    &.settings-btn-ghost {
+      background: transparent;
+      border-color: var(--border-subtle);
+      color: var(--text-secondary);
+
+      &:hover:not(:disabled) {
+        background: var(--bg-hover);
+        border-color: var(--border-strong);
+        color: var(--text-primary);
+      }
+    }
+
+    &.settings-btn-danger {
+      background: var(--danger-soft);
+      border-color: var(--danger-border);
+      color: #ff9ba3;
+
+      &:hover:not(:disabled) {
+        background: rgba(229, 99, 109, 0.22);
+      }
+    }
+
+    &.settings-btn-danger-solid {
+      background: var(--danger);
+      border-color: var(--danger);
+      color: #ffffff;
+      font-weight: 600;
+
+      &:hover:not(:disabled) {
+        filter: brightness(1.08);
+      }
+    }
+
+    &.settings-btn-compact {
+      padding: 4px 9px;
+      font-size: 12px;
+    }
+
+    &.settings-btn-block {
+      width: 100%;
+    }
+  }
+
+  /* 内联二次确认 */
+  & .settings-inline-confirm {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
+  & .settings-inline-confirm-text {
+    font-size: 12px;
+    color: #ff9ba3;
+    font-weight: 500;
+  }
+
+  /* 专属功能说明条与归属横幅 */
+  & .settings-feature-banner,
+  & .settings-owner-mismatch-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding: 10px 14px;
+    border-radius: var(--radius-md);
+    font-size: 12.5px;
+    line-height: 1.5;
+  }
+
+  & .settings-feature-banner {
+    background: var(--accent-soft);
+    border: 1px solid var(--accent-border);
+    color: var(--text-primary);
+  }
+
+  & .settings-owner-mismatch-banner {
+    background: var(--warning-soft);
+    border: 1px solid var(--warning-border);
+    color: var(--text-primary);
+  }
+
+  & .settings-owner-mismatch-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+
+  /* 徽章与密码组合行 */
+  & .settings-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 550;
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-elevated);
+    color: var(--text-secondary);
+
+    &.is-success {
+      background: var(--success-soft);
+      border-color: var(--success-border);
+      color: var(--success);
+    }
+
+    &.is-warning {
+      background: var(--warning-soft);
+      border-color: var(--warning-border);
+      color: var(--warning);
+    }
+
+    &.is-accent {
+      background: var(--accent-soft);
+      border-color: var(--accent-border);
+      color: var(--text-primary);
+    }
+  }
+
+  & .settings-secret-group,
+  & .settings-path-group {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+
+    & .settings-input {
+      flex: 1 1 200px;
+      min-width: 0;
+    }
+  }
+
+  & .settings-path-code {
+    flex: 1 1 220px;
+    min-width: 0;
+    padding: 7px 10px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-rail);
+    border: 1px solid var(--border-subtle);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--text-secondary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  & .settings-form-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding: 12px 16px;
+  }
+
+  & .settings-status-card {
+    margin: 0 16px 14px;
+    padding: 10px 12px;
+    border-radius: var(--radius-sm);
+    font-size: 12.5px;
+    line-height: 1.5;
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-rail);
+
+    &.is-success {
+      background: var(--success-soft);
+      border-color: var(--success-border);
+      color: #a9ecc5;
+    }
+
+    &.is-error {
+      background: var(--danger-soft);
+      border-color: var(--danger-border);
+      color: #ffb3b9;
+    }
+  }
+
+  & .settings-status-meta {
+    margin-top: 4px;
+    font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-secondary);
+  }
+
+  & .settings-value-text {
+    font-size: 13px;
+    color: var(--text-primary);
+    font-weight: 500;
+  }
+
+  & .settings-privacy-note {
+    padding: 10px 16px 12px;
+    font-size: 12px;
+    line-height: 1.55;
+    color: var(--text-secondary);
+    background: rgba(255, 255, 255, 0.015);
+  }
+}
+
+@media (max-width: 700px) {
+  html[data-window="settings"] {
+    & .settings-row {
+      flex-direction: column;
+      align-items: stretch;
+      gap: 10px;
+    }
+
+    & .settings-row-control {
+      justify-content: flex-start;
+    }
+
+    & .settings-slider-control {
+      min-width: 0;
+      width: 100%;
+
+      & .settings-range {
+        flex: 1;
+        min-width: 90px;
+      }
+    }
+  }
+}
