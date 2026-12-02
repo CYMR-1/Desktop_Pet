@@ -461,10 +461,10 @@ html[data-window="pet"] .speech-bubble-capsule-actions {
   animation: pet-head-pat 0.9s ease-in-out infinite alternate;
 }
 
-/* 像素形态：待机与飞行都不叠加任何形变与视线位移
-   （飞行姿势由视频本身承担，window 位移由 Rust 控制；额外位移会让轮廓与窗口位置对不上） */
-:is(.pet-state-pixelIdle, .pet-state-pixelFly) .pet-image,
-:is(.pet-state-pixelIdle, .pet-state-pixelFly) .pet-video {
+/* 像素形态：待机、飞行及拖拽都不叠加任何内层形变、阴影与视线位移
+   （飞行姿势由视频本身承担，window 位移由 Rust 控制；拖拽摇晃由外层容器承担，避免内层轮廓与窗口位置错位） */
+:is(.pet-form-pixel, .pet-state-pixelIdle, .pet-state-pixelFly) .pet-image,
+:is(.pet-form-pixel, .pet-state-pixelIdle, .pet-state-pixelFly) .pet-video {
   translate: none;
   animation: none;
   filter: none;

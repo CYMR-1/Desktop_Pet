@@ -198,6 +198,30 @@ describe("像素形态素材", () => {
     expect(resolveRenderAsset(hutao, "idle", "stay", "toPixel").src).toBe(hutao.assets.idle.src);
   });
 
+  it("像素形态下拖拽等非像素专属动作保持像素待机素材，不回退成人形", () => {
+    const pixelDragAsset = resolveRenderAsset(aemeath, "drag", "stay", "none", "pixel");
+    expect(pixelDragAsset.src).toContain("pixel-idle.webp");
+    expect(pixelDragAsset.src).not.toContain("drag.webp");
+    expect(pixelDragAsset.display).toBe(aemeath.assets.pixelIdle?.display);
+
+    // 人形与默认参数仍按状态解析到人形拖拽素材
+    expect(resolveRenderAsset(aemeath, "drag", "stay", "none", "human").src).toContain("drag.webp");
+    expect(resolveRenderAsset(aemeath, "drag", "stay", "none").src).toContain("drag.webp");
+
+    // 像素飞行与形态过渡不受保底逻辑覆盖
+    expect(resolveRenderAsset(aemeath, "pixelFly", "stay", "none", "pixel").src).toContain(
+      "pixel-fly.webm"
+    );
+    expect(resolveRenderAsset(aemeath, "pixelIdle", "stay", "toHuman", "pixel").src).toContain(
+      "form-to-human.webm"
+    );
+
+    // 不支持像素形态的角色在误传 pixel 形态时安全回退到默认待机素材
+    expect(resolveRenderAsset(hutao, "drag", "stay", "none", "pixel").src).toBe(
+      hutao.assets.idle.src
+    );
+  });
+
   it("显示标定的参考素材是像素待机", () => {
     expect(getPixelDisplayReference(aemeath)).toBe(aemeath.assets.pixelIdle?.display);
     expect(getPixelDisplayReference(hutao)).toBeNull();

@@ -857,12 +857,12 @@ export function App() {
     syncInteractiveRects();
     // 结构性变化（气泡/菜单出现与消失、角色与状态切换）后立即重算热区；
     // 文本增量引起的尺寸变化由下方的 ResizeObserver 负责，避免流式期间反复重建观察器。
-  }, [syncInteractiveRects, bubbleText, bubbleChatOpen, menuState.open, menuState.x, menuState.y, petId, state, scale, walkDirection, flipHorizontal]);
+  }, [syncInteractiveRects, bubbleText, bubbleChatOpen, menuState.open, menuState.x, menuState.y, petId, state, form, scale, walkDirection, flipHorizontal]);
 
   // 当前状态对应的贴图地址（用于跟踪 alpha 遮罩来源）
   // 停靠状态要按当前停靠阶段取素材：出现 / 常驻 / 眨眼 / 消失是四张不同贴图，
   // 轮廓采样与命中热区必须跟着阶段一起切换；形态过渡期间优先播放过渡片段。
-  const petRenderAsset = resolveRenderAsset(profile, state, dockPhase, formPhase);
+  const petRenderAsset = resolveRenderAsset(profile, state, dockPhase, formPhase, form);
   const petAssetSrc = petRenderAsset.src;
   const isPetVideo = petAssetSrc.toLowerCase().endsWith(".webm");
   // rAF 回调里要判断「遮罩是否属于当前贴图」，渲染期同步更新（回调总是晚于本次渲染）
@@ -2624,6 +2624,7 @@ export function App() {
         ref={petRef}
         profile={profile}
         state={state}
+        form={form}
         dockPhase={dockPhase}
         formPhase={formPhase}
         flipped={effectiveFlipped}

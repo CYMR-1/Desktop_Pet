@@ -8,6 +8,7 @@ import {
 import type {
   PetAssetConfig,
   PetDockPhase,
+  PetForm,
   PetFormPhase,
   PetPixelDisplay,
   PetProfile,
@@ -17,6 +18,8 @@ import type {
 interface PetSpriteProps {
   profile: PetProfile;
   state: PetState;
+  /** 当前形态：与动作状态配合决定渲染像素还是人形素材 */
+  form?: PetForm;
   /** 贴边停靠当前阶段：决定停靠状态该取哪一段素材 */
   dockPhase?: PetDockPhase;
   /** 形态切换过渡阶段：非 `none` 时优先播放过渡片段 */
@@ -176,6 +179,7 @@ export const PetSprite = forwardRef<HTMLDivElement, PetSpriteProps>(
     {
       profile,
       state,
+      form = "human",
       dockPhase = "stay",
       formPhase = "none",
       flipped = false,
@@ -196,9 +200,9 @@ export const PetSprite = forwardRef<HTMLDivElement, PetSpriteProps>(
       }
     };
 
-    // 形态过渡优先，其次停靠阶段、最后按状态取素材；
+    // 形态过渡优先，其次像素形态保底、停靠阶段、最后按状态取素材；
     // 阶段类名供样式区分「常驻的轻微起伏」与一次性过渡素材。
-    const asset = resolveRenderAsset(profile, state, dockPhase, formPhase);
+    const asset = resolveRenderAsset(profile, state, dockPhase, formPhase, form);
     const dockClass =
       state === "dock"
         ? `pet-dock-phase-${dockPhase} ${dockEdge ? `pet-dock-${dockEdge}` : ""}`
@@ -206,7 +210,11 @@ export const PetSprite = forwardRef<HTMLDivElement, PetSpriteProps>(
     const { appear, blink, vanish } = profile.dockSegments;
     const segmentedDock = state === "dock" && Boolean(appear || blink || vanish);
     const poster =
-      formPhase === "none" && asset.singleShot ? getPetAsset(profile, "idle").src : undefined;
+      formPhase === "none" && asset.singleShot
+        ? form === "pixel"
+          ? (profile.assets.pixelIdle?.src ?? getPetAsset(profile, "idle").src)
+          : getPetAsset(profile, "idle").src
+        : undefined;
     const mediaCallbacks = useMemo(
       () => ({ onSingleShotEnd, onMediaError, poster }),
       [onSingleShotEnd, onMediaError, poster]
@@ -215,7 +223,7 @@ export const PetSprite = forwardRef<HTMLDivElement, PetSpriteProps>(
     return (
       <div
         ref={ref}
-        className={`pet-hit-area pet-state-${state} ${dockClass} ${segmentedDock ? "pet-dock-segmented" : ""} ${
+        className={`pet-hit-area pet-form-${form} pet-state-${state} ${dockClass} ${segmentedDock ? "pet-dock-segmented" : ""} ${
           lockedPosition ? "is-position-locked" : ""
         }`}
         onPointerDown={onPointerDown}

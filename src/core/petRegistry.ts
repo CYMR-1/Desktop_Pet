@@ -6,6 +6,7 @@ import type {
   PetCategory,
   PetDockPhase,
   PetDockSegments,
+  PetForm,
   PetFormAssets,
   PetFormPhase,
   PetId,
@@ -282,16 +283,24 @@ export function getFormTransitionAsset(
 /**
  * 渲染层最终该用哪张素材
  *
- * 优先级：形态过渡片段 → 停靠当前阶段 → 状态贴图。App 与 `PetSprite` 共用本函数，
- * 保证「mask 采样用的地址」与「实际渲染的地址」永远一致。
+ * 优先级：形态过渡片段 → 像素形态保底（拖拽等非像素专属状态统一使用 `pixelIdle`）→ 停靠当前阶段 → 状态贴图。
+ * App 与 `PetSprite` 共用本函数，保证「mask 采样用的地址」与「实际渲染的地址」永远一致。
  */
 export function resolveRenderAsset(
   profile: PetProfile,
   state: PetState,
   dockPhase: PetDockPhase,
-  formPhase: PetFormPhase
+  formPhase: PetFormPhase,
+  form: PetForm = "human"
 ): PetAssetConfig {
-  return getFormTransitionAsset(profile, formPhase) ?? getPetRenderAsset(profile, state, dockPhase);
+  const transitionAsset = getFormTransitionAsset(profile, formPhase);
+  if (transitionAsset) {
+    return transitionAsset;
+  }
+  if (form === "pixel" && state !== "pixelIdle" && state !== "pixelFly") {
+    return profile.assets.pixelIdle ?? profile.assets.idle;
+  }
+  return getPetRenderAsset(profile, state, dockPhase);
 }
 
 /**

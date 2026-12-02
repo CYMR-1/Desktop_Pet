@@ -169,6 +169,8 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
   const takeoffDeadlineRef = useRef<number | null>(null);
   /** 一次像素形态会话的截止定时器（到点无论是否在飞都恢复人形） */
   const pixelSessionTimerRef = useRef<number | null>(null);
+  /** 拖拽过程中像素会话刚好到点时挂起恢复请求，待松手后再切回人形 */
+  const pendingPixelReturnRef = useRef(false);
   const isDraggingRef = useRef(false);
   const petIdRef = useRef<PetId>(resolvedInitialPetId);
   /** 当前行为状态的实时镜像，供定时器回调读取最新值（避免闭包过期） */
@@ -443,6 +445,7 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
     clearTimer(formTimerRef);
     clearTimer(autoFormTimerRef);
     clearTimer(pixelSessionTimerRef);
+    pendingPixelReturnRef.current = false;
     pixelSwitchDeadlineRef.current = null;
     takeoffDeadlineRef.current = null;
   }, []);
@@ -456,6 +459,7 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
   const abortFormTransition = useCallback(() => {
     formTokenRef.current += 1;
     clearTimer(formTimerRef);
+    pendingPixelReturnRef.current = false;
     formPhaseRef.current = "none";
     setFormPhase("none");
     formRef.current = "human";
@@ -475,6 +479,7 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
         return;
       }
       clearTimer(formTimerRef);
+      pendingPixelReturnRef.current = false;
       const target: PetForm = ok ? formTargetRef.current : "human";
       if (!ok) {
         pixelFormUnavailableRef.current.add(petIdRef.current);
@@ -489,13 +494,17 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
       if (target === "pixel") {
         const profile = getPetProfile(petIdRef.current);
         showBubble(pickPetLine(profile, "pixelIdle"));
-        // 像素形态是一次「会话」：到点不管在不在飞都要恢复人形
+        // 像素形态是一次「会话」：到点不管在不在飞都要恢复人形（若正在拖拽则等松手后再切）
         const sessionMs =
           PIXEL_SESSION_MIN_MS +
           Math.floor(Math.random() * (PIXEL_SESSION_MAX_MS - PIXEL_SESSION_MIN_MS));
         pixelSessionTimerRef.current = window.setTimeout(() => {
           pixelSessionTimerRef.current = null;
           if (formRef.current !== "pixel" || formPhaseRef.current !== "none") {
+            return;
+          }
+          if (isDraggingRef.current) {
+            pendingPixelReturnRef.current = true;
             return;
           }
           setState((prev) => (prev === "pixelFly" ? "pixelIdle" : prev));
@@ -855,6 +864,12 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
     }
     isDraggingRef.current = false;
     setState(idleState());
+    if (pendingPixelReturnRef.current) {
+      pendingPixelReturnRef.current = false;
+      if (formRef.current === "pixel" && formPhaseRef.current === "none") {
+        onFormSwitchRequestRef.current?.("human");
+      }
+    }
     scheduleSleep();
   }, [idleState, scheduleSleep]);
 
