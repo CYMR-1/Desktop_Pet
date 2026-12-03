@@ -246,6 +246,13 @@ mod tests {
         assert_eq!(aemeath.name, "爱弥斯");
         assert_eq!(aemeath.category_id, "wuwa");
         assert!(!aemeath.theme.accent.is_empty());
+
+        assert!(is_valid_pet_id("hiyuki"));
+        let hiyuki = find_pet("hiyuki").expect("目录中应包含绯雪");
+        assert_eq!(hiyuki.name, "绯雪");
+        assert_eq!(hiyuki.category_id, "wuwa");
+        assert!(!hiyuki.theme.accent.is_empty());
+        assert!(hiyuki.features.is_empty());
     }
 
     #[test]
@@ -266,16 +273,18 @@ mod tests {
 
     #[test]
     fn pet_declares_feature_only_for_declared_pets() {
-        // 爱弥斯声明了像素形态，胡桃与奥黛塔没有
+        // 爱弥斯声明了像素形态，胡桃、奥黛塔与绯雪没有
         assert!(pet_declares_feature("aemeath", "pixel-form"));
         assert!(!pet_declares_feature("hutao", "pixel-form"));
         assert!(!pet_declares_feature("odette", "pixel-form"));
+        assert!(!pet_declares_feature("hiyuki", "pixel-form"));
         // 未知角色一律不认，避免写入时回退到默认角色导致归属错配
         assert!(!pet_declares_feature("unknown", "pixel-form"));
         assert!(!pet_declares_feature("aemeath", "unknown-feature"));
 
         assert_eq!(pet_feature_ids("aemeath"), vec!["pixel-form"]);
         assert!(pet_feature_ids("hutao").is_empty());
+        assert!(pet_feature_ids("hiyuki").is_empty());
     }
 
     #[test]
@@ -283,6 +292,7 @@ mod tests {
         assert_eq!(resolve_pet_id("hutao"), "hutao");
         assert_eq!(resolve_pet_id("odette"), "odette");
         assert_eq!(resolve_pet_id("aemeath"), "aemeath");
+        assert_eq!(resolve_pet_id("hiyuki"), "hiyuki");
         assert_eq!(resolve_pet_id("unknown"), default_pet_id());
         assert_eq!(resolve_pet_id(""), default_pet_id());
     }
@@ -292,6 +302,7 @@ mod tests {
         assert_eq!(tray_tooltip_for_pet("hutao"), "Desktop Pet · 胡桃");
         assert_eq!(tray_tooltip_for_pet("odette"), "Desktop Pet · 奥黛塔");
         assert_eq!(tray_tooltip_for_pet("aemeath"), "Desktop Pet · 爱弥斯");
+        assert_eq!(tray_tooltip_for_pet("hiyuki"), "Desktop Pet · 绯雪");
         assert_eq!(tray_tooltip_for_pet("unknown"), "Desktop Pet · 爱弥斯");
     }
 
@@ -314,7 +325,7 @@ mod tests {
         assert!(pet_ids.contains(&"hutao"));
         assert!(pet_ids.contains(&"odette"));
 
-        // 验证「鸣潮」分类下包含爱弥斯
+        // 验证「鸣潮」分类下包含爱弥斯与绯雪
         let wuwa_group = groups
             .iter()
             .find(|(cat, _)| cat.id == "wuwa")
@@ -322,6 +333,7 @@ mod tests {
         assert_eq!(wuwa_group.0.name, "鸣潮");
         let wuwa_pet_ids: Vec<&str> = wuwa_group.1.iter().map(|p| p.id.as_str()).collect();
         assert!(wuwa_pet_ids.contains(&"aemeath"));
+        assert!(wuwa_pet_ids.contains(&"hiyuki"));
     }
 
     #[test]
@@ -332,12 +344,16 @@ mod tests {
         let hutao_prompt = default_system_prompt_for_pet("hutao");
         let odette_prompt = default_system_prompt_for_pet("odette");
         let aemeath_prompt = default_system_prompt_for_pet("aemeath");
+        let hiyuki_prompt = default_system_prompt_for_pet("hiyuki");
         assert!(!hutao_prompt.trim().is_empty());
         assert!(!odette_prompt.trim().is_empty());
         assert!(!aemeath_prompt.trim().is_empty());
+        assert!(!hiyuki_prompt.trim().is_empty());
         assert!(aemeath_prompt.contains("爱弥斯"));
+        assert!(hiyuki_prompt.contains("绯雪"));
         assert_ne!(hutao_prompt, odette_prompt);
         assert_ne!(aemeath_prompt, hutao_prompt);
+        assert_ne!(hiyuki_prompt, aemeath_prompt);
 
         assert_eq!(default_system_prompt_for_pet("unknown"), default_prompt);
         assert_eq!(default_system_prompt_for_pet(""), default_prompt);

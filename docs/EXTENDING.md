@@ -15,8 +15,8 @@
 - **前端核心与界面分层**：
   - `src/core/types.ts`：定义 `PetProfile`、`PetCategory`、`PetAssetBundle`、`PetDockPhase`、`PetDockSegments`、`PetForm`、`PetFormPhase`、`PetPixelDisplay`、`PetFormAssets`、`PetRendererKind`、`PetState`、`SettingsSection`、`StudioNavGroupId`、`StudioSectionId`、`GameCompatBehavior`、`GameCompatChangedEvent`、`ShortcutSettings`、`ShortcutStatusItem`、`PublicLlmSettings`、`AppSettingsPatch`、`LlmSettingsUpdate`、`ChatMessage`、`ChatHistoryChangedEvent`、`ChatDeltaEvent`、`ChatReplyBubbleEvent`、`MoveStepOutcome`、`LlmTestResult` 等共享类型契约，并从 `petCatalog.json` 动态读取默认角色与官方人设作为 `DEFAULT_APP_SETTINGS` 初始值。
   - `src/core/assetUrl.ts`：对外提供 `resolvePetAssetUrl`，在桌面端走 `petasset` 协议读取外置 `resources/`，在 Vite 预览阶段走 `/__pet_assets__/`。
-  - `src/assets/pets/`：按角色 ID 存放正式美术资源（统一为 **WebP**：静态图与动态图均用 `.webp`；超大循环动画可选用带 alpha 的 `.webm`），已内置 `hutao/`、`odette/`、`aemeath/`，发布时外置到 `resources/pets/`。
-  - `src/core/pets/`：按角色拆分贴图路径配置与台词包（已内置 `hutao.ts`、`odette.ts`、`aemeath.ts`），并在 `index.ts` 中汇总导出 `PET_ASSET_BUNDLES`。
+  - `src/assets/pets/`：按角色 ID 存放正式美术资源（统一为 **WebP**：静态图与动态图均用 `.webp`；超大循环动画可选用带 alpha 的 `.webm`），已内置 `hutao/`、`odette/`、`aemeath/`、`hiyuki/`，发布时外置到 `resources/pets/`。
+  - `src/core/pets/`：按角色拆分贴图路径配置与台词包（已内置 `hutao.ts`、`odette.ts`、`aemeath.ts`、`hiyuki.ts`），并在 `index.ts` 中汇总导出 `PET_ASSET_BUNDLES`。
   - `src/core/petRegistry.ts`：对外提供 `PET_CATEGORIES`、`PET_LIST`、`PET_REGISTRY`、`getPetProfile`、`getPetCategory`、`getPetsByCategory`、`getCategoryCounts`、`searchPets` 等查询与校验能力，以及贴边分段素材解析（`getPetRenderAsset`、`getDockSegmentAsset`、`getDockPhaseDurationMs`、`getDockEdgeAnchor`、`hasDockSegment`）与形态相关解析（`getFormTransitionAsset`、`resolveRenderAsset`、`getPixelDisplayReference`）。
 - `src/core/pixelFormLayout.ts`：像素形态素材的显示标定换算（`containBox`、`resolvePixelMediaBox`、`resolveBodyBoxPx`），把画布尺寸不同的像素待机 / 飞行素材统一成同一可见尺寸并按颈部锚点对位。
 - `src/core/flightController.ts`：像素形态自主飞行的运动规划纯函数（`pickFlightTarget`、`planFlightStep`），负责选点、加速 / 到站减速、朝向滞回与撞边改点，不碰 DOM 与窗口。
@@ -112,7 +112,7 @@ src/assets/pets/example_pet/
 
 #### 贴边停靠的四段动作（可选增强）
 
-`dock` 停靠动作可以拆成四段交替播放（`PetAssetBundle.dockSegments`），爱弥斯已按此接入：
+`dock` 停靠动作可以拆成四段交替播放（`PetAssetBundle.dockSegments`），爱弥斯与绯雪已按此接入（下表时长以爱弥斯为例，绯雪为出现 `1008 ms` / 眨眼 `450 ms` / 消失 `1008 ms`）：
 
 | 阶段 | 素材字段 | 播放时机 | 时长 |
 | --- | --- | --- | --- |
@@ -131,7 +131,7 @@ src/assets/pets/example_pet/
       "素材/dock出现.webp" src/assets/pets/aemeath/dock-appear.webp --quality 85 --fps 30 --loop 1
   ```
 
-- 四段必须共用同一张画布尺寸与角色绘制位置（爱弥斯均为 720×826、角色贴左边缘）。贴边落位使用**常驻段**的 alpha 轮廓，分段模式关闭常驻摆动以保持交接位置一致。出现和消失的过渡帧可能只露出角色的一小部分。
+- 四段必须共用同一张画布尺寸与角色绘制位置（爱弥斯均为 720×826、绯雪均为 640×720，角色均贴左边缘）。贴边落位使用**常驻段**的 alpha 轮廓，分段模式关闭常驻摆动以保持交接位置一致。出现和消失的过渡帧可能只露出角色的一小部分。
 - 缺省回退顺序为「当前阶段 → 常驻段 → `assets.dock` → `idle`」，并且**没有登记某段就不播该段**：只放一张 `dock.webp` 的胡桃 / 奥黛塔直接进入常驻、离场也不播消失，行为与拆分前完全一致。
 - 镜像是 `edgeAnchor`：四段共用画布，只需在 `stay`（或 `assets.dock`）声明一次，由 `getDockEdgeAnchor` 读取；停左缘不镜像、停右缘镜像。
 
@@ -185,7 +185,7 @@ src/assets/pets/example_pet/
 
 ### 第 2 步：在 `src/core/petCatalog.json` 注册角色元信息
 
-打开 `src/core/petCatalog.json`，在 `pets` 数组中追加一条角色配置；如需新增作品系列分类，可先在 `categories` 中补充对应分类项（预置分类为 `genshin` 原神、`hsr` 崩坏：星穹铁道、`zzz` 绝区零、`wuwa` 鸣潮、`other` 其他；已内置角色为 `hutao` 胡桃、`odette` 奥黛塔、`aemeath` 爱弥斯）：
+打开 `src/core/petCatalog.json`，在 `pets` 数组中追加一条角色配置；如需新增作品系列分类，可先在 `categories` 中补充对应分类项（预置分类为 `genshin` 原神、`hsr` 崩坏：星穹铁道、`zzz` 绝区零、`wuwa` 鸣潮、`other` 其他；已内置角色为 `hutao` 胡桃、`odette` 奥黛塔、`aemeath` 爱弥斯、`hiyuki` 绯雪）：
 
 ```json
 {
@@ -219,7 +219,7 @@ src/assets/pets/example_pet/
 
 ### 第 3 步：创建角色资源包并在 `src/core/pets/index.ts` 注册
 
-1. 新建 `src/core/pets/example_pet.ts`，通过 `resolvePetAssetUrl` 指定外置贴图相对路径并导出符合 `PetAssetBundle` 类型的对象（参考 `src/core/pets/hutao.ts`、`src/core/pets/odette.ts` 与 `src/core/pets/aemeath.ts`）：
+1. 新建 `src/core/pets/example_pet.ts`，通过 `resolvePetAssetUrl` 指定外置贴图相对路径并导出符合 `PetAssetBundle` 类型的对象（参考 `src/core/pets/hutao.ts`、`src/core/pets/odette.ts`、`src/core/pets/aemeath.ts` 与 `src/core/pets/hiyuki.ts`）：
 
 ```ts
 import { resolvePetAssetUrl } from "../assetUrl";

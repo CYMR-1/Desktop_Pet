@@ -228,6 +228,49 @@ describe("像素形态素材", () => {
   });
 });
 
+describe("绯雪基础档案与资源配置", () => {
+  const hiyuki = getPetProfile("hiyuki");
+
+  it("归属鸣潮分类且具备完整 11 项基础状态与时段主动台词", () => {
+    expect(hiyuki.id).toBe("hiyuki");
+    expect(hiyuki.name).toBe("绯雪");
+    expect(hiyuki.categoryId).toBe("wuwa");
+    expect(hiyuki.featureIds).toEqual([]);
+    expect(hiyuki.supportsPixelForm).toBe(false);
+
+    for (const state of ALL_PET_STATES) {
+      const expectedFile = state === "dock" ? "dock-stay.webp" : `${state}.webp`;
+      expect(hiyuki.assets[state]?.src).toContain(`pets/hiyuki/${expectedFile}`);
+      expect(hiyuki.lines[state]?.length ?? 0).toBeGreaterThan(0);
+    }
+
+    expect(hiyuki.proactiveLines.morning).toHaveLength(3);
+    expect(hiyuki.proactiveLines.day).toHaveLength(3);
+    expect(hiyuki.proactiveLines.night).toHaveLength(3);
+  });
+
+  it("四段贴边停靠各自取用对应贴图、时长与左缘锚定", () => {
+    expect(getDockSegmentAsset(hiyuki, "appear").src).toContain("pets/hiyuki/dock-appear.webp");
+    expect(getDockSegmentAsset(hiyuki, "stay").src).toContain("pets/hiyuki/dock-stay.webp");
+    expect(getDockSegmentAsset(hiyuki, "blink").src).toContain("pets/hiyuki/dock-blink.webp");
+    expect(getDockSegmentAsset(hiyuki, "vanish").src).toContain("pets/hiyuki/dock-vanish.webp");
+
+    for (const phase of ["appear", "stay", "blink", "vanish"] as PetDockPhase[]) {
+      expect(hasDockSegment(hiyuki, phase)).toBe(true);
+    }
+
+    expect(getDockPhaseDurationMs(hiyuki, "appear")).toBe(1_008);
+    expect(getDockPhaseDurationMs(hiyuki, "stay")).toBe(0);
+    expect(getDockPhaseDurationMs(hiyuki, "blink")).toBe(450);
+    expect(getDockPhaseDurationMs(hiyuki, "vanish")).toBe(1_008);
+    expect(getDockEdgeAnchor(hiyuki)).toBe("left");
+    expect(getPetRenderAsset(hiyuki, "dock", "appear").src).toContain(
+      "pets/hiyuki/dock-appear.webp"
+    );
+    expect(getPetRenderAsset(hiyuki, "dock", "blink").src).toContain("pets/hiyuki/dock-blink.webp");
+  });
+});
+
 describe("resolveProactivePeriod", () => {
   it("按小时划分清晨问候 / 白天提醒 / 深夜劝睡", () => {
     expect(resolveProactivePeriod(5)).toBe("morning");
