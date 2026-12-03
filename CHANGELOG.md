@@ -6,6 +6,13 @@
 
 （暂无）
 
+## [v0.17.1] - 2026-12-03
+
+### Added
+- **《鸣潮》新角色「绯雪（Hiyuki）」接入**：在「鸣潮」分类下新增绯雪（`hiyuki`），内置专属绯红主题色、官方设定人设、11 个常规互动/行为状态的中文台词以及清晨/白天/深夜主动搭话台词。
+- **绯雪全套透明 WebP 桌面宠物素材**：交付 14 个 `640×720 RGBA` 透明 WebP 资源，包含独立重绘眨眼关键帧的待机动画（`idle`）、24 帧平滑循环右向漫步动画（`walk`）、`drag` / `happy` / `sleep` / `angry` / `yawn` / `stretch` / `look` / `pat` 常规互动状态，以及完整的四段左缘贴边停靠动画（`dock-appear` / `dock-stay` / `dock-blink` / `dock-vanish`）。
+- **测试与扩展文档同步**：补充 `petRegistry.test.ts` 与 `catalog.rs` 对绯雪常规状态与四段贴边参数的单元测试，并同步更新 `README.md` 与 `docs/EXTENDING.md`。
+
 ## [v0.16.0] - 2026-12-03
 
 ### Added
