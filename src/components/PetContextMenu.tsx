@@ -31,6 +31,14 @@ interface PetContextMenuProps {
   pixelFlying?: boolean;
   onTogglePixelForm?: () => void;
   onTogglePixelFlight?: () => void;
+  /** 当前角色是否支持「铃音祈福」（绯雪专属） */
+  supportsFrostBell?: boolean;
+  frostRitualActive?: boolean;
+  frostFocusActive?: boolean;
+  frostFocusMinutes?: number;
+  frostFocusRemainingText?: string;
+  onRingFrostBell?: () => void;
+  onToggleFrostFocus?: () => void;
   onSwitchPet: (petId: PetId) => void;
   onToggleAlwaysOnTop: () => void;
   onTogglePassthrough: () => void;
@@ -97,6 +105,13 @@ export const PetContextMenu = forwardRef<HTMLDivElement, PetContextMenuProps>(
       pixelFlying = false,
       onTogglePixelForm,
       onTogglePixelFlight,
+      supportsFrostBell = false,
+      frostRitualActive = false,
+      frostFocusActive = false,
+      frostFocusMinutes = 25,
+      frostFocusRemainingText = "",
+      onRingFrostBell,
+      onToggleFrostFocus,
       onSwitchPet,
       onToggleAlwaysOnTop,
       onTogglePassthrough,
@@ -239,6 +254,8 @@ export const PetContextMenu = forwardRef<HTMLDivElement, PetContextMenuProps>(
       getPetRect,
       supportsPixelForm,
       pixelForm,
+      supportsFrostBell,
+      frostFocusActive,
     ]);
 
     // 布局坐标或子视图变化后立即同步穿透热区
@@ -388,6 +405,43 @@ export const PetContextMenu = forwardRef<HTMLDivElement, PetContextMenuProps>(
                     </span>
                   </button>
                 )}
+
+                <div className="context-menu-divider" />
+              </>
+            )}
+
+            {supportsFrostBell && (
+              <>
+                <button
+                  type="button"
+                  className="context-menu-item"
+                  disabled={frostRitualActive}
+                  onClick={() => {
+                    onRingFrostBell?.();
+                    onClose();
+                  }}
+                  role="menuitem"
+                >
+                  <span>摇铃求取护符</span>
+                  <span className="context-menu-badge">
+                    {frostRitualActive ? "祈福中" : "未来之什一"}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  className="context-menu-item"
+                  onClick={() => {
+                    onToggleFrostFocus?.();
+                    onClose();
+                  }}
+                  role="menuitem"
+                >
+                  <span>{frostFocusActive ? "结束凝霜守望" : "开启凝霜守望"}</span>
+                  <span className="context-menu-badge">
+                    {frostFocusActive ? frostFocusRemainingText : `${frostFocusMinutes}分钟`}
+                  </span>
+                </button>
 
                 <div className="context-menu-divider" />
               </>

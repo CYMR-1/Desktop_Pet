@@ -7,6 +7,8 @@ import {
   getFeatureIdFromSection,
   getPetFeatureBoolean,
   getPetFeatureDescriptors,
+  getPetFeatureNumber,
+  getPetFeatureString,
   getPetFeatureValues,
   getVisibleSettingsNavItems,
   getVisibleStudioNavGroups,
@@ -34,14 +36,20 @@ function withRuntimeReady(profile: PetProfile, ready: boolean): PetProfile {
 describe("角色专属设置分区", () => {
   it("只有声明了功能的角色能看到对应分区", () => {
     const aemeath = getPetProfile("aemeath");
+    const hiyuki = getPetProfile("hiyuki");
     const hutao = getPetProfile("hutao");
+    const odette = getPetProfile("odette");
 
     const aemeathFeatures = getPetFeatureDescriptors(aemeath).map((item) => item.id);
+    const hiyukiFeatures = getPetFeatureDescriptors(hiyuki).map((item) => item.id);
     const hutaoFeatures = getPetFeatureDescriptors(hutao).map((item) => item.id);
+    const odetteFeatures = getPetFeatureDescriptors(odette).map((item) => item.id);
 
-    expect(aemeathFeatures).toContain("pixel-form");
-    // 胡桃的目录条目没有声明 pixel-form，设置页里就该彻底看不到
-    expect(hutaoFeatures).not.toContain("pixel-form");
+    expect(aemeathFeatures).toEqual(["pixel-form"]);
+    expect(hiyukiFeatures).toEqual(["frost-bell"]);
+    // 胡桃和奥黛塔的目录条目没有声明专属功能，设置页里彻底看不到
+    expect(hutaoFeatures).toEqual([]);
+    expect(odetteFeatures).toEqual([]);
   });
 
   it("导航项按角色动态生成，专属分区插在「关于与维护」之前", () => {
@@ -82,16 +90,27 @@ describe("角色专属设置分区", () => {
 
     expect(getPetFeatureDescriptors(notReady)).toHaveLength(0);
     expect(isSettingsSectionVisible("feature:pixel-form", notReady)).toBe(false);
+
+    const hiyuki = getPetProfile("hiyuki");
+    const hiyukiMissingBell: PetProfile = {
+      ...hiyuki,
+      assets: { ...hiyuki.assets, bell: undefined },
+    };
+    expect(getPetFeatureDescriptors(hiyukiMissingBell)).toHaveLength(0);
+    expect(isSettingsSectionVisible("feature:frost-bell", hiyukiMissingBell)).toBe(false);
   });
 
   it("分区标识解析与合法性校验覆盖功能分区", () => {
     expect(isPetFeatureSection("feature:pixel-form")).toBe(true);
+    expect(isPetFeatureSection("feature:frost-bell")).toBe(true);
     expect(isPetFeatureSection("general")).toBe(false);
     expect(getFeatureIdFromSection("feature:pixel-form")).toBe("pixel-form");
+    expect(getFeatureIdFromSection("feature:frost-bell")).toBe("frost-bell");
     expect(getFeatureIdFromSection("general")).toBeNull();
 
     expect(isValidSettingsSection("general")).toBe(true);
     expect(isValidSettingsSection("feature:pixel-form")).toBe(true);
+    expect(isValidSettingsSection("feature:frost-bell")).toBe(true);
     // 未登记的功能分区不算合法，避免直达链接把用户带进不存在的页面
     expect(isValidSettingsSection("feature:unknown-feature")).toBe(false);
     expect(isValidSettingsSection("feature:")).toBe(false);
@@ -102,11 +121,22 @@ describe("角色专属设置分区", () => {
   it("功能描述与 Rust 侧注册表的标识保持一致", () => {
     // 这里固定住标识与分区名，Rust 的 PetFeatureSpec.section 必须完全一致，
     // 否则「前端能点、后端拒绝写入」这种错配不会被任何单侧测试发现
-    const descriptor = findPetFeatureDescriptor("pixel-form");
-    expect(descriptor).not.toBeNull();
-    expect(descriptor?.section).toBe("feature:pixel-form");
-    expect(descriptor?.items.map((item) => item.key)).toEqual(["autoTransform", "autoFly"]);
-    expect(PET_FEATURE_DESCRIPTORS).toHaveLength(1);
+    const pixelDescriptor = findPetFeatureDescriptor("pixel-form");
+    expect(pixelDescriptor).not.toBeNull();
+    expect(pixelDescriptor?.section).toBe("feature:pixel-form");
+    expect(pixelDescriptor?.items.map((item) => item.key)).toEqual(["autoTransform", "autoFly"]);
+
+    const bellDescriptor = findPetFeatureDescriptor("frost-bell");
+    expect(bellDescriptor).not.toBeNull();
+    expect(bellDescriptor?.section).toBe("feature:frost-bell");
+    expect(bellDescriptor?.items.map((item) => item.key)).toEqual([
+      "bellSoundEnabled",
+      "frostAuraEnabled",
+      "blessingCategory",
+      "focusMinutes",
+      "quietDuringFocus",
+    ]);
+    expect(PET_FEATURE_DESCRIPTORS).toHaveLength(2);
   });
 
   it("像素形态设置文案不与左键双击呼出聊天气泡冲突", () => {
@@ -144,6 +174,59 @@ describe("角色专属设置取值", () => {
 
     // 未登记的功能直接给兜底值
     expect(getPetFeatureBoolean({ petFeatures: {} }, "unknown", "autoFly", true)).toBe(true);
+  });
+
+  it("数值与字符串设置读取支持默认值与目录一致性门禁", () => {
+    expect(
+      getPetFeatureNumber({ petFeatures: {} }, "frost-bell", "focusMinutes", 25)
+    ).toBe(25);
+    expect(
+      getPetFeatureNumber(
+        { petFeatures: { "frost-bell": { focusMinutes: 45 } } },
+        "frost-bell",
+        "focusMinutes",
+        25
+      )
+    ).toBe(45);
+    expect(
+      getPetFeatureNumber(
+        { petFeatures: { "frost-bell": { focusMinutes: "bad" } } },
+        "frost-bell",
+        "focusMinutes",
+        25
+      )
+    ).toBe(25);
+
+    expect(
+      getPetFeatureString(
+        { petFeatures: { "frost-bell": { blessingCategory: "study" } } },
+        "frost-bell",
+        "blessingCategory",
+        "all"
+      )
+    ).toBe("study");
+
+    setCatalogConsistent(false);
+    try {
+      expect(
+        getPetFeatureNumber(
+          { petFeatures: { "frost-bell": { focusMinutes: 45 } } },
+          "frost-bell",
+          "focusMinutes",
+          25
+        )
+      ).toBe(25);
+      expect(
+        getPetFeatureString(
+          { petFeatures: { "frost-bell": { blessingCategory: "study" } } },
+          "frost-bell",
+          "blessingCategory",
+          "all"
+        )
+      ).toBe("all");
+    } finally {
+      setCatalogConsistent(true);
+    }
   });
 });
 
@@ -243,6 +326,7 @@ describe("新版 Studio 信息架构与零破坏路由映射", () => {
 
   it("resolveSettingsRoute 正确映射旧版 window/about 路由、专属分区回落与非法输入", () => {
     const aemeath = getPetProfile("aemeath");
+    const hiyuki = getPetProfile("hiyuki");
     const hutao = getPetProfile("hutao");
 
     expect(resolveSettingsRoute("window", hutao)).toEqual({
@@ -257,6 +341,12 @@ describe("新版 Studio 信息架构与零破坏路由映射", () => {
       section: "feature:pixel-form",
     });
     expect(resolveSettingsRoute("feature:pixel-form", hutao)).toEqual({
+      section: "behavior",
+    });
+    expect(resolveSettingsRoute("feature:frost-bell", hiyuki)).toEqual({
+      section: "feature:frost-bell",
+    });
+    expect(resolveSettingsRoute("feature:frost-bell", aemeath)).toEqual({
       section: "behavior",
     });
     expect(resolveStudioSettingsSection("unknown", aemeath)).toBe("general");

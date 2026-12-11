@@ -28,6 +28,12 @@ interface PetSpriteProps {
   lockedPosition?: boolean;
   /** 贴边停靠时靠住的一侧，用于播放对应方向的倚靠动画 */
   dockEdge?: "left" | "right" | null;
+  /** 绯雪专属「铃音祈福」：是否显示霜雪绯樱光效 */
+  frostAuraActive?: boolean;
+  /** 绯雪专属「铃音祈福」：凝霜守望倒计时是否进行中 */
+  frostFocusActive?: boolean;
+  /** 绯雪专属「铃音祈福」：倒计时胶囊文本（如 24:59） */
+  frostFocusCountdownText?: string | null;
   /** 单次播放片段自然播完后回调，由状态机推进下一步 */
   onSingleShotEnd?: () => void;
   /** 视频 / 图片加载或解码失败，由状态机兜底回到安全形态 */
@@ -173,6 +179,46 @@ function renderHeadPatEffects() {
   );
 }
 
+/**
+ * 绯雪专属「铃音祈福」凝霜绯樱装饰层
+ * 纯 `pointer-events: none` 视觉氛围层，不影响角色 `<img>` 布局盒与命中轮廓
+ */
+function renderFrostBellEffects(isRitual: boolean) {
+  return (
+    <div
+      className={`pet-frost-effects ${isRitual ? "is-ritual" : ""}`}
+      aria-hidden="true"
+    >
+      <span className="pet-frost-halo" />
+      <span className="pet-frost-particle is-crystal p1">
+        <svg viewBox="0 0 16 16" focusable="false" aria-hidden="true">
+          <path d="M8 1v14M1 8h14M3.2 3.2l9.6 9.6M12.8 3.2L3.2 12.8" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+        </svg>
+      </span>
+      <span className="pet-frost-particle is-petal p2">
+        <svg viewBox="0 0 16 16" focusable="false" aria-hidden="true">
+          <path d="M8 2c2.5 2.4 4.2 5.2 4.2 8.1A4.2 4.2 0 0 1 8 14.3a4.2 4.2 0 0 1-4.2-4.2C3.8 7.2 5.5 4.4 8 2Z" fill="currentColor" />
+        </svg>
+      </span>
+      <span className="pet-frost-particle is-crystal p3">
+        <svg viewBox="0 0 16 16" focusable="false" aria-hidden="true">
+          <path d="M8 1.5l1.8 4.7 4.7 1.8-4.7 1.8L8 14.5l-1.8-4.7L1.5 8l4.7-1.8L8 1.5Z" fill="currentColor" />
+        </svg>
+      </span>
+      <span className="pet-frost-particle is-petal p4">
+        <svg viewBox="0 0 16 16" focusable="false" aria-hidden="true">
+          <path d="M8 2c2.5 2.4 4.2 5.2 4.2 8.1A4.2 4.2 0 0 1 8 14.3a4.2 4.2 0 0 1-4.2-4.2C3.8 7.2 5.5 4.4 8 2Z" fill="currentColor" />
+        </svg>
+      </span>
+      <span className="pet-frost-particle is-crystal p5">
+        <svg viewBox="0 0 16 16" focusable="false" aria-hidden="true">
+          <path d="M8 1.5l1.8 4.7 4.7 1.8-4.7 1.8L8 14.5l-1.8-4.7L1.5 8l4.7-1.8L8 1.5Z" fill="currentColor" />
+        </svg>
+      </span>
+    </div>
+  );
+}
+
 /** 宠物渲染组件：仅负责根据状态与渲染器类型展示对应视觉内容与交互载体 */
 export const PetSprite = forwardRef<HTMLDivElement, PetSpriteProps>(
   function PetSprite(
@@ -185,6 +231,9 @@ export const PetSprite = forwardRef<HTMLDivElement, PetSpriteProps>(
       flipped = false,
       lockedPosition = false,
       dockEdge = null,
+      frostAuraActive = false,
+      frostFocusActive = false,
+      frostFocusCountdownText = null,
       onSingleShotEnd,
       onMediaError,
       onPointerDown,
@@ -245,6 +294,13 @@ export const PetSprite = forwardRef<HTMLDivElement, PetSpriteProps>(
         aria-label={`${profile.name}桌面宠物`}
       >
         {renderPetVisual(asset, profile, flipped, mediaCallbacks)}
+        {frostAuraActive && renderFrostBellEffects(state === "bell")}
+        {frostFocusActive && frostFocusCountdownText && (
+          <div className="pet-frost-focus-pill" aria-hidden="true">
+            <span className="pet-frost-focus-dot" />
+            <span>{frostFocusCountdownText}</span>
+          </div>
+        )}
         {state === "pat" && renderHeadPatEffects()}
       </div>
     );

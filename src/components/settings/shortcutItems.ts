@@ -53,6 +53,18 @@ export const SHORTCUT_ITEMS: ShortcutItemMeta[] = [
     description: "在像素形态下手动起飞或降落",
     featureId: "pixel-form",
   },
+  {
+    action: "ringFrostBell",
+    label: "摇铃求取护符",
+    description: "摇动岁主遗物「铃」求取今日祈福护符",
+    featureId: "frost-bell",
+  },
+  {
+    action: "toggleFrostFocus",
+    label: "开关凝霜守望",
+    description: "开始或结束当前角色的「凝霜守望」倒计时",
+    featureId: "frost-bell",
+  },
 ];
 
 /** 按当前角色激活的功能列表筛选生效中的快捷键项 */

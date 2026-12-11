@@ -252,7 +252,7 @@ mod tests {
         assert_eq!(hiyuki.name, "绯雪");
         assert_eq!(hiyuki.category_id, "wuwa");
         assert!(!hiyuki.theme.accent.is_empty());
-        assert!(hiyuki.features.is_empty());
+        assert_eq!(hiyuki.features, vec!["frost-bell"]);
     }
 
     #[test]
@@ -273,18 +273,25 @@ mod tests {
 
     #[test]
     fn pet_declares_feature_only_for_declared_pets() {
-        // 爱弥斯声明了像素形态，胡桃、奥黛塔与绯雪没有
+        // 爱弥斯声明了像素形态，绯雪声明了铃音祈福，胡桃与奥黛塔无专属功能
         assert!(pet_declares_feature("aemeath", "pixel-form"));
         assert!(!pet_declares_feature("hutao", "pixel-form"));
         assert!(!pet_declares_feature("odette", "pixel-form"));
         assert!(!pet_declares_feature("hiyuki", "pixel-form"));
+
+        assert!(pet_declares_feature("hiyuki", "frost-bell"));
+        assert!(!pet_declares_feature("aemeath", "frost-bell"));
+        assert!(!pet_declares_feature("hutao", "frost-bell"));
+        assert!(!pet_declares_feature("odette", "frost-bell"));
+
         // 未知角色一律不认，避免写入时回退到默认角色导致归属错配
         assert!(!pet_declares_feature("unknown", "pixel-form"));
+        assert!(!pet_declares_feature("unknown", "frost-bell"));
         assert!(!pet_declares_feature("aemeath", "unknown-feature"));
 
         assert_eq!(pet_feature_ids("aemeath"), vec!["pixel-form"]);
+        assert_eq!(pet_feature_ids("hiyuki"), vec!["frost-bell"]);
         assert!(pet_feature_ids("hutao").is_empty());
-        assert!(pet_feature_ids("hiyuki").is_empty());
     }
 
     #[test]

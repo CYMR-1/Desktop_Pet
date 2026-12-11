@@ -58,7 +58,7 @@ struct ShortcutEntry {
     feature_id: Option<&'static str>,
 }
 
-fn collect_shortcut_entries(settings: &ShortcutSettings) -> [ShortcutEntry; 8] {
+fn collect_shortcut_entries(settings: &ShortcutSettings) -> [ShortcutEntry; 10] {
     [
         ShortcutEntry {
             action: "toggleVisibility",
@@ -99,6 +99,16 @@ fn collect_shortcut_entries(settings: &ShortcutSettings) -> [ShortcutEntry; 8] {
             action: "togglePixelFlight",
             accelerator: settings.bindings.toggle_pixel_flight.trim().to_string(),
             feature_id: Some("pixel-form"),
+        },
+        ShortcutEntry {
+            action: "ringFrostBell",
+            accelerator: settings.bindings.ring_frost_bell.trim().to_string(),
+            feature_id: Some("frost-bell"),
+        },
+        ShortcutEntry {
+            action: "toggleFrostFocus",
+            accelerator: settings.bindings.toggle_frost_focus.trim().to_string(),
+            feature_id: Some("frost-bell"),
         },
     ]
 }
@@ -460,6 +470,18 @@ pub fn handle_shortcut_triggered(app: &AppHandle, shortcut: &Shortcut, state: Sh
                 let _ = app.emit("pet:pixel-form-command", "toggleFlight");
             }
         }
+        "ringFrostBell" => {
+            let pet_id = app.state::<PetWindowState>().snapshot_settings().pet_id;
+            if crate::catalog::pet_declares_feature(&pet_id, "frost-bell") {
+                let _ = app.emit("pet:frost-bell-command", "ringBell");
+            }
+        }
+        "toggleFrostFocus" => {
+            let pet_id = app.state::<PetWindowState>().snapshot_settings().pet_id;
+            if crate::catalog::pet_declares_feature(&pet_id, "frost-bell") {
+                let _ = app.emit("pet:frost-bell-command", "toggleFocus");
+            }
+        }
         _ => {}
     }
 }
@@ -511,11 +533,13 @@ mod tests {
                 open_settings: "Alt+Shift+S".to_string(),
                 toggle_pixel_form: "Alt+Shift+M".to_string(),
                 toggle_pixel_flight: "Alt+Shift+F".to_string(),
+                ring_frost_bell: "Alt+Shift+B".to_string(),
+                toggle_frost_focus: "Alt+Shift+G".to_string(),
             },
         };
 
         let planned = plan_shortcut_registrations(&settings, false, "aemeath");
-        assert_eq!(planned.len(), 8);
+        assert_eq!(planned.len(), 10);
 
         assert!(planned[0].shortcut.is_some());
         assert_eq!(planned[0].status.error, None);
@@ -540,6 +564,9 @@ mod tests {
         assert!(planned[5].shortcut.is_some());
         assert!(planned[6].shortcut.is_some());
         assert!(planned[7].shortcut.is_some());
+        // 爱弥斯未声明 frost-bell：跳过第 8、9 项
+        assert!(planned[8].shortcut.is_none());
+        assert!(planned[9].shortcut.is_none());
     }
 
     #[test]
@@ -556,12 +583,14 @@ mod tests {
                 // 故意与 toggleVisibility 冲突，验证非专属角色不参与冲突检测
                 toggle_pixel_form: "Alt+Shift+H".to_string(),
                 toggle_pixel_flight: "Alt+Shift+F".to_string(),
+                ring_frost_bell: "Alt+Shift+B".to_string(),
+                toggle_frost_focus: "Alt+Shift+G".to_string(),
             },
         };
 
-        // 爱弥斯声明了 pixel-form：规划 8 项并检测出 togglePixelForm 冲突
+        // 爱弥斯声明了 pixel-form：规划 10 项并检测出 togglePixelForm 冲突
         let aemeath_planned = plan_shortcut_registrations(&settings, false, "aemeath");
-        assert_eq!(aemeath_planned.len(), 8);
+        assert_eq!(aemeath_planned.len(), 10);
         assert_eq!(aemeath_planned[6].action, "togglePixelForm");
         assert!(aemeath_planned[6].shortcut.is_none());
         assert_eq!(
@@ -572,17 +601,28 @@ mod tests {
         assert!(aemeath_planned[7].shortcut.is_some());
         assert_eq!(aemeath_planned[7].status.error, None);
 
-        // 胡桃未声明 pixel-form：跳过 2 项专属快捷键且不报冲突，保留配置字符串
+        // 胡桃未声明任何专属功能：跳过 4 项专属快捷键且不报冲突，保留配置字符串
         let hutao_planned = plan_shortcut_registrations(&settings, false, "hutao");
-        assert_eq!(hutao_planned.len(), 8);
+        assert_eq!(hutao_planned.len(), 10);
         assert!(hutao_planned[0].shortcut.is_some());
-        for idx in [6, 7] {
+        for idx in [6, 7, 8, 9] {
             assert!(hutao_planned[idx].shortcut.is_none());
             assert!(!hutao_planned[idx].status.registered);
             assert_eq!(hutao_planned[idx].status.error, None);
         }
         assert_eq!(hutao_planned[6].status.accelerator, "Alt+Shift+H");
         assert_eq!(hutao_planned[7].status.accelerator, "Alt+Shift+F");
+
+        // 绯雪声明了 frost-bell：规划启用第 8、9 项，跳过第 6、7 项（不触发冲突）
+        let hiyuki_planned = plan_shortcut_registrations(&settings, false, "hiyuki");
+        assert_eq!(hiyuki_planned.len(), 10);
+        assert!(hiyuki_planned[6].shortcut.is_none());
+        assert_eq!(hiyuki_planned[6].status.error, None);
+        assert!(hiyuki_planned[7].shortcut.is_none());
+        assert_eq!(hiyuki_planned[8].action, "ringFrostBell");
+        assert!(hiyuki_planned[8].shortcut.is_some());
+        assert_eq!(hiyuki_planned[9].action, "toggleFrostFocus");
+        assert!(hiyuki_planned[9].shortcut.is_some());
     }
 
     #[test]
@@ -612,6 +652,8 @@ mod tests {
                 open_settings: "".to_string(),         // 清空
                 toggle_pixel_form: "".to_string(),
                 toggle_pixel_flight: "".to_string(),
+                ring_frost_bell: "".to_string(),
+                toggle_frost_focus: "".to_string(),
             },
         };
 
@@ -660,6 +702,8 @@ mod tests {
                 open_settings: "".to_string(),
                 toggle_pixel_form: "Alt+Shift+M".to_string(),
                 toggle_pixel_flight: "Alt+Shift+F".to_string(),
+                ring_frost_bell: "".to_string(),
+                toggle_frost_focus: "".to_string(),
             },
         };
 
@@ -671,6 +715,48 @@ mod tests {
         let unreg_actions: Vec<&str> = diff.to_unregister.iter().map(|(a, _)| *a).collect();
         assert!(unreg_actions.contains(&"togglePixelForm"));
         assert!(unreg_actions.contains(&"togglePixelFlight"));
+        assert!(diff.to_register.is_empty());
+    }
+
+    #[test]
+    fn compute_shortcut_diff_unregisters_frost_bell_shortcuts_when_switching_away_from_hiyuki() {
+        let mut prev: HashMap<&'static str, (Shortcut, String)> = HashMap::new();
+        prev.insert(
+            "toggleVisibility",
+            ("Alt+Shift+H".parse().unwrap(), "Alt+Shift+H".to_string()),
+        );
+        prev.insert(
+            "ringFrostBell",
+            ("Alt+Shift+B".parse().unwrap(), "Alt+Shift+B".to_string()),
+        );
+        prev.insert(
+            "toggleFrostFocus",
+            ("Alt+Shift+G".parse().unwrap(), "Alt+Shift+G".to_string()),
+        );
+
+        let settings = ShortcutSettings {
+            enabled: true,
+            bindings: ShortcutBindings {
+                toggle_visibility: "Alt+Shift+H".to_string(),
+                toggle_passthrough: "".to_string(),
+                toggle_always_on_top: "".to_string(),
+                toggle_auto_walk: "".to_string(),
+                open_chat: "".to_string(),
+                open_settings: "".to_string(),
+                toggle_pixel_form: "".to_string(),
+                toggle_pixel_flight: "".to_string(),
+                ring_frost_bell: "Alt+Shift+B".to_string(),
+                toggle_frost_focus: "Alt+Shift+G".to_string(),
+            },
+        };
+
+        let diff = compute_shortcut_diff(&prev, &settings, false, "hutao");
+        assert!(diff.kept_actions.contains("toggleVisibility"));
+        assert_eq!(diff.kept_actions.len(), 1);
+        assert_eq!(diff.to_unregister.len(), 2);
+        let unreg_actions: Vec<&str> = diff.to_unregister.iter().map(|(a, _)| *a).collect();
+        assert!(unreg_actions.contains(&"ringFrostBell"));
+        assert!(unreg_actions.contains(&"toggleFrostFocus"));
         assert!(diff.to_register.is_empty());
     }
 
@@ -691,6 +777,8 @@ mod tests {
                 open_settings: "".to_string(),
                 toggle_pixel_form: "".to_string(),
                 toggle_pixel_flight: "".to_string(),
+                ring_frost_bell: "".to_string(),
+                toggle_frost_focus: "".to_string(),
             },
         };
 

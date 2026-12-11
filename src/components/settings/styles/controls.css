@@ -652,6 +652,63 @@ html[data-window="settings"] {
     color: var(--text-secondary);
     background: rgba(255, 255, 255, 0.015);
   }
+
+  /* 绯雪专属「铃音祈福」护符展示卡 */
+  & .frost-talisman-card {
+    padding: 13px 16px;
+    border-bottom: 1px solid var(--border-subtle);
+    background: linear-gradient(
+      135deg,
+      var(--accent-soft, rgba(214, 69, 80, 0.14)) 0%,
+      rgba(176, 224, 255, 0.06) 100%
+    );
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  & .frost-talisman-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  & .frost-talisman-title {
+    font-size: 13.5px;
+    font-weight: 650;
+    color: var(--text-primary);
+  }
+
+  & .frost-talisman-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  & .frost-talisman-blessing {
+    margin: 0;
+    font-size: 12.5px;
+    line-height: 1.55;
+    color: var(--text-primary);
+  }
+
+  & .frost-talisman-hint {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    font-size: 11.5px;
+    color: var(--text-secondary);
+  }
+
+  & .frost-talisman-empty {
+    font-size: 12.5px;
+    line-height: 1.55;
+    color: var(--text-secondary);
+  }
 }
 
 @media (max-width: 700px) {

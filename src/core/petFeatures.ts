@@ -143,6 +143,58 @@ export const PET_FEATURE_DESCRIPTORS: PetFeatureDescriptor[] = [
     ],
     isRuntimeReady: (profile) => profile.supportsPixelForm,
   },
+  {
+    id: "frost-bell",
+    section: "feature:frost-bell",
+    label: "铃音祈福",
+    subtitle: "摇动岁主遗物「铃」求取祈福护符，并开启凝霜守望专注与茶歇提醒（绯雪专属）",
+    items: [
+      {
+        key: "bellSoundEnabled",
+        label: "摇铃清音提示",
+        description: "求符摇铃及凝霜守望开始/结束时奏响清脆神铃余韵",
+        defaultValue: true,
+      },
+      {
+        key: "frostAuraEnabled",
+        label: "凝霜绯樱光效",
+        description: "摇铃祈福与凝霜守望期间在绯雪身畔飘落霜晶与绯樱花瓣",
+        defaultValue: true,
+      },
+      {
+        key: "blessingCategory",
+        kind: "enum",
+        label: "祈福护符侧重",
+        description: "决定「未来之什一」摇铃求符时优先抽取的祈福方向",
+        defaultValue: "all",
+        options: [
+          { value: "all", label: "综合顺遂" },
+          { value: "study", label: "考学精进" },
+          { value: "work", label: "事务安稳" },
+          { value: "inspiration", label: "灵光乍现" },
+          { value: "rest", label: "玉露安神" },
+        ],
+      },
+      {
+        key: "focusMinutes",
+        kind: "number",
+        label: "凝霜守望时长",
+        description: "单轮「凝霜守望」专注/玉露茶歇计时长度，到时摇铃送出祈福护符",
+        min: 5,
+        max: 90,
+        step: 5,
+        unit: "分钟",
+        defaultValue: 25,
+      },
+      {
+        key: "quietDuringFocus",
+        label: "守望期间静心勿扰",
+        description: "开启凝霜守望倒计时期间暂停自主漫步、自动打盹与主动搭话，保持安静陪伴",
+        defaultValue: true,
+      },
+    ],
+    isRuntimeReady: (profile) => Boolean(profile.assets.bell),
+  },
 ];
 
 /**
@@ -155,6 +207,13 @@ export const PET_FEATURE_DEFAULT_VALUES: Record<string, Record<string, unknown>>
   "pixel-form": {
     autoTransform: true,
     autoFly: true,
+  },
+  "frost-bell": {
+    bellSoundEnabled: true,
+    frostAuraEnabled: true,
+    blessingCategory: "all",
+    focusMinutes: 25,
+    quietDuringFocus: true,
   },
 };
 
@@ -445,4 +504,32 @@ export function getPetFeatureBoolean(
   }
   const raw = getPetFeatureValues(settings, featureId)[key];
   return typeof raw === "boolean" ? raw : fallback;
+}
+
+/** 读取某功能里的有限数值设置；目录版本不一致或类型不符时返回兜底值 */
+export function getPetFeatureNumber(
+  settings: Pick<AppSettings, "petFeatures">,
+  featureId: string,
+  key: string,
+  fallback: number
+): number {
+  if (!catalogConsistent) {
+    return fallback;
+  }
+  const raw = getPetFeatureValues(settings, featureId)[key];
+  return typeof raw === "number" && Number.isFinite(raw) ? raw : fallback;
+}
+
+/** 读取某功能里的字符串设置（如枚举项）；目录版本不一致或类型不符时返回兜底值 */
+export function getPetFeatureString(
+  settings: Pick<AppSettings, "petFeatures">,
+  featureId: string,
+  key: string,
+  fallback: string
+): string {
+  if (!catalogConsistent) {
+    return fallback;
+  }
+  const raw = getPetFeatureValues(settings, featureId)[key];
+  return typeof raw === "string" && raw.length > 0 ? raw : fallback;
 }

@@ -58,7 +58,9 @@ export type ShortcutActionId =
   | "openChat"
   | "openSettings"
   | "togglePixelForm"
-  | "togglePixelFlight";
+  | "togglePixelFlight"
+  | "ringFrostBell"
+  | "toggleFrostFocus";
 
 /** 全局快捷键动作绑定映射 */
 export interface ShortcutBindings {
@@ -70,6 +72,8 @@ export interface ShortcutBindings {
   openSettings: string;
   togglePixelForm: string;
   togglePixelFlight: string;
+  ringFrostBell: string;
+  toggleFrostFocus: string;
 }
 
 /** 全局快捷键持久化配置 */
@@ -199,6 +203,7 @@ export type PetState =
   | "cool"
   | "surprised"
   | "snowman"
+  | "bell"
   | "pat"
   | "dock"
   | "pixelIdle"
@@ -226,6 +231,45 @@ export interface PixelFormRuntimeState {
 
 /** 设置窗口发往主窗口的像素形态手动控制动作 */
 export type PixelFormCommandAction = "toggleForm" | "toggleFlight";
+
+/** 绯雪专属「铃音祈福」祈福侧重分类 */
+export type FrostBellCategory = "all" | "study" | "work" | "inspiration" | "rest";
+
+/** 绯雪专属祈福护符吉运等级 */
+export type FrostBellRank = "大吉" | "霜晴" | "中吉" | "小吉";
+
+/** 单张祈福护符签文 */
+export interface FrostBellTalisman {
+  id: string;
+  category: Exclude<FrostBellCategory, "all">;
+  categoryLabel: string;
+  rank: FrostBellRank;
+  title: string;
+  blessing: string;
+  hint: string;
+}
+
+/** 当日抽签缓存记录（按角色与本地日期隔离） */
+export interface FrostBellDailyRecord {
+  dateKey: string;
+  talisman: FrostBellTalisman;
+  drawnAt: number;
+  drawCount: number;
+}
+
+/** 设置窗口发往主窗口的「铃音祈福」手动控制动作 */
+export type FrostBellCommandAction = "ringBell" | "toggleFocus";
+
+/** 主窗口向设置窗口同步的「铃音祈福」实时运行状态 */
+export interface FrostBellRuntimeState {
+  petId: PetId;
+  ritualActive: boolean;
+  focusActive: boolean;
+  focusTotalSeconds: number;
+  focusRemainingSeconds: number;
+  todayRecord: FrostBellDailyRecord | null;
+  completedFocusCount: number;
+}
 
 /** 自主漫步撞到屏幕工作区边缘后的行为 */
 export type EdgeBehavior = "bounce" | "dock" | "random";
@@ -644,6 +688,8 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
       openSettings: "Alt+Shift+S",
       togglePixelForm: "Alt+Shift+M",
       togglePixelFlight: "Alt+Shift+F",
+      ringFrostBell: "Alt+Shift+B",
+      toggleFrostFocus: "Alt+Shift+G",
     },
   },
   llm: {

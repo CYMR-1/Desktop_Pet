@@ -790,20 +790,40 @@ mod tests {
             normalize_settings_section(Some("feature:pixel-form")),
             Some("feature:pixel-form".to_string())
         );
+        assert_eq!(
+            normalize_settings_section(Some("feature:frost-bell")),
+            Some("feature:frost-bell".to_string())
+        );
         assert_eq!(normalize_settings_section(Some("feature:unknown")), None);
         assert_eq!(normalize_settings_section(Some("feature:")), None);
     }
 
     #[test]
     fn resolve_settings_section_for_pet_hides_feature_section_for_other_pets() {
-        // 爱弥斯声明了像素形态：直达链接放行
+        // 爱弥斯声明了像素形态，绯雪声明了铃音祈福：各自直达链接放行、彼此隔离
         assert_eq!(
             resolve_settings_section_for_pet(Some("feature:pixel-form"), "aemeath"),
             Some("feature:pixel-form".to_string())
         );
+        assert_eq!(
+            resolve_settings_section_for_pet(Some("feature:frost-bell"), "hiyuki"),
+            Some("feature:frost-bell".to_string())
+        );
+        assert_eq!(
+            resolve_settings_section_for_pet(Some("feature:frost-bell"), "aemeath"),
+            None
+        );
+        assert_eq!(
+            resolve_settings_section_for_pet(Some("feature:pixel-form"), "hiyuki"),
+            None
+        );
         // 胡桃没有声明：同一链接被收窄掉，前端会回落到默认分区
         assert_eq!(
             resolve_settings_section_for_pet(Some("feature:pixel-form"), "hutao"),
+            None
+        );
+        assert_eq!(
+            resolve_settings_section_for_pet(Some("feature:frost-bell"), "hutao"),
             None
         );
         // 公共分区不受角色影响

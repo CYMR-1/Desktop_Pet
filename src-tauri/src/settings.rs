@@ -39,6 +39,10 @@ pub struct ShortcutBindings {
     pub toggle_pixel_form: String,
     /// 像素形态角色专属：切换像素飞行模式
     pub toggle_pixel_flight: String,
+    /// 绯雪专属：摇动岁主之铃求取祈福护符
+    pub ring_frost_bell: String,
+    /// 绯雪专属：开关凝霜守望专注计时
+    pub toggle_frost_focus: String,
 }
 
 impl Default for ShortcutBindings {
@@ -52,6 +56,8 @@ impl Default for ShortcutBindings {
             open_settings: "Alt+Shift+S".to_string(),
             toggle_pixel_form: "Alt+Shift+M".to_string(),
             toggle_pixel_flight: "Alt+Shift+F".to_string(),
+            ring_frost_bell: "Alt+Shift+B".to_string(),
+            toggle_frost_focus: "Alt+Shift+G".to_string(),
         }
     }
 }
@@ -414,6 +420,14 @@ impl AppSettings {
             .shortcuts
             .bindings
             .toggle_pixel_flight
+            .trim()
+            .to_string();
+        self.shortcuts.bindings.ring_frost_bell =
+            self.shortcuts.bindings.ring_frost_bell.trim().to_string();
+        self.shortcuts.bindings.toggle_frost_focus = self
+            .shortcuts
+            .bindings
+            .toggle_frost_focus
             .trim()
             .to_string();
 
@@ -935,6 +949,8 @@ mod tests {
                     open_settings: " Alt+Shift+S ".to_string(),
                     toggle_pixel_form: " Alt+Shift+M ".to_string(),
                     toggle_pixel_flight: " Alt+Shift+F ".to_string(),
+                    ring_frost_bell: " Alt+Shift+B ".to_string(),
+                    toggle_frost_focus: " Alt+Shift+G ".to_string(),
                 },
             },
             llm: LlmSettings {
@@ -971,6 +987,8 @@ mod tests {
             sanitized.shortcuts.bindings.toggle_pixel_flight,
             "Alt+Shift+F"
         );
+        assert_eq!(sanitized.shortcuts.bindings.ring_frost_bell, "Alt+Shift+B");
+        assert_eq!(sanitized.shortcuts.bindings.toggle_frost_focus, "Alt+Shift+G");
         assert_eq!(sanitized.llm.base_url, "https://api.example.com/v1");
         assert_eq!(sanitized.llm.model, "gpt-4o-mini");
         assert_eq!(sanitized.llm.api_key, "sk-test");
@@ -1789,5 +1807,48 @@ mod tests {
         assert!(!backup_ok.disk_read_degraded);
 
         let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn frost_bell_feature_patch_and_legacy_shortcut_defaults_work() {
+        let legacy_json = r#"{
+            "petId": "hiyuki",
+            "shortcuts": {
+                "enabled": true,
+                "bindings": {
+                    "toggleVisibility": "Alt+Shift+H"
+                }
+            }
+        }"#;
+        let mut parsed = serde_json::from_str::<AppSettings>(legacy_json)
+            .expect("反序列化旧版快捷键配置失败")
+            .sanitized();
+        assert_eq!(parsed.shortcuts.bindings.ring_frost_bell, "Alt+Shift+B");
+        assert_eq!(parsed.shortcuts.bindings.toggle_frost_focus, "Alt+Shift+G");
+
+        let mut patch = serde_json::Map::new();
+        patch.insert("focusMinutes".to_string(), serde_json::json!(40));
+        patch.insert("blessingCategory".to_string(), serde_json::json!("study"));
+
+        assert!(parsed
+            .apply_pet_feature_patch("hiyuki", "frost-bell", &patch)
+            .is_ok());
+        assert!(parsed
+            .apply_pet_feature_patch("aemeath", "frost-bell", &patch)
+            .is_err());
+        assert!(parsed
+            .apply_pet_feature_patch("hutao", "frost-bell", &patch)
+            .is_err());
+
+        let mut pixel_patch = serde_json::Map::new();
+        pixel_patch.insert("autoFly".to_string(), serde_json::json!(false));
+        assert!(parsed
+            .apply_pet_feature_patch("hiyuki", "pixel-form", &pixel_patch)
+            .is_err());
+
+        let hiyuki_features = parsed.pet_features_for("hiyuki");
+        let frost_bell = hiyuki_features.get("frost-bell").expect("应包含 frost-bell 切片");
+        assert_eq!(frost_bell.get("focusMinutes"), Some(&serde_json::json!(40.0)));
+        assert_eq!(frost_bell.get("blessingCategory"), Some(&serde_json::json!("study")));
     }
 }

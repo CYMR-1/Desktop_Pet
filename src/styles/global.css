@@ -464,6 +464,140 @@ html[data-window="pet"] .speech-bubble-capsule-actions {
   animation: pet-head-pat 0.9s ease-in-out infinite alternate;
 }
 
+/* 绯雪专属「铃音祈福」：微幅端庄摇铃姿态与霜樱氛围层（纯装饰，不改变布局盒） */
+.pet-state-bell {
+  animation: pet-bell-sway 1.15s ease-in-out infinite;
+}
+
+.pet-frost-effects {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.pet-frost-halo {
+  position: absolute;
+  left: 50%;
+  top: 52%;
+  width: calc(146px * var(--pet-scale, 1));
+  height: calc(146px * var(--pet-scale, 1));
+  margin-left: calc(-73px * var(--pet-scale, 1));
+  margin-top: calc(-73px * var(--pet-scale, 1));
+  border-radius: 999px;
+  border: 1px solid rgba(190, 232, 255, 0.34);
+  background: radial-gradient(
+    circle,
+    rgba(214, 69, 80, 0.14) 0%,
+    rgba(176, 224, 255, 0.16) 52%,
+    rgba(176, 224, 255, 0) 74%
+  );
+  opacity: 0.68;
+  animation: pet-frost-halo-pulse 3.4s ease-in-out infinite;
+}
+
+.pet-frost-effects.is-ritual .pet-frost-halo {
+  opacity: 0.95;
+  border-color: rgba(214, 240, 255, 0.62);
+  animation-duration: 1.6s;
+}
+
+.pet-frost-particle {
+  position: absolute;
+  width: calc(12px * var(--pet-scale, 1));
+  height: calc(12px * var(--pet-scale, 1));
+  opacity: 0;
+  animation: pet-frost-drift 3.8s ease-in-out infinite;
+}
+
+.pet-frost-particle svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.pet-frost-particle.is-crystal {
+  color: #cfefff;
+  filter: drop-shadow(0 0 4px rgba(176, 226, 255, 0.65));
+}
+
+.pet-frost-particle.is-petal {
+  color: #f497a6;
+  filter: drop-shadow(0 0 4px rgba(214, 69, 80, 0.45));
+}
+
+.pet-frost-particle.p1 {
+  left: 14%;
+  top: 22%;
+  animation-delay: 0ms;
+}
+
+.pet-frost-particle.p2 {
+  left: 78%;
+  top: 26%;
+  width: calc(11px * var(--pet-scale, 1));
+  height: calc(11px * var(--pet-scale, 1));
+  animation-delay: 720ms;
+}
+
+.pet-frost-particle.p3 {
+  left: 20%;
+  top: 58%;
+  width: calc(10px * var(--pet-scale, 1));
+  height: calc(10px * var(--pet-scale, 1));
+  animation-delay: 1480ms;
+}
+
+.pet-frost-particle.p4 {
+  left: 82%;
+  top: 62%;
+  animation-delay: 2150ms;
+}
+
+.pet-frost-particle.p5 {
+  left: 50%;
+  top: 10%;
+  width: calc(11px * var(--pet-scale, 1));
+  height: calc(11px * var(--pet-scale, 1));
+  animation-delay: 2800ms;
+}
+
+.pet-frost-effects.is-ritual .pet-frost-particle {
+  animation-duration: 2.2s;
+}
+
+.pet-frost-focus-pill {
+  position: absolute;
+  left: 50%;
+  bottom: 2px;
+  transform: translateX(-50%);
+  pointer-events: none;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(20, 22, 30, 0.86);
+  border: 1px solid rgba(190, 232, 255, 0.44);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.34);
+  color: #eef8ff;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+}
+
+.pet-frost-focus-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--accent, #d64550);
+  box-shadow: 0 0 6px var(--accent-border, rgba(214, 69, 80, 0.7));
+  animation: pet-frost-dot-pulse 1.8s ease-in-out infinite;
+}
+
 /* 像素形态：待机、飞行及拖拽都不叠加任何内层形变、阴影与视线位移
    （飞行姿势由视频本身承担，window 位移由 Rust 控制；拖拽摇晃由外层容器承担，避免内层轮廓与窗口位置错位） */
 :is(.pet-form-pixel, .pet-state-pixelIdle, .pet-state-pixelFly) .pet-image,
@@ -978,6 +1112,58 @@ html[data-window="pet"] .speech-bubble-capsule-actions {
   }
 }
 
+@keyframes pet-bell-sway {
+  0%,
+  100% {
+    transform: translateY(0) rotate(0deg);
+  }
+  30% {
+    transform: translateY(-2px) rotate(-1.5deg);
+  }
+  70% {
+    transform: translateY(-2px) rotate(1.5deg);
+  }
+}
+
+@keyframes pet-frost-halo-pulse {
+  0%,
+  100% {
+    transform: scale(0.95);
+  }
+  50% {
+    transform: scale(1.04);
+  }
+}
+
+@keyframes pet-frost-drift {
+  0% {
+    opacity: 0;
+    transform: translateY(6px) rotate(0deg) scale(0.8);
+  }
+  25% {
+    opacity: 0.9;
+  }
+  80% {
+    opacity: 0.72;
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-22px) rotate(28deg) scale(1.02);
+  }
+}
+
+@keyframes pet-frost-dot-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.8);
+  }
+}
+
 /* 尊重系统「减少动态效果」偏好：关闭逐帧/形变动画与视线位移，保留静态姿态 */
 @media (prefers-reduced-motion: reduce) {
   .pet-image,
@@ -995,13 +1181,21 @@ html[data-window="pet"] .speech-bubble-capsule-actions {
   .pet-state-yawn,
   .pet-state-stretch,
   .pet-state-look,
+  .pet-state-bell,
   .pet-state-pat,
   .pet-state-dock {
     animation: none;
   }
 
-  .pet-pat-heart {
+  .pet-pat-heart,
+  .pet-frost-halo,
+  .pet-frost-particle,
+  .pet-frost-focus-dot {
     animation: none !important;
+  }
+
+  .pet-pat-heart,
+  .pet-frost-particle {
     opacity: 0.85;
   }
 }

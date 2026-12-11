@@ -33,9 +33,9 @@
   - `src/core/usePetStateMachine.ts` 与渲染层 `src/components/PetSprite.tsx` 完全解耦：
     - 基础状态：`idle`、`walk`、`drag`、`happy`、`sleep`、`angry`；
     - 待机微动作与交互：`yawn`、`stretch`、`look`、长按 500ms 摸头 `pat`；
-    - 角色专属彩蛋态：胡桃 `cool` / `surprised`、奥黛塔 `snowman`（通过 `resolveMicroActionPool` 按角色实际 `assets` 过滤，缺素材绝不抽中）；
+    - 角色专属彩蛋态：胡桃 `cool` / `surprised`、奥黛塔 `snowman`（通过 `resolveMicroActionPool` 按角色实际 `assets` 过滤，缺素材绝不抽中）；绯雪专属仪式态 `bell`（由「铃音祈福」触发，`triggerBellRitual`）；
     - 四段贴边停靠：`dock`（`edgeDocking.ts` 支持 `bounce` / `dock` / `random`；`dockSegments` 支持 `appear → stay → blink → vanish` 交替播放）；
-    - 形态与自主飞行：`PetForm`（`human` / `pixel`）与 `PetState` 解耦建模（如爱弥斯 `pixel-form`），含单次过渡片段（`singleShot: true`）、`pixelFormLayout.ts` 布局尺寸标定（按 `bodyHeight` 与 `neck` 对位，禁用 `transform` 缩放）、`bodyBox` 本体盒及 `flightController.ts` + `step_pet_move` 飞行。
+    - 形态、飞行与角色专属功能：`PetForm`（`human` / `pixel`）与 `PetState` 解耦建模（如爱弥斯 `pixel-form`），含单次过渡片段（`singleShot: true`）、`pixelFormLayout.ts` 布局尺寸标定（按 `bodyHeight` 与 `neck` 对位，禁用 `transform` 缩放）、`bodyBox` 本体盒及 `flightController.ts` + `step_pet_move` 飞行；绯雪专属「铃音祈福 · 未来之什一」（`frost-bell`，`frostBell.ts` + `useFrostBell.ts`，含 `bell.webp` 摇铃仪式、20 签每日护符、凝霜守望专注计时与霜樱光效）。
 - **多窗口架构与样式隔离**:
   - `src/main.tsx` 按 `?window=settings` / `?window=chat` 路由懒加载三窗口并注入 `html[data-window="pet" | "settings" | "chat"]` 样式作用域。
   - `main`（`pet`）：默认 `decorations: false`、`transparent: true`、`alwaysOnTop: true`、`skipTaskbar: true`、`shadow: false`，`global.css` 保持透明基底与 `overflow: hidden`；承载主宠物、`PetContextMenu.tsx` 及桌面胶囊气泡直聊（`SpeechBubble.tsx` + `bubbleMirror.ts` / `useBubbleChatMirror.ts`）。
@@ -44,15 +44,15 @@
   - `window_lifecycle.rs` 规定 `settings` / `chat` 必须经 `spawn_blocking` 异步互斥创建，关闭按钮仅执行 `hide()` 复用，规避 Windows WebView2 同步死锁与销毁卡死。
 - **Windows 游戏兼容与全局快捷键**:
   - `game_compat.rs` + `hit_test.rs`（60ms 热区轮询 + 900ms 全屏检测 + 480ms 置顶保活）维护 `WS_EX_NOACTIVATE` 防抢焦点（仅菜单或气泡聊天展开时临时取消），支持 `overlay`（`HWND_TOPMOST` + 全穿透 + 1.5s 节流保活）、`passthrough`、`hide` 三种策略并联动暂停漫步/自主形态切换。
-  - `shortcuts.rs` 基于 `tauri-plugin-global-shortcut` 注册 6 项公共快捷键与按当前角色专属功能条件注册的像素形态快捷键（`togglePixelForm` / `togglePixelFlight`）。
+  - `shortcuts.rs` 基于 `tauri-plugin-global-shortcut` 注册 6 项公共快捷键与按当前角色专属功能条件注册的专属快捷键（像素形态 `togglePixelForm` / `togglePixelFlight`，铃音祈福 `ringFrostBell` / `toggleFrostFocus`）。
 - **配置安全、DPAPI 加密与「查看屏幕」授权边界**:
   - 本地配置（`settings.json`，当前 `schemaVersion = 3`，含按角色隔离的 `petFeatures` 与 `petSystemPrompts`）与对话历史（`chat_history/<petId>.json`，`append_chat_messages` 临界区去重合并）均原子落盘于 `%APPDATA%\com.cymr.desktop-pet\`，严禁写入仓库目录或仅靠易失 `localStorage`。
   - `src-tauri/src/secret.rs` 使用 Windows DPAPI（`CryptProtectData`）将 `llm.apiKey` 加密为 `dpapi:v1:<base64>`；加密失败拒绝落盘，损坏备份先剥离密钥，对外仅返回脱敏 `PublicLlmSettings.hasApiKey`；远程 LLM 地址强制 `https://`（仅本机环回允许 `http://`）。
   - 「查看屏幕」默认关闭（`llm.screenViewEnabled = false`）；`src-tauri/src/screen_view.rs`（权威）与 `src/core/screenView.ts` 保持同源分句判定（必须同时含明确屏幕指代与查看动作且无否定词，排除代码块/引用块/过去时/开关意图）；`capture_pet_screen` 与 `get_pet_display_id`（仅限 `main` / `chat`）须携 `requestText` 由后端复核，`llm.rs` 在发送边界做三重校验；`screen_capture.rs` 通过 Windows GDI 内存采集编码 base64 PNG（不落盘），前端缓存 90 秒且复用前必须核验显示器 ID 与当前角色一致。
 - **美术资源与素材规范**:
-  - `src/assets/pets/<pet-id>/` 仅使用 `.webp`（静态与动图）与可选带 alpha `.webm`（VP9 + `yuva420p`）；**禁止**在资源目录新增 PNG / GIF（`src-tauri/icons/` 打包图标除外）。
-  - PNG / GIF 转 WebP 统一使用 `.venv\Scripts\python.exe scripts\convert_pet_assets_to_webp.py`。
-  - 根目录 `素材/` 已通过 `.gitignore` 排除，仅作本地临时素材投放区，不得提交入库，也不得被代码直接引用。
+  - **正式资源强制 WebP / WebM**：凡项目实际运行、前端引用或随包发布的所有图片与视频资源（包括但不限于 `src/assets/pets/<pet-id>/` 及其他界面/角色媒体资源），**图片与动图一律使用 `.webp`**（静态图与动态 WebP），**视频与长循环透明动画一律使用 `.webm`**（带 alpha 通道采用 VP9 + `yuva420p`）；**严禁**将 PNG / JPG / JPEG / GIF / BMP / MP4 / MOV 等其他格式直接作为项目运行时资源入库或被代码引用（仅 Tauri 打包与应用/托盘必需的 `src-tauri/icons/` 图标例外）。
+  - **格式转换工具**：PNG / GIF 转 WebP 统一使用 `.venv\Scripts\python.exe scripts\convert_pet_assets_to_webp.py`；长循环透明视频统一转为 VP9 + `yuva420p` `.webm`。
+  - **暂存素材隔离**：根目录 `素材/` 已通过 `.gitignore` 排除，仅用于本地原始素材收集与参考（可保留原始格式），不得提交入库，也不得被项目代码直接引用；接入项目正式使用前必须先转换为 `.webp` 或 `.webm` 并迁入正式资源目录。
 
 ## 5. Project Structure
 - `src/` — 前端源码
@@ -61,7 +61,7 @@
   - `src/components/settings/` — Studio 设置工作台（`store/`、`primitives/`、`chrome/`、`registry/`、`panels/`、`styles/`、`shortcutItems.ts`）
   - `src/core/` — 核心模块与 Vitest 单测（`*.test.ts`）
     - 目录与资源：`petCatalog.json`、`pets/`（`hutao.ts` / `odette.ts` / `aemeath.ts` / `hiyuki.ts` / `index.ts`）、`petRegistry.ts`、`assetUrl.ts`、`types.ts`
-    - 状态与运动：`usePetStateMachine.ts`、`petTiming.ts`、`petGesture.ts`、`edgeDocking.ts`、`flightController.ts`、`pixelFormLayout.ts`、`useCursorLook.ts`、`proactive.ts`、`useProactiveChat.ts`
+    - 状态与运动：`usePetStateMachine.ts`、`petTiming.ts`、`petGesture.ts`、`edgeDocking.ts`、`flightController.ts`、`pixelFormLayout.ts`、`useCursorLook.ts`、`proactive.ts`、`useProactiveChat.ts`、`frostBell.ts`、`useFrostBell.ts`
     - 布局与通信：`petHitMask.ts`、`overlayLayout.ts`、`menuLayout.ts`、`windowController.ts`、`features.ts`、`petFeatures.ts`
     - 对话与看屏：`chatHistory.ts`、`bubbleMirror.ts`、`useBubbleChatMirror.ts`、`screenView.ts`、`screenViewRelay.ts`
   - `src/assets/pets/` — 角色外置美术资源（`aemeath/`、`hiyuki/`、`hutao/`、`odette/`）
@@ -161,4 +161,5 @@ node scripts/verify/cdp-e2e.mjs --scenario feature-isolation --reset --url "http
    - 新增 npm / Rust 依赖或原生能力时，同步在 `src-tauri/capabilities/<window>.json` 声明最小权限并更新窗口来源白名单。
    - 新增宠物角色、专属功能、设置分区或看屏规则时，严格遵循 `docs/EXTENDING.md` 同步前后端单一数据源与校验表（`petCatalog.json`、`pet_features.rs`、`petFeatures.ts`、`screen_view.rs` / `screenView.ts`、`normalize_settings_section`）。
 4. **安全与隐私红线**: 严禁硬编码 API Key；严禁绕过 DPAPI 加密、远程 `https://` 校验或「查看屏幕」后端授权与窗口白名单。
-5. **同步维护 AGENTS.md**：AGENTS.md 已纳入 Git 版本库管理；涉及架构不变量、窗口权限、目录结构、验证门禁或发版流程变更时，须同步更新 AGENTS.md，避免文档与实现漂移。
+5. **正式图片与视频资源格式约定（WebP / WebM）**: 项目真正使用的所有图片/动图资源必须为 `.webp`，视频/长循环动画资源必须为 `.webm`（透明动画使用 VP9 + `yuva420p`）；除 Tauri 打包必需的 `src-tauri/icons/` 图标外，严禁在正式资源目录新增或直接引用 PNG / JPG / GIF / MP4 等其他格式，原始素材须先转换后再接入项目。
+6. **同步维护 AGENTS.md**：AGENTS.md 已纳入 Git 版本库管理；涉及架构不变量、窗口权限、目录结构、验证门禁或发版流程变更时，须同步更新 AGENTS.md，避免文档与实现漂移。

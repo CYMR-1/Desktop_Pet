@@ -20,9 +20,13 @@ import {
 } from "./core/petRegistry";
 import {
   getPetFeatureBoolean,
+  getPetFeatureNumber,
+  getPetFeatureString,
   isPetFeatureRuntimeReady,
   useCatalogConsistent,
 } from "./core/petFeatures";
+import { formatCountdownClock } from "./core/frostBell";
+import { useFrostBell } from "./core/useFrostBell";
 import { useCursorLook } from "./core/useCursorLook";
 import { useProactiveChat } from "./core/useProactiveChat";
 import { useBubbleChatMirror, type ActiveBubbleChatRequest } from "./core/useBubbleChatMirror";
@@ -354,6 +358,8 @@ export function App() {
     [cancelDockAlign]
   );
 
+  const [frostQuietActive, setFrostQuietActive] = useState<boolean>(false);
+
   const {
     petId,
     profile,
@@ -376,6 +382,7 @@ export function App() {
     wakeUp,
     sayLine,
     sayAmbientLine,
+    triggerBellRitual,
     finishMicroAction,
     requestFormSwitch,
     beginFormTransition,
@@ -386,7 +393,7 @@ export function App() {
     initialPetId: DEFAULT_APP_SETTINGS.petId,
     showSpeechBubble,
     bubbleDurationSeconds,
-    idleSleepSeconds,
+    idleSleepSeconds: frostQuietActive ? 0 : idleSleepSeconds,
     enableAngryReaction,
     // 气泡聊天展开或右键菜单打开时暂停待机微动作，避免交互过程中宠物在背景里变形
     enableMicroActions: !bubbleChatOpen && !menuState.open,
@@ -508,10 +515,41 @@ export function App() {
   const supportsPixelFormRef = useRef(profile.supportsPixelForm);
   const manualPixelFormHandlerRef = useRef<() => void>(() => {});
   const manualPixelFlightHandlerRef = useRef<() => void>(() => {});
+  const supportsFrostBellRef = useRef(false);
+  const frostBellRingRef = useRef<() => void>(() => {});
 
   const catalogConsistent = useCatalogConsistent();
   const supportsPixelFormRuntime =
     catalogConsistent && isPetFeatureRuntimeReady(profile, "pixel-form");
+  const supportsFrostBellRuntime =
+    catalogConsistent && isPetFeatureRuntimeReady(profile, "frost-bell");
+  const frostBellSoundEnabled = getPetFeatureBoolean(
+    { petFeatures },
+    "frost-bell",
+    "bellSoundEnabled",
+    true
+  );
+  const frostAuraEnabled = getPetFeatureBoolean(
+    { petFeatures },
+    "frost-bell",
+    "frostAuraEnabled",
+    true
+  );
+  const frostBlessingCategory = getPetFeatureString(
+    { petFeatures },
+    "frost-bell",
+    "blessingCategory",
+    "all"
+  );
+  const frostFocusMinutes = Math.round(
+    getPetFeatureNumber({ petFeatures }, "frost-bell", "focusMinutes", 25)
+  );
+  const frostQuietDuringFocus = getPetFeatureBoolean(
+    { petFeatures },
+    "frost-bell",
+    "quietDuringFocus",
+    true
+  );
 
   currentPetIdRef.current = petId;
   rememberPositionRef.current = rememberPosition;
@@ -523,6 +561,7 @@ export function App() {
   formPhaseRef.current = formPhase;
   lockPositionRef.current = lockPosition;
   supportsPixelFormRef.current = supportsPixelFormRuntime;
+  supportsFrostBellRef.current = supportsFrostBellRuntime;
   passthroughLockedRef.current = passthroughLocked;
   edgeBehaviorRef.current = edgeBehavior;
   gameCompatActiveRef.current = gameCompatActive;
@@ -595,7 +634,7 @@ export function App() {
     // stopFlying 是稳定回调，不会引起重复订阅
   }, [stopFlying]);
   useProactiveChat({
-    proactiveChatSeconds,
+    proactiveChatSeconds: frostQuietActive ? 0 : proactiveChatSeconds,
     bubbleDurationSeconds,
     lastInteractionAtRef,
     currentPetIdRef,
@@ -604,6 +643,37 @@ export function App() {
     bubbleChatOpenRef,
     sayAmbientLine,
   });
+
+  const handleFrostBellStopWalk = useCallback(() => {
+    stopActiveWalkRef.current();
+  }, []);
+
+  const handleFrostBellCancelDock = useCallback(() => {
+    cancelDockAlign();
+    setDockEdge(null);
+    clearDockRef.current();
+  }, [cancelDockAlign]);
+
+  const frostBell = useFrostBell({
+    petId,
+    enabled: supportsFrostBellRuntime,
+    bellSoundEnabled: frostBellSoundEnabled,
+    blessingCategory: frostBlessingCategory,
+    focusMinutes: frostFocusMinutes,
+    quietDuringFocus: frostQuietDuringFocus,
+    isDraggingRef,
+    stopActiveWalk: handleFrostBellStopWalk,
+    cancelDock: handleFrostBellCancelDock,
+    wakeUp,
+    sayLine,
+    triggerBellRitual,
+  });
+
+  frostBellRingRef.current = frostBell.ringBell;
+
+  useEffect(() => {
+    setFrostQuietActive(frostBell.quietModeActive);
+  }, [frostBell.quietModeActive]);
 
   const cancelBubbleDeltaFlush = useCallback(() => {
     if (bubbleDeltaRafRef.current !== null) {
@@ -997,6 +1067,7 @@ export function App() {
   const isAnimatedImage =
     !isPetVideo &&
     (state === "walk" ||
+      state === "bell" ||
       (state === "dock" && dockPhase !== "stay") ||
       (form === "pixel" && formPhase === "none"));
   // rAF 回调里要判断「遮罩是否属于当前贴图」，渲染期同步更新（回调总是晚于本次渲染）
@@ -1091,6 +1162,7 @@ export function App() {
       new Set(
         [
           ...Object.values(dockSegments).map((segment) => segment?.src),
+          assets.bell?.src,
           assets.pixelIdle?.src,
           assets.pixelFly?.src,
           formAssets.toPixel?.src,
@@ -1750,6 +1822,7 @@ export function App() {
       menuState.open ||
       bubbleChatOpen ||
       gameCompatActive ||
+      frostBell.quietModeActive ||
       edgeBehavior === "bounce"
     ) {
       cancelDockAlign();
@@ -1767,6 +1840,7 @@ export function App() {
     edgeBehavior,
     form,
     formPhase,
+    frostBell.quietModeActive,
     gameCompatActive,
     lockPosition,
     menuState.open,
@@ -1785,7 +1859,8 @@ export function App() {
       passthroughLocked ||
       menuState.open ||
       bubbleChatOpen ||
-      gameCompatActive
+      gameCompatActive ||
+      frostBell.quietModeActive
     ) {
       stopActiveWalkRef.current = () => {};
       cancelAllWalkRef.current = () => {};
@@ -1988,6 +2063,7 @@ export function App() {
     dockAtEdgeNow,
     form,
     formPhase,
+    frostBell.quietModeActive,
     gameCompatActive,
     lockPosition,
     menuState.open,
@@ -2054,6 +2130,7 @@ export function App() {
       menuState.open ||
       bubbleChatOpen ||
       gameCompatActive ||
+      frostBell.quietModeActive ||
       edgeBehavior === "bounce"
     ) {
       return;
@@ -2095,6 +2172,7 @@ export function App() {
     edgeBehavior,
     form,
     formPhase,
+    frostBell.quietModeActive,
     gameCompatActive,
     lockPosition,
     menuState.open,
@@ -2144,7 +2222,8 @@ export function App() {
       passthroughLocked ||
       menuState.open ||
       bubbleChatOpen ||
-      gameCompatActive
+      gameCompatActive ||
+      frostBell.quietModeActive
     ) {
       return;
     }
@@ -2260,6 +2339,7 @@ export function App() {
     bubbleChatOpen,
     form,
     formPhase,
+    frostBell.quietModeActive,
     gameCompatActive,
     lockPosition,
     menuState.open,
@@ -2489,6 +2569,15 @@ export function App() {
         event.preventDefault();
         if (!bubbleChatOpenRef.current && !isDraggingRef.current) {
           handleManualTogglePixelForm();
+        }
+        return;
+      } else if (supportsFrostBellRef.current) {
+        if (!isPointOnPet(event.clientX, event.clientY)) {
+          return;
+        }
+        event.preventDefault();
+        if (!bubbleChatOpenRef.current && !isDraggingRef.current) {
+          frostBellRingRef.current();
         }
         return;
       }
@@ -3253,6 +3342,20 @@ export function App() {
         flipped={effectiveFlipped}
         lockedPosition={lockPosition}
         dockEdge={dockEdge}
+        frostAuraActive={
+          supportsFrostBellRuntime &&
+          frostAuraEnabled &&
+          (state === "bell" || frostBell.focusActive)
+        }
+        frostFocusActive={
+          supportsFrostBellRuntime &&
+          frostBell.focusActive &&
+          !bubbleChatOpen &&
+          !menuState.open
+        }
+        frostFocusCountdownText={
+          frostBell.focusActive ? formatCountdownClock(frostBell.focusRemainingSeconds) : null
+        }
         onSingleShotEnd={() => {
           if (formPhase !== "none") {
             finishFormTransition(formToken, true);
@@ -3292,6 +3395,13 @@ export function App() {
         pixelFlying={state === "pixelFly"}
         onTogglePixelForm={handleManualTogglePixelForm}
         onTogglePixelFlight={handleManualTogglePixelFlight}
+        supportsFrostBell={supportsFrostBellRuntime}
+        frostRitualActive={frostBell.ritualActive}
+        frostFocusActive={frostBell.focusActive}
+        frostFocusMinutes={frostFocusMinutes}
+        frostFocusRemainingText={formatCountdownClock(frostBell.focusRemainingSeconds)}
+        onRingFrostBell={frostBell.ringBell}
+        onToggleFrostFocus={frostBell.toggleFocus}
         onSwitchPet={handleSwitchPet}
         onToggleAlwaysOnTop={handleToggleAlwaysOnTop}
         onTogglePassthrough={handleTogglePassthrough}

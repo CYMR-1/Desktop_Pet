@@ -14,6 +14,7 @@ export const HIYUKI_ASSET_BUNDLE: PetAssetBundle = {
     stretch: { src: resolvePetAssetUrl("pets/hiyuki/stretch.webp"), alt: "绯雪伸懒腰" },
     look: { src: resolvePetAssetUrl("pets/hiyuki/look.webp"), alt: "绯雪张望" },
     pat: { src: resolvePetAssetUrl("pets/hiyuki/pat.webp"), alt: "绯雪被摸头" },
+    bell: { src: resolvePetAssetUrl("pets/hiyuki/bell.webp"), alt: "绯雪摇铃祈福" },
     // 停在左缘时播放原片（素材把角色画在画布左边缘），停在右缘时自动镜像。
     // 这里指向常驻段：未登记分段素材时的回退目标，也是贴边持续展示的姿态。
     dock: {
@@ -93,6 +94,12 @@ export const HIYUKI_ASSET_BUNDLE: PetAssetBundle = {
     pat: [
       "……发髻和红绳会被弄乱的。……不过，仅此一次。",
       "你的掌心很暖……和星炬学院冬夜里的热汤一样。",
+    ],
+    bell: [
+      "右腕的「铃」轻响了……「未来之什一」已替你收下这一份晴朗。",
+      "绯樱飘落时若能听到铃音，便说明前路尚有余温。……祝你顺遂。",
+      "这是从未来的时光里借来的一缕霜晴。收好这份祈福护符吧。",
+      "铃声清越，旧雪消融……今日也请按自己的步调稳步前行。",
     ],
     dock: [
       "借屏幕边缘的角落待一会儿，正好把这尊小木雕修完。",

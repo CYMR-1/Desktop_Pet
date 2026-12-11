@@ -34,7 +34,7 @@ export const SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     settingId: "pet-selection",
     label: "切换桌面角色",
     description: "浏览、筛选并切换桌面陪伴角色",
-    keywords: ["pet", "character", "switch", "gallery", "宠物", "角色", "切换", "爱弥斯", "胡桃", "奥黛塔"],
+    keywords: ["pet", "character", "switch", "gallery", "宠物", "角色", "切换", "爱弥斯", "绯雪", "胡桃", "奥黛塔"],
   },
   {
     id: "feature-pixel-autoTransform",
@@ -75,6 +75,76 @@ export const SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     label: "手动控制飞行",
     description: "在像素形态下手动起飞或降落",
     keywords: ["pixel", "fly", "land", "起飞", "降落", "飞行"],
+  },
+  {
+    id: "feature-frost-bell-sound",
+    section: "feature:frost-bell",
+    sectionLabel: "铃音祈福",
+    settingId: "feature-frost-bell-bellSoundEnabled",
+    featureId: "frost-bell",
+    label: "摇铃清音提示",
+    description: "求符摇铃及凝霜守望开始/结束时奏响清脆神铃余韵",
+    keywords: ["bell", "sound", "chime", "铃音", "清音", "音效", "铃"],
+  },
+  {
+    id: "feature-frost-bell-aura",
+    section: "feature:frost-bell",
+    sectionLabel: "铃音祈福",
+    settingId: "feature-frost-bell-frostAuraEnabled",
+    featureId: "frost-bell",
+    label: "凝霜绯樱光效",
+    description: "摇铃祈福与凝霜守望期间在绯雪身畔飘落霜晶与绯樱花瓣",
+    keywords: ["frost", "sakura", "aura", "effect", "凝霜", "绯樱", "光效"],
+  },
+  {
+    id: "feature-frost-bell-category",
+    section: "feature:frost-bell",
+    sectionLabel: "铃音祈福",
+    settingId: "feature-frost-bell-blessingCategory",
+    featureId: "frost-bell",
+    label: "祈福护符侧重",
+    description: "决定「未来之什一」摇铃求符时优先抽取的祈福方向",
+    keywords: ["talisman", "blessing", "fortune", "护符", "祈福", "抽签", "未来之什一"],
+  },
+  {
+    id: "feature-frost-bell-focusMinutes",
+    section: "feature:frost-bell",
+    sectionLabel: "铃音祈福",
+    settingId: "feature-frost-bell-focusMinutes",
+    featureId: "frost-bell",
+    label: "凝霜守望时长",
+    description: "单轮凝霜守望专注或茶歇倒计时时长（5–90 分钟）",
+    keywords: ["focus", "pomodoro", "timer", "tea", "守望", "专注", "倒计时", "茶歇"],
+  },
+  {
+    id: "feature-frost-bell-quiet",
+    section: "feature:frost-bell",
+    sectionLabel: "铃音祈福",
+    settingId: "feature-frost-bell-quietDuringFocus",
+    featureId: "frost-bell",
+    label: "守望期间静心勿扰",
+    description: "开启凝霜守望期间暂停自主漫步、自动打盹与主动搭话",
+    keywords: ["quiet", "dnd", "focus", "静心", "勿扰", "守望"],
+  },
+  {
+    id: "feature-frost-bell-manualRing",
+    section: "feature:frost-bell",
+    sectionLabel: "铃音祈福",
+    settingId: "frost-bell-manual-ring",
+    featureId: "frost-bell",
+    label: "摇铃求取护符",
+    description: "手动摇动岁主遗物「铃」抽取今日祈福护符",
+    keywords: ["bell", "talisman", "draw", "摇铃", "护符", "求符"],
+  },
+  {
+    id: "feature-frost-bell-manualFocus",
+    section: "feature:frost-bell",
+    sectionLabel: "铃音祈福",
+    settingId: "frost-bell-manual-focus",
+    featureId: "frost-bell",
+    label: "凝霜守望计时",
+    description: "手动开启或结束绯雪凝霜守望专注倒计时",
+    keywords: ["focus", "timer", "守望", "专注", "计时"],
   },
   {
     id: "pet-scale",
@@ -361,6 +431,26 @@ export const SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     keywords: ["shortcut", "pixel", "flight", "fly", "飞行快捷键", "像素飞行"],
   },
   {
+    id: "shortcut-ringFrostBell",
+    section: "shortcuts",
+    sectionLabel: "快捷键",
+    settingId: "shortcut-ringFrostBell",
+    featureId: "frost-bell",
+    label: "摇铃求取护符快捷键",
+    description: "录制摇动岁主遗物「铃」求取今日祈福护符的快捷键",
+    keywords: ["shortcut", "bell", "talisman", "摇铃快捷键", "祈福快捷键"],
+  },
+  {
+    id: "shortcut-toggleFrostFocus",
+    section: "shortcuts",
+    sectionLabel: "快捷键",
+    settingId: "shortcut-toggleFrostFocus",
+    featureId: "frost-bell",
+    label: "开关凝霜守望快捷键",
+    description: "录制开启或结束凝霜守望倒计时的快捷键",
+    keywords: ["shortcut", "focus", "timer", "守望快捷键", "专注快捷键"],
+  },
+  {
     id: "auto-start",
     section: "general",
     sectionLabel: "通用与维护",
@@ -567,6 +657,24 @@ export function SectionIcon({ section }: { section: StudioSectionId }) {
           <circle cx="7" cy="5.5" r="1.35" fill="currentColor" />
           <circle cx="13" cy="10" r="1.35" fill="currentColor" />
           <circle cx="8.5" cy="14.5" r="1.35" fill="currentColor" />
+        </svg>
+      );
+    case "feature:frost-bell":
+      return (
+        <svg className="settings-nav-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+          <path
+            d="M10 3.2v1.2m0 0a4.2 4.2 0 0 1 4.2 4.2v2.9c0 .9.45 1.75 1.2 2.25l.45.3H4.15l.45-.3c.75-.5 1.2-1.35 1.2-2.25V8.6A4.2 4.2 0 0 1 10 4.4Z"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          <path
+            d="M8.35 15.6a1.75 1.75 0 0 0 3.3 0"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+          />
         </svg>
       );
     default:

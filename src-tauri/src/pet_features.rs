@@ -98,24 +98,70 @@ fn pixel_form_defaults() -> Map<String, Value> {
     defaults
 }
 
+/// 绯雪专属「铃音祈福 · 未来之什一」功能的默认设置
+fn frost_bell_defaults() -> Map<String, Value> {
+    let mut defaults = Map::new();
+    defaults.insert("bellSoundEnabled".to_string(), Value::Bool(true));
+    defaults.insert("frostAuraEnabled".to_string(), Value::Bool(true));
+    defaults.insert(
+        "blessingCategory".to_string(),
+        Value::String("all".to_string()),
+    );
+    defaults.insert("focusMinutes".to_string(), serde_json::json!(25.0));
+    defaults.insert("quietDuringFocus".to_string(), Value::Bool(true));
+    defaults
+}
+
 /// 全部已注册的角色专属功能
 ///
 /// 新增功能只需在这里追加一项，并在目标角色的目录条目里登记同名 `features` 值。
-pub const PET_FEATURE_SPECS: &[PetFeatureSpec] = &[PetFeatureSpec {
-    id: "pixel-form",
-    section: "feature:pixel-form",
-    defaults: pixel_form_defaults,
-    fields: &[
-        FeatureFieldSpec {
-            key: "autoTransform",
-            kind: FieldKind::Bool,
-        },
-        FeatureFieldSpec {
-            key: "autoFly",
-            kind: FieldKind::Bool,
-        },
-    ],
-}];
+pub const PET_FEATURE_SPECS: &[PetFeatureSpec] = &[
+    PetFeatureSpec {
+        id: "pixel-form",
+        section: "feature:pixel-form",
+        defaults: pixel_form_defaults,
+        fields: &[
+            FeatureFieldSpec {
+                key: "autoTransform",
+                kind: FieldKind::Bool,
+            },
+            FeatureFieldSpec {
+                key: "autoFly",
+                kind: FieldKind::Bool,
+            },
+        ],
+    },
+    PetFeatureSpec {
+        id: "frost-bell",
+        section: "feature:frost-bell",
+        defaults: frost_bell_defaults,
+        fields: &[
+            FeatureFieldSpec {
+                key: "bellSoundEnabled",
+                kind: FieldKind::Bool,
+            },
+            FeatureFieldSpec {
+                key: "frostAuraEnabled",
+                kind: FieldKind::Bool,
+            },
+            FeatureFieldSpec {
+                key: "blessingCategory",
+                kind: FieldKind::Enum(&["all", "study", "work", "inspiration", "rest"]),
+            },
+            FeatureFieldSpec {
+                key: "focusMinutes",
+                kind: FieldKind::Number {
+                    min: 5.0,
+                    max: 90.0,
+                },
+            },
+            FeatureFieldSpec {
+                key: "quietDuringFocus",
+                kind: FieldKind::Bool,
+            },
+        ],
+    },
+];
 
 /// 按标识查找功能声明
 pub fn find_feature(feature_id: &str) -> Option<&'static PetFeatureSpec> {
@@ -362,5 +408,40 @@ mod tests {
             FieldKind::Text { max_chars: 3 }.normalize(&json!("  abcdef  ")),
             Some(json!("abc"))
         );
+    }
+
+    #[test]
+    fn frost_bell_is_registered_with_expected_defaults_and_validation() {
+        let feature = find_feature("frost-bell").expect("应注册铃音祈福功能");
+        assert_eq!(feature.section, "feature:frost-bell");
+        assert!(feature_ids().contains(&"frost-bell"));
+
+        let defaults = default_values(feature);
+        assert_eq!(defaults.get("bellSoundEnabled"), Some(&Value::Bool(true)));
+        assert_eq!(defaults.get("frostAuraEnabled"), Some(&Value::Bool(true)));
+        assert_eq!(defaults.get("blessingCategory"), Some(&json!("all")));
+        assert_eq!(defaults.get("focusMinutes"), Some(&json!(25.0)));
+        assert_eq!(defaults.get("quietDuringFocus"), Some(&Value::Bool(true)));
+
+        assert!(validate_patch(
+            feature,
+            &map_of(&[
+                ("blessingCategory", json!("study")),
+                ("focusMinutes", json!(45)),
+                ("bellSoundEnabled", json!(false)),
+            ])
+        )
+        .is_ok());
+
+        // 非法枚举与非数值应被拒绝
+        assert!(validate_patch(feature, &map_of(&[("blessingCategory", json!("invalid"))])).is_err());
+        assert!(validate_patch(feature, &map_of(&[("focusMinutes", json!("25"))])).is_err());
+        assert!(validate_patch(feature, &map_of(&[("unknownKey", json!(true))])).is_err());
+
+        // 数值写入与读盘均应按 5–90 分钟夹紧
+        let clamped_low = merge_patch(feature, &defaults, &map_of(&[("focusMinutes", json!(1))]));
+        assert_eq!(clamped_low.get("focusMinutes"), Some(&json!(5.0)));
+        let clamped_high = merge_patch(feature, &defaults, &map_of(&[("focusMinutes", json!(180))]));
+        assert_eq!(clamped_high.get("focusMinutes"), Some(&json!(90.0)));
     }
 }

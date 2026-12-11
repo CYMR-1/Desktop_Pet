@@ -1,5 +1,5 @@
 {
-  "catalogVersion": 1,
+  "catalogVersion": 2,
   "defaultPetId": "aemeath",
   "categories": [
     { "id": "genshin", "name": "原神", "description": "提瓦特大陆角色系列", "order": 1 },
@@ -63,9 +63,10 @@
       "name": "绯雪",
       "categoryId": "wuwa",
       "tagline": "芦之原永恒绯樱巫女 · 凝霜守望",
-      "tags": ["鸣潮", "漫步动画", "多表情", "绯樱巫女"],
+      "tags": ["鸣潮", "漫步动画", "多表情", "绯樱巫女", "铃音祈福"],
       "walkNaturalFacing": "right",
       "renderer": "image",
+      "features": ["frost-bell"],
       "theme": {
         "accent": "#d64550",
         "accentHover": "#e35b65",

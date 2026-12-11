@@ -35,7 +35,7 @@ const ALL_PET_STATES: PetState[] = [
  * 角色专属彩蛋状态：这类状态**不是每个角色都有**，因此不要求全员具备，
  * 但一旦登记了贴图就必须同时登记台词，避免出现「只接了一半」的状态。
  */
-const EXCLUSIVE_STATES: PetState[] = ["cool", "surprised", "snowman"];
+const EXCLUSIVE_STATES: PetState[] = ["cool", "surprised", "snowman", "bell"];
 
 describe("角色状态素材与台词覆盖", () => {
   it("每个角色的全部基础状态都显式登记了贴图与台词，不依赖静默回退", () => {
@@ -231,11 +231,11 @@ describe("像素形态素材", () => {
 describe("绯雪基础档案与资源配置", () => {
   const hiyuki = getPetProfile("hiyuki");
 
-  it("归属鸣潮分类且具备完整 11 项基础状态与时段主动台词", () => {
+  it("归属鸣潮分类且具备完整 11 项基础状态、铃音祈福专属动作与时段主动台词", () => {
     expect(hiyuki.id).toBe("hiyuki");
     expect(hiyuki.name).toBe("绯雪");
     expect(hiyuki.categoryId).toBe("wuwa");
-    expect(hiyuki.featureIds).toEqual([]);
+    expect(hiyuki.featureIds).toEqual(["frost-bell"]);
     expect(hiyuki.supportsPixelForm).toBe(false);
 
     for (const state of ALL_PET_STATES) {
@@ -243,6 +243,9 @@ describe("绯雪基础档案与资源配置", () => {
       expect(hiyuki.assets[state]?.src).toContain(`pets/hiyuki/${expectedFile}`);
       expect(hiyuki.lines[state]?.length ?? 0).toBeGreaterThan(0);
     }
+
+    expect(hiyuki.assets.bell?.src).toContain("pets/hiyuki/bell.webp");
+    expect(hiyuki.lines.bell?.length ?? 0).toBeGreaterThan(0);
 
     expect(hiyuki.proactiveLines.morning).toHaveLength(3);
     expect(hiyuki.proactiveLines.day).toHaveLength(3);

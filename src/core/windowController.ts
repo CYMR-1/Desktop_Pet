@@ -19,6 +19,8 @@ import {
   type ContextMenuLayout,
   type ContextMenuPlacement,
   type DockSnapOutcome,
+  type FrostBellCommandAction,
+  type FrostBellRuntimeState,
   type GameCompatBehavior,
   type GameCompatChangedEvent,
   type InteractiveRect,
@@ -128,6 +130,14 @@ function sanitizePreviewShortcutBindings(
       typeof rawBindings?.togglePixelFlight === "string"
         ? rawBindings.togglePixelFlight
         : defaults.togglePixelFlight,
+    ringFrostBell:
+      typeof rawBindings?.ringFrostBell === "string"
+        ? rawBindings.ringFrostBell
+        : defaults.ringFrostBell,
+    toggleFrostFocus:
+      typeof rawBindings?.toggleFrostFocus === "string"
+        ? rawBindings.toggleFrostFocus
+        : defaults.toggleFrostFocus,
   };
 }
 
@@ -1329,6 +1339,83 @@ export async function subscribePixelFormStateRequest(
     return () => {};
   }
   return safeListen("pet:pixel-form-state-request", () => {
+    onRequest();
+  });
+}
+
+/** 向主窗口发送绯雪「铃音祈福」手动控制指令（设置窗口调用） */
+export async function emitFrostBellCommand(action: FrostBellCommandAction): Promise<boolean> {
+  if (!isTauriRuntime()) {
+    return false;
+  }
+  try {
+    await emitTo("main", "pet:frost-bell-command", action);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 订阅来自设置窗口或全局快捷键的「铃音祈福」控制指令（主窗口调用） */
+export async function subscribeFrostBellCommand(
+  onCommand: (action: FrostBellCommandAction) => void
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  return safeListen<FrostBellCommandAction>("pet:frost-bell-command", (event) => {
+    if (event.payload === "ringBell" || event.payload === "toggleFocus") {
+      onCommand(event.payload);
+    }
+  });
+}
+
+/** 广播主窗口当前的「铃音祈福」运行态（当日护符与凝霜守望倒计时） */
+export async function emitFrostBellRuntimeState(state: FrostBellRuntimeState): Promise<void> {
+  if (!isTauriRuntime()) {
+    return;
+  }
+  try {
+    await emit("pet:frost-bell-state", state);
+  } catch {
+    // 同步失败不影响主窗口状态运行
+  }
+}
+
+/** 订阅主窗口广播的「铃音祈福」实时运行态（设置窗口调用） */
+export async function subscribeFrostBellRuntimeState(
+  onState: (state: FrostBellRuntimeState) => void
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  return safeListen<FrostBellRuntimeState>("pet:frost-bell-state", (event) => {
+    if (event.payload && typeof event.payload.petId === "string") {
+      onState(event.payload);
+    }
+  });
+}
+
+/** 请求主窗口立即上报一次「铃音祈福」运行态（设置窗口打开或切换角色时调用） */
+export async function requestFrostBellRuntimeState(): Promise<void> {
+  if (!isTauriRuntime()) {
+    return;
+  }
+  try {
+    await emitTo("main", "pet:frost-bell-state-request", null);
+  } catch {
+    // 主窗口未就绪时忽略，待后续状态变化自动同步
+  }
+}
+
+/** 订阅设置窗口发出的「铃音祈福」运行态查询请求（主窗口调用） */
+export async function subscribeFrostBellStateRequest(
+  onRequest: () => void
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  return safeListen("pet:frost-bell-state-request", () => {
     onRequest();
   });
 }

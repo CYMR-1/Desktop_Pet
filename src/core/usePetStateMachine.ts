@@ -57,6 +57,10 @@ const SHARED_MICRO_ACTION_STATES: PetState[] = ["yawn", "stretch", "look"];
  * 因此这里可以安全地列出所有已知的彩蛋状态（不是每个角色都有）。
  */
 const EXCLUSIVE_MICRO_ACTION_STATES: PetState[] = ["cool", "surprised", "snowman"];
+/** 铃音祈福专属摇铃仪式的默认持续时长（毫秒） */
+const BELL_RITUAL_DEFAULT_DURATION_MS = 3_600;
+/** 铃音祈福气泡的最短驻留时长（毫秒），避免长签文来不及读完就消失 */
+const BELL_RITUAL_MIN_BUBBLE_MS = 6_000;
 
 /** 按当前角色实际拥有的贴图筛选可用微动作候选池 */
 function resolveMicroActionPool(petId: PetId): PetState[] {
@@ -1065,6 +1069,41 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
     [idleState, scheduleSleep, showBubble]
   );
 
+  /**
+   * 绯雪专属「铃音祈福」仪式动作：切入摇铃姿态（缺少素材时回退 happy）并播报签文气泡
+   */
+  const triggerBellRitual = useCallback(
+    (lineText: string, durationMs = BELL_RITUAL_DEFAULT_DURATION_MS) => {
+      if (isDraggingRef.current) {
+        return;
+      }
+      clearDockTimers();
+      applyDockPhase("stay");
+      clearTimer(stateResetTimerRef);
+      clearTimer(microActionTimerRef);
+
+      const profile = getPetProfile(petIdRef.current);
+      const ritualState: PetState = profile.assets.bell ? "bell" : "happy";
+      stateRef.current = ritualState;
+      setState(ritualState);
+
+      const normalized = lineText.trim() || pickPetLine(profile, "bell");
+      const targetBubbleMs = Math.max(bubbleDurationMsRef.current, BELL_RITUAL_MIN_BUBBLE_MS);
+      showBubble(normalized, targetBubbleMs);
+
+      const holdMs = Math.max(1_200, durationMs);
+      stateResetTimerRef.current = window.setTimeout(() => {
+        if (!isDraggingRef.current) {
+          setState((prev) => (prev === ritualState ? idleState() : prev));
+        }
+        stateResetTimerRef.current = null;
+      }, holdMs);
+
+      scheduleSleep();
+    },
+    [applyDockPhase, clearDockTimers, idleState, scheduleSleep, showBubble]
+  );
+
   return {
     petId,
     profile: getPetProfile(petId),
@@ -1094,6 +1133,7 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
     wakeUp,
     sayLine,
     sayAmbientLine,
+    triggerBellRitual,
     finishMicroAction,
     /** 形态：请求切换 / 开始过渡 / 过渡结束 / 中断 / 起飞 / 降落 */
     requestFormSwitch,
