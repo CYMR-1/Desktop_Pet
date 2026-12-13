@@ -352,8 +352,12 @@ export function AboutPanel({ highlightedSettingId = null }: AboutPanelProps) {
             <div className="about-brand">
               <AppBrandIcon />
               <div className="about-brand-meta">
-                <h2 className="about-app-name">Desktop Pet</h2>
-                <div className="about-app-version">版本 v{appVersion}</div>
+                <h2 className="about-app-name" title="Desktop Pet">
+                  Desktop Pet
+                </h2>
+                <div className="about-app-version" title={`版本 v${appVersion}`}>
+                  版本 v{appVersion}
+                </div>
               </div>
             </div>
 
@@ -417,7 +421,12 @@ export function AboutPanel({ highlightedSettingId = null }: AboutPanelProps) {
                   <>
                     <span>发现新版本 {formatVersionLabel(updateResult.latestVersion)}</span>
                     {formattedReleaseDate && (
-                      <span className="about-update-date">发布于 {formattedReleaseDate}</span>
+                      <span
+                        className="about-update-date"
+                        title={`发布于 ${formattedReleaseDate}`}
+                      >
+                        发布于 {formattedReleaseDate}
+                      </span>
                     )}
                   </>
                 ) : isPreviewNotice ? (
@@ -451,7 +460,9 @@ export function AboutPanel({ highlightedSettingId = null }: AboutPanelProps) {
           }
         >
           <div className="about-update-label-wrap">
-            <span className="about-update-label">自动检查更新</span>
+            <span className="about-update-label" title="自动检查更新">
+              自动检查更新
+            </span>
             <span className="about-help-wrap">
               <button
                 type="button"
@@ -588,7 +599,12 @@ export function AboutPanel({ highlightedSettingId = null }: AboutPanelProps) {
                   fill="currentColor"
                 />
               </svg>
-              <span>如果 Desktop Pet 帮到了你，请在 GitHub 点个 Star，这对我们意义重大</span>
+              <span
+                className="about-star-message-text"
+                title="如果 Desktop Pet 帮到了你，请在 GitHub 点个 Star，这对我们意义重大"
+              >
+                如果 Desktop Pet 帮到了你，请在 GitHub 点个 Star，这对我们意义重大
+              </span>
             </div>
 
             <div className="about-star-actions">

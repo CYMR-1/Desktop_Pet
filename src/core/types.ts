@@ -41,6 +41,9 @@ export type StudioSectionId =
   | "about"
   | `feature:${string}`;
 
+/** 设置工作台外观主题模式 */
+export type SettingsTheme = "system" | "dark" | "light";
+
 /** 关于页允许打开的安全外部链接目标 */
 export type AboutLinkTarget =
   | "homepage"
@@ -570,6 +573,7 @@ export interface AppSettings {
   schemaVersion: number;
   revision: number;
   petId: PetId;
+  settingsTheme: SettingsTheme;
   scale: number;
   opacity: number;
   alwaysOnTop: boolean;
@@ -622,6 +626,7 @@ export interface PetFeatureSettingsUpdate {
 /** 非 LLM 字段的增量补丁结构 */
 export interface AppSettingsPatch {
   petId?: PetId;
+  settingsTheme?: SettingsTheme;
   scale?: number;
   opacity?: number;
   alwaysOnTop?: boolean;
@@ -680,6 +685,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   schemaVersion: 3,
   revision: 0,
   petId: DEFAULT_CATALOG_PET_ID,
+  settingsTheme: "system",
   scale: 1,
   opacity: 1,
   alwaysOnTop: true,

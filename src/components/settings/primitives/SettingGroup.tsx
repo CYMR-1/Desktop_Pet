@@ -36,8 +36,17 @@ export function SettingGroup({
     >
       <header className="settings-group-header">
         <div>
-          <h2 className="settings-group-title">{title}</h2>
-          {description && <p className="settings-group-desc">{description}</p>}
+          <h2 className="settings-group-title" title={title}>
+            {title}
+          </h2>
+          {description && (
+            <p
+              className="settings-group-desc"
+              title={typeof description === "string" ? description : undefined}
+            >
+              {description}
+            </p>
+          )}
         </div>
         {action && <div className="settings-row-control">{action}</div>}
       </header>

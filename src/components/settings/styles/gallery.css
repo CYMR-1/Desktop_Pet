@@ -22,7 +22,7 @@ html[data-window="settings"] {
     height: 60px;
     flex-shrink: 0;
     border-radius: var(--radius-md);
-    background: rgba(17, 19, 24, 0.55);
+    background: var(--bg-figure);
     border: 1px solid var(--border-subtle);
     display: flex;
     align-items: center;
@@ -52,18 +52,27 @@ html[data-window="settings"] {
     display: flex;
     align-items: center;
     gap: 8px;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
+    min-width: 0;
   }
 
   & .pet-gallery-current-label {
     font-size: 11.5px;
     color: var(--text-secondary);
+    flex-shrink: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   & .pet-gallery-current-name {
     font-size: 15.5px;
     font-weight: 650;
     color: var(--text-primary);
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   & .pet-gallery-current-tagline {
@@ -71,6 +80,10 @@ html[data-window="settings"] {
     font-size: 12px;
     line-height: 1.45;
     color: var(--text-secondary);
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   & .pet-gallery-current-stats {
@@ -94,6 +107,7 @@ html[data-window="settings"] {
   & .pet-gallery-stats-label {
     font-size: 11px;
     color: var(--text-muted);
+    white-space: nowrap;
   }
 
   & .pet-gallery-toolbar {
@@ -154,7 +168,7 @@ html[data-window="settings"] {
     border: 1px solid var(--border-strong);
     background: var(--bg-elevated);
     color: var(--text-primary);
-    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.42);
+    box-shadow: var(--shadow-btn);
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -213,7 +227,7 @@ html[data-window="settings"] {
     overflow-x: auto;
     overflow-y: hidden;
     scrollbar-width: thin;
-    scrollbar-color: rgba(255, 255, 255, 0.22) transparent;
+    scrollbar-color: var(--scrollbar-thumb) transparent;
 
     &.is-scrollable {
       cursor: grab;
@@ -234,17 +248,17 @@ html[data-window="settings"] {
     }
 
     &::-webkit-scrollbar-track {
-      background: rgba(255, 255, 255, 0.04);
+      background: var(--scrollbar-track);
       border-radius: 999px;
     }
 
     &::-webkit-scrollbar-thumb {
-      background: rgba(255, 255, 255, 0.22);
+      background: var(--scrollbar-thumb);
       border-radius: 999px;
     }
 
     &::-webkit-scrollbar-thumb:hover {
-      background: rgba(255, 255, 255, 0.36);
+      background: var(--scrollbar-thumb-hover);
     }
   }
 
@@ -276,7 +290,7 @@ html[data-window="settings"] {
       font-weight: 600;
 
       & .pet-gallery-filter-count {
-        background: rgba(0, 0, 0, 0.18);
+        background: color-mix(in srgb, var(--accent-contrast) 15%, transparent);
         color: inherit;
       }
     }
@@ -291,7 +305,7 @@ html[data-window="settings"] {
     border-radius: 999px;
     font-size: 11px;
     font-variant-numeric: tabular-nums;
-    background: rgba(255, 255, 255, 0.08);
+    background: var(--bg-chip);
     color: var(--text-secondary);
   }
 
@@ -314,7 +328,7 @@ html[data-window="settings"] {
       box-shadow 150ms ease;
 
     &:hover:not(.is-expanded) {
-      border-color: rgba(255, 255, 255, 0.24);
+      border-color: var(--border-hover);
       background: var(--bg-elevated);
     }
 
@@ -394,14 +408,14 @@ html[data-window="settings"] {
     height: 20px;
     border: none;
     border-radius: 999px;
-    background: rgba(255, 255, 255, 0.08);
+    background: var(--bg-chip);
     color: var(--text-secondary);
     font-size: 11px;
     line-height: 1;
     cursor: pointer;
 
     &:hover {
-      background: rgba(255, 255, 255, 0.16);
+      background: var(--bg-chip-hover);
       color: var(--text-primary);
     }
   }
@@ -422,12 +436,15 @@ html[data-window="settings"] {
     display: flex;
     flex-direction: column;
     gap: 2px;
+    min-width: 0;
   }
 
   & .pet-gallery-group-title-wrap {
     display: flex;
     align-items: center;
     gap: 8px;
+    flex-wrap: nowrap;
+    min-width: 0;
   }
 
   & .pet-gallery-group-title {
@@ -435,18 +452,28 @@ html[data-window="settings"] {
     font-size: 13.5px;
     font-weight: 600;
     color: var(--text-primary);
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   & .pet-gallery-group-count {
     font-size: 11.5px;
     font-variant-numeric: tabular-nums;
     color: var(--text-muted);
+    flex-shrink: 0;
+    white-space: nowrap;
   }
 
   & .pet-gallery-group-desc {
     margin: 0;
     font-size: 12px;
     color: var(--text-secondary);
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   & .pet-gallery-grid {
@@ -491,7 +518,7 @@ html[data-window="settings"] {
     height: 92px;
     flex-shrink: 0;
     border-radius: var(--radius-sm);
-    background: rgba(17, 19, 24, 0.55);
+    background: var(--bg-figure);
     border: 1px solid var(--border-subtle);
     display: flex;
     align-items: center;
@@ -524,6 +551,7 @@ html[data-window="settings"] {
     align-items: center;
     justify-content: space-between;
     gap: 6px;
+    min-width: 0;
   }
 
   & .pet-gallery-card-name {
@@ -538,6 +566,7 @@ html[data-window="settings"] {
 
   & .pet-gallery-card-badge {
     flex-shrink: 0;
+    white-space: nowrap;
     padding: 1px 7px;
     border-radius: 999px;
     font-size: 11px;
@@ -551,13 +580,19 @@ html[data-window="settings"] {
     display: flex;
     align-items: center;
     gap: 6px;
+    min-width: 0;
   }
 
   & .pet-gallery-category-badge {
+    min-width: 0;
+    max-width: 100%;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
     padding: 1px 7px;
     border-radius: 999px;
     font-size: 11px;
-    background: rgba(255, 255, 255, 0.06);
+    background: var(--bg-chip);
     border: 1px solid var(--border-subtle);
     color: var(--text-secondary);
 
@@ -573,10 +608,10 @@ html[data-window="settings"] {
     font-size: 12px;
     line-height: 1.45;
     color: var(--text-secondary);
-    display: -webkit-box;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
+    min-width: 0;
+    white-space: nowrap;
     overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   & .pet-gallery-card-tags {
@@ -601,7 +636,7 @@ html[data-window="settings"] {
     border-radius: 4px;
     font-size: 10.5px;
     color: var(--text-muted);
-    background: rgba(255, 255, 255, 0.04);
+    background: var(--bg-subtle);
     border: 1px solid var(--border-subtle);
   }
 
@@ -620,7 +655,7 @@ html[data-window="settings"] {
     overflow-x: auto;
     overflow-y: hidden;
     scrollbar-width: thin;
-    scrollbar-color: rgba(255, 255, 255, 0.22) transparent;
+    scrollbar-color: var(--scrollbar-thumb) transparent;
 
     &.is-scrollable {
       cursor: grab;
@@ -641,17 +676,17 @@ html[data-window="settings"] {
     }
 
     &::-webkit-scrollbar-track {
-      background: rgba(255, 255, 255, 0.04);
+      background: var(--scrollbar-track);
       border-radius: 999px;
     }
 
     &::-webkit-scrollbar-thumb {
-      background: rgba(255, 255, 255, 0.22);
+      background: var(--scrollbar-thumb);
       border-radius: 999px;
     }
 
     &::-webkit-scrollbar-thumb:hover {
-      background: rgba(255, 255, 255, 0.36);
+      background: var(--scrollbar-thumb-hover);
     }
   }
 
@@ -668,7 +703,7 @@ html[data-window="settings"] {
     padding: 10px 12px;
     border-radius: var(--radius-md);
     border: 1px dashed var(--border-strong);
-    background: rgba(255, 255, 255, 0.015);
+    background: var(--bg-subtle);
     color: var(--text-secondary);
     font-family: inherit;
     text-align: left;
@@ -702,11 +737,13 @@ html[data-window="settings"] {
   & .pet-gallery-upcoming-badge {
     flex-shrink: 0;
     white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
     font-size: 10.5px;
     color: var(--text-muted);
     padding: 1px 6px;
     border-radius: 999px;
-    background: rgba(255, 255, 255, 0.05);
+    background: var(--bg-chip);
   }
 
   & .pet-gallery-upcoming-desc {
@@ -714,10 +751,10 @@ html[data-window="settings"] {
     font-size: 11.5px;
     line-height: 1.38;
     color: var(--text-muted);
-    display: -webkit-box;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
+    min-width: 0;
+    white-space: nowrap;
     overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   & .pet-gallery-empty-state {
@@ -734,6 +771,10 @@ html[data-window="settings"] {
   }
 
   & .pet-gallery-empty-badge {
+    max-width: 100%;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
     padding: 2px 10px;
     border-radius: 999px;
     font-size: 11.5px;
@@ -744,6 +785,10 @@ html[data-window="settings"] {
 
   & .pet-gallery-empty-title {
     margin: 2px 0 0;
+    max-width: 100%;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
     font-size: 15px;
     font-weight: 600;
     color: var(--text-primary);

@@ -12,7 +12,7 @@
 
 ## 3. Strict Tauri 2 Rules (CRITICAL)
 在生成或修改代码时，**必须严格遵守当前项目的 Tauri 2 规范，严禁混用 Tauri v1 语法**：
-- **按窗口最小权限声明**: 权限按窗口拆分为 `src-tauri/capabilities/main.json`、`settings.json`、`chat.json`（**本项目不存在 `default.json`，严禁使用 Tauri v1 `allowlist`**）。新增窗口命令或插件能力时，须同步在对应窗口的 capability 文件声明最小权限，并在 Rust 命令入口通过 `ensure_window_label` 校验调用窗口。
+- **按窗口最小权限声明**: 权限按窗口拆分为 `src-tauri/capabilities/main.json`、`settings.json`、`chat.json`（**本项目不存在 `default.json`，严禁使用 Tauri v1 `allowlist`**）。其中无边框 `settings` 窗口额外声明了 `core:window:allow-start-dragging`、`core:window:allow-minimize`、`core:window:allow-toggle-maximize` 与 `core:window:allow-is-maximized`。新增窗口命令或插件能力时，须同步在对应窗口的 capability 文件声明最小权限，并在 Rust 命令入口通过 `ensure_window_label` 校验调用窗口。
 - **窗口 API**: 前端控制窗口必须从 `@tauri-apps/api/window` 导入 `getCurrentWindow()`（严禁使用 v1 `appWindow`），并统一经 `src/core/windowController.ts` 封装与浏览器预览降级。
 - **配置文件**: `src-tauri/tauri.conf.json` 遵循 Tauri 2 Schema（`$schema: "https://schema.tauri.app/config/2"`，主窗口配置位于 `app.windows`，CSP 位于 `app.security.csp`，外置目录位于 `bundle.resources`）。
 - **插件与平台特性**: 官方插件（`tauri-plugin-autostart`、`tauri-plugin-global-shortcut`、`tauri-plugin-single-instance`）须在 `src-tauri/src/lib.rs` 注册。当前主目标为 Windows，未启用 `macos-private-api`（若未来扩展 macOS 透明窗口，再在 `tauri.conf.json` 开启 `app.macOSPrivateApi` 并在 `Cargo.toml` 启用 `macos-private-api` feature）。
@@ -39,7 +39,7 @@
 - **多窗口架构与样式隔离**:
   - `src/main.tsx` 按 `?window=settings` / `?window=chat` 路由懒加载三窗口并注入 `html[data-window="pet" | "settings" | "chat"]` 样式作用域。
   - `main`（`pet`）：默认 `decorations: false`、`transparent: true`、`alwaysOnTop: true`、`skipTaskbar: true`、`shadow: false`，`global.css` 保持透明基底与 `overflow: hidden`；承载主宠物、`PetContextMenu.tsx` 及桌面胶囊气泡直聊（`SpeechBubble.tsx` + `bubbleMirror.ts` / `useBubbleChatMirror.ts`）。
-  - `settings`：Studio 7+1 独立设置工作台（`pets`、`appearance`、`behavior`、`llm`、`shortcuts`、`general`、`about` 7 大公共工作区 + 按角色动态插入 `feature:<id>` 专属分区，支持可折叠侧边导航轨、放大分区图标、`Ctrl+K` 全局搜索与三通道保存引擎 `settingsSaveEngine.ts`；新增专属功能需同步 `petCatalog.json`、`pet_features.rs`、`petFeatures.ts` 及可选 `featureExtensions.tsx`）。
+  - `settings`：无边框 Studio 7+1 独立设置工作台（默认 `decorations: false`、`960×620`、`min_inner_size 920×540`；`pets`、`appearance`、`behavior`、`llm`、`shortcuts`、`general`、`about` 7 大公共工作区 + 按角色动态插入 `feature:<id>` 专属分区）。`SettingsHeader.tsx` 与 `SettingsSidebar.tsx` 支持背景拖拽、双击最大化及最小化/最大化/关闭自绘窗口按钮；支持 `settingsTheme`（`"system" | "dark" | "light"`，经 `src/core/settingsTheme.ts` 解析并同步 `html[data-theme]` 与 `.settings-shell[data-theme]`，由 `tokens.css` 语义变量驱动双色主题）、顶部居中浮动保存状态浮层（`.settings-top-toast-stack` 内的 `.settings-save-popup` 与 `.settings-toast`）、可折叠侧边导航轨、放大分区图标、`Ctrl+K` 全局搜索与三通道保存引擎 `settingsSaveEngine.ts`；新增专属功能需同步 `petCatalog.json`、`pet_features.rs`、`petFeatures.ts` 及可选 `featureExtensions.tsx`。
   - `chat`：独立 AI 对话窗口（`ChatWindow.tsx` + `chat.css`），与桌面气泡直聊共用 `chat_history/<petId>.json` 实时双向同步。
   - `window_lifecycle.rs` 规定 `settings` / `chat` 必须经 `spawn_blocking` 异步互斥创建，关闭按钮仅执行 `hide()` 复用，规避 Windows WebView2 同步死锁与销毁卡死。
 - **Windows 游戏兼容与全局快捷键**:
@@ -62,7 +62,7 @@
   - `src/core/` — 核心模块与 Vitest 单测（`*.test.ts`）
     - 目录与资源：`petCatalog.json`、`pets/`（`hutao.ts` / `odette.ts` / `aemeath.ts` / `hiyuki.ts` / `index.ts`）、`petRegistry.ts`、`assetUrl.ts`、`types.ts`
     - 状态与运动：`usePetStateMachine.ts`、`petTiming.ts`、`petGesture.ts`、`edgeDocking.ts`、`flightController.ts`、`pixelFormLayout.ts`、`useCursorLook.ts`、`proactive.ts`、`useProactiveChat.ts`、`frostBell.ts`、`useFrostBell.ts`
-    - 布局与通信：`petHitMask.ts`、`overlayLayout.ts`、`menuLayout.ts`、`windowController.ts`、`features.ts`、`petFeatures.ts`、`aboutChangelog.ts`
+    - 布局与通信：`petHitMask.ts`、`overlayLayout.ts`、`menuLayout.ts`、`windowController.ts`、`settingsTheme.ts`、`features.ts`、`petFeatures.ts`、`aboutChangelog.ts`
     - 对话与看屏：`chatHistory.ts`、`bubbleMirror.ts`、`useBubbleChatMirror.ts`、`screenView.ts`、`screenViewRelay.ts`
   - `src/assets/pets/` — 角色外置美术资源（`aemeath/`、`hiyuki/`、`hutao/`、`odette/`）
   - `src/styles/` — `global.css`（主窗口透明基底与桌面气泡）、`chat.css`（AI 对话窗口）

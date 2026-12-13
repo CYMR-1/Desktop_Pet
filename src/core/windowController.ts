@@ -4,6 +4,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { isTauriRuntimeEnv, resolvePetAssetUrl } from "./assetUrl";
 import { isValidSettingsSection, setCatalogConsistent } from "./petFeatures";
 import { CATALOG_VERSION, getPetProfile, isValidPetId, resolvePetId } from "./petRegistry";
+import { sanitizeSettingsTheme } from "./settingsTheme";
 import {
   DEFAULT_APP_SETTINGS,
   type AboutLinkTarget,
@@ -268,6 +269,7 @@ function readLocalPreviewSettings(): AppSettings {
       ...DEFAULT_APP_SETTINGS,
       ...parsed,
       petId: resolvedPetId,
+      settingsTheme: sanitizeSettingsTheme(parsed.settingsTheme),
       // 嵌套存储负责「按角色分开存」，投影负责「让界面看到与真机一致的扁平切片」
       petFeatures: projectPreviewPetFeatures(readPreviewPetFeaturesByPet(), resolvedPetId),
       revision:
@@ -309,6 +311,7 @@ function persistPreviewSettings(
     const sanitized: AppSettings = {
       ...settings,
       petId: resolvedPetId,
+      settingsTheme: sanitizeSettingsTheme(settings.settingsTheme),
       // 界面上承载的永远是当前角色的扁平切片，嵌套结构单独存
       petFeatures: projectPreviewPetFeatures(byPetFeatures, resolvedPetId),
       autoCheckUpdates: Boolean(
@@ -755,10 +758,60 @@ export async function openSettingsWindow(section?: SettingsSection): Promise<voi
     const targetUrl = section
       ? `?window=settings&section=${encodeURIComponent(section)}`
       : "?window=settings";
-    window.open(targetUrl, "desktop-pet-settings", "width=780,height=560");
+    window.open(targetUrl, "desktop-pet-settings", "width=960,height=620");
     return;
   }
   await invoke("open_settings_window", { section: section ?? null });
+}
+
+/** 最小化当前设置窗口（浏览器预览模式下安全降级为空操作） */
+export async function minimizeSettingsWindow(): Promise<void> {
+  if (!isTauriRuntime()) {
+    return;
+  }
+  try {
+    await getCurrentWindow().minimize();
+  } catch {
+    // 忽略预览或窗口权限受限时的最小化异常
+  }
+}
+
+/** 切换设置窗口最大化状态并返回切换后的布尔结果 */
+export async function toggleMaximizeSettingsWindow(): Promise<boolean> {
+  if (!isTauriRuntime()) {
+    return false;
+  }
+  try {
+    const win = getCurrentWindow();
+    await win.toggleMaximize();
+    return await win.isMaximized();
+  } catch {
+    return false;
+  }
+}
+
+/** 查询设置窗口当前是否处于最大化状态 */
+export async function isSettingsWindowMaximized(): Promise<boolean> {
+  if (!isTauriRuntime()) {
+    return false;
+  }
+  try {
+    return await getCurrentWindow().isMaximized();
+  } catch {
+    return false;
+  }
+}
+
+/** 启动无边框设置窗口拖拽（浏览器预览模式下安全降级为空操作） */
+export async function startSettingsWindowDragging(): Promise<void> {
+  if (!isTauriRuntime()) {
+    return;
+  }
+  try {
+    await getCurrentWindow().startDragging();
+  } catch {
+    // 忽略拖拽未命中标题栏或窗口状态异常时的拒绝
+  }
 }
 
 /** 消费建窗期间缓存的目标设置分区（防止事件早于前端订阅发出而丢失） */
@@ -915,6 +968,10 @@ export async function patchSettings(patch: AppSettingsPatch): Promise<AppSetting
       ...current,
       ...patch,
       petId: nextPetId,
+      settingsTheme:
+        patch.settingsTheme === undefined
+          ? current.settingsTheme
+          : sanitizeSettingsTheme(patch.settingsTheme),
       // 切角后必须按新角色重新投影：`current.petFeatures` / `current.llm.systemPrompt`
       // 仍是上一个角色的切片，直接沿用会让界面显示成「别人的设置」
       petFeatures:

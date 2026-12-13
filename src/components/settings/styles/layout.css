@@ -1,4 +1,4 @@
-/* 设置窗口双栏工作台布局、分组侧栏、全局搜索弹窗与状态反馈 */
+/* 设置窗口双栏工作台布局、分组侧栏、固定无边框标题栏、全局搜索弹窗与顶部状态浮层 */
 
 html[data-window="settings"] {
   & .settings-shell {
@@ -7,8 +7,10 @@ html[data-window="settings"] {
     grid-template-columns: 216px minmax(0, 1fr);
     width: 100%;
     height: 100%;
+    border: 1px solid var(--border-subtle);
     background: var(--bg-canvas);
     color: var(--text-primary);
+    overflow: hidden;
     transition: grid-template-columns 180ms ease;
 
     &.is-sidebar-collapsed {
@@ -25,6 +27,7 @@ html[data-window="settings"] {
     padding: 12px 12px 10px;
     background: var(--bg-rail);
     border-right: 1px solid var(--border-subtle);
+    overflow: hidden;
     user-select: none;
     -webkit-user-select: none;
   }
@@ -36,9 +39,10 @@ html[data-window="settings"] {
     padding: 7px 8px;
     margin-bottom: 8px;
     border-radius: var(--radius-md);
-    background: rgba(255, 255, 255, 0.025);
+    background: var(--bg-subtle);
     border: 1px solid var(--border-subtle);
     flex-shrink: 0;
+    min-width: 0;
   }
 
   & .sidebar-collapse-btn {
@@ -74,7 +78,7 @@ html[data-window="settings"] {
     height: 42px;
     flex-shrink: 0;
     border-radius: var(--radius-sm);
-    background: radial-gradient(circle at 50% 62%, var(--accent-soft), rgba(255, 255, 255, 0.03));
+    background: radial-gradient(circle at 50% 62%, var(--accent-soft), var(--bg-subtle));
     border: 1px solid var(--accent-border);
     display: flex;
     align-items: center;
@@ -105,6 +109,7 @@ html[data-window="settings"] {
   & .sidebar-pet-name {
     font-size: 13.5px;
     font-weight: 600;
+    line-height: 1.35;
     color: var(--text-primary);
     white-space: nowrap;
     overflow: hidden;
@@ -112,13 +117,13 @@ html[data-window="settings"] {
   }
 
   & .sidebar-pet-badge {
-    display: inline-flex;
-    align-items: center;
+    display: inline-block;
     width: fit-content;
     max-width: 100%;
     padding: 1px 7px;
     border-radius: 999px;
     font-size: 11px;
+    line-height: 1.4;
     color: var(--text-secondary);
     background: var(--accent-soft);
     border: 1px solid var(--accent-border);
@@ -158,12 +163,21 @@ html[data-window="settings"] {
     align-items: center;
     gap: 7px;
     min-width: 0;
+    flex: 1;
   }
 
   & .sidebar-search-icon {
     width: 17px;
     height: 17px;
     flex-shrink: 0;
+  }
+
+  & .sidebar-search-text {
+    min-width: 0;
+    line-height: 1.35;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   & .sidebar-search-kbd {
@@ -173,15 +187,17 @@ html[data-window="settings"] {
     font-size: 10.5px;
     font-variant-numeric: tabular-nums;
     color: var(--text-muted);
-    background: rgba(255, 255, 255, 0.05);
+    background: var(--bg-chip);
     border: 1px solid var(--border-subtle);
     flex-shrink: 0;
+    white-space: nowrap;
   }
 
   & .settings-nav {
     flex: 1 1 auto;
     min-height: 0;
     overflow-y: auto;
+    overflow-x: hidden;
     display: flex;
     flex-direction: column;
     gap: 6px;
@@ -192,6 +208,7 @@ html[data-window="settings"] {
     display: flex;
     flex-direction: column;
     gap: 2px;
+    min-width: 0;
   }
 
   & .settings-nav-group-label {
@@ -201,6 +218,16 @@ html[data-window="settings"] {
     font-weight: 600;
     line-height: 1.3;
     color: var(--text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  & .settings-nav-group-label-text {
+    display: block;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   & .settings-nav-item {
@@ -217,6 +244,7 @@ html[data-window="settings"] {
     font-family: inherit;
     font-size: 13px;
     font-weight: 500;
+    line-height: 1.35;
     text-align: left;
     cursor: pointer;
     transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
@@ -260,6 +288,7 @@ html[data-window="settings"] {
   & .settings-nav-label {
     flex: 1;
     min-width: 0;
+    line-height: 1.35;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -270,7 +299,7 @@ html[data-window="settings"] {
     height: 7px;
     border-radius: 999px;
     background: var(--warning);
-    box-shadow: 0 0 0 2px rgba(229, 179, 83, 0.22);
+    box-shadow: 0 0 0 2px var(--warning-soft);
     flex-shrink: 0;
   }
 
@@ -284,72 +313,17 @@ html[data-window="settings"] {
     border-top: 1px solid var(--border-subtle);
   }
 
-  & .sidebar-save-pill {
-    position: relative;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 6px;
-    padding: 5px 9px;
-    border-radius: var(--radius-sm);
-    font-size: 11.5px;
-    color: var(--text-secondary);
-    background: rgba(255, 255, 255, 0.03);
-    border: 1px solid var(--border-subtle);
-
-    &.is-saved {
-      color: var(--success);
-      background: var(--success-soft);
-      border-color: var(--success-border);
-    }
-
-    &.is-pending,
-    &.is-saving {
-      color: var(--text-primary);
-      background: var(--accent-soft);
-      border-color: var(--accent-border);
-    }
-
-    &.is-error {
-      color: var(--danger);
-      background: var(--danger-soft);
-      border-color: var(--danger-border);
-    }
-  }
-
-  & .sidebar-save-pill-main {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    min-width: 0;
-  }
-
-  & .sidebar-save-dot {
-    width: 6px;
-    height: 6px;
-    border-radius: 999px;
-    background: currentColor;
-    flex-shrink: 0;
-  }
-
-  & .sidebar-save-retry {
-    padding: 2px 7px;
-    border-radius: 4px;
-    border: 1px solid currentColor;
-    background: transparent;
-    color: inherit;
-    font-family: inherit;
-    font-size: 11px;
-    cursor: pointer;
-
-    &:hover {
-      background: rgba(255, 255, 255, 0.08);
-    }
-  }
-
   & .sidebar-close-btn {
     position: relative;
     padding: 6px 12px;
+  }
+
+  & .sidebar-close-label {
+    min-width: 0;
+    line-height: 1.35;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   & .settings-sidebar.is-collapsed {
@@ -371,7 +345,7 @@ html[data-window="settings"] {
       width: 44px;
       height: 28px;
       border-color: var(--border-subtle);
-      background: rgba(255, 255, 255, 0.025);
+      background: var(--bg-subtle);
 
       &:hover {
         background: var(--bg-hover);
@@ -413,7 +387,6 @@ html[data-window="settings"] {
     & .sidebar-search-kbd,
     & .settings-nav-label,
     & .settings-nav-group-label-text,
-    & .sidebar-save-label,
     & .sidebar-close-label {
       position: absolute;
       width: 1px;
@@ -491,38 +464,6 @@ html[data-window="settings"] {
       margin-top: 6px;
     }
 
-    & .sidebar-save-pill {
-      width: 44px;
-      height: 28px;
-      padding: 0;
-      justify-content: center;
-      gap: 4px;
-    }
-
-    & .sidebar-save-pill-main {
-      gap: 0;
-      justify-content: center;
-    }
-
-    & .sidebar-save-dot {
-      width: 7px;
-      height: 7px;
-    }
-
-    & .sidebar-save-retry {
-      width: 20px;
-      height: 20px;
-      padding: 0;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-    }
-
-    & .sidebar-retry-icon {
-      width: 12px;
-      height: 12px;
-    }
-
     & .sidebar-close-btn {
       width: 44px;
       height: 32px;
@@ -538,24 +479,27 @@ html[data-window="settings"] {
     }
   }
 
-  & .settings-content {
+  & .settings-main {
+    position: relative;
+    display: flex;
+    flex-direction: column;
     min-width: 0;
     min-height: 0;
     height: 100%;
-    overflow-y: auto;
-    padding: 20px 24px 28px;
-    display: flex;
-    flex-direction: column;
-    gap: 16px;
+    overflow: hidden;
   }
 
   & .settings-header {
+    flex-shrink: 0;
     display: flex;
-    align-items: flex-start;
+    align-items: center;
     justify-content: space-between;
-    gap: 16px;
-    padding-bottom: 14px;
+    gap: 14px;
+    padding: 8px 14px 8px 24px;
+    background: var(--bg-canvas);
     border-bottom: 1px solid var(--border-subtle);
+    user-select: none;
+    -webkit-user-select: none;
   }
 
   & .settings-header-text {
@@ -565,10 +509,14 @@ html[data-window="settings"] {
 
   & .settings-title {
     margin: 0;
-    font-size: 19px;
+    font-size: 16px;
     font-weight: 650;
+    line-height: 1.3;
     letter-spacing: -0.01em;
     color: var(--text-primary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
 
     &:focus {
       outline: none;
@@ -576,10 +524,13 @@ html[data-window="settings"] {
   }
 
   & .settings-subtitle {
-    margin: 5px 0 0;
-    font-size: 12.5px;
-    line-height: 1.5;
+    margin: 2px 0 0;
+    font-size: 12px;
+    line-height: 1.35;
     color: var(--text-secondary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   & .settings-header-actions {
@@ -587,6 +538,59 @@ html[data-window="settings"] {
     display: flex;
     align-items: center;
     gap: 8px;
+  }
+
+  & .settings-window-controls {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    flex-shrink: 0;
+  }
+
+  & .settings-win-btn {
+    width: 30px;
+    height: 26px;
+    padding: 0;
+    border-radius: var(--radius-sm);
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-secondary);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: background-color 140ms ease, color 140ms ease;
+
+    & svg {
+      width: 13px;
+      height: 13px;
+      pointer-events: none;
+    }
+
+    &:hover {
+      background: var(--bg-hover);
+      color: var(--text-primary);
+    }
+
+    &:active {
+      background: var(--bg-active);
+    }
+
+    &.is-close:hover {
+      background: var(--win-close-hover-bg);
+      color: var(--win-close-hover-color);
+    }
+  }
+
+  & .settings-content {
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 18px 24px 28px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
   }
 
   & .settings-warning-banner {
@@ -615,19 +619,112 @@ html[data-window="settings"] {
     min-width: 0;
   }
 
+  & .settings-top-toast-stack {
+    position: absolute;
+    top: 62px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 45;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    max-width: calc(100% - 32px);
+    pointer-events: none;
+  }
+
+  & .settings-save-popup {
+    pointer-events: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    max-width: 100%;
+    padding: 5px 13px;
+    border-radius: 999px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-strong);
+    color: var(--text-primary);
+    font-size: 12px;
+    font-weight: 550;
+    line-height: 1.3;
+    box-shadow: var(--shadow-float);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    animation: settings-top-toast-in 180ms cubic-bezier(0.22, 1, 0.36, 1);
+
+    &.is-saving {
+      border-color: var(--accent-border);
+    }
+
+    &.is-saved {
+      border-color: var(--success-border);
+      color: var(--success-text);
+    }
+
+    &.is-error {
+      border-color: var(--danger-border);
+      color: var(--danger-text);
+    }
+  }
+
+  & .settings-save-popup-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    background: currentColor;
+    flex-shrink: 0;
+  }
+
+  & .settings-save-popup.is-saving .settings-save-popup-dot {
+    background: var(--accent);
+    animation: settings-saving-pulse 1s ease-in-out infinite;
+  }
+
+  & .settings-save-popup-icon {
+    width: 14px;
+    height: 14px;
+    flex-shrink: 0;
+    color: var(--success);
+  }
+
+  & .settings-save-popup-retry {
+    padding: 2px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--danger-border);
+    background: var(--danger-soft);
+    color: var(--danger-text);
+    font-family: inherit;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1.3;
+    cursor: pointer;
+    flex-shrink: 0;
+    white-space: nowrap;
+
+    &:hover {
+      background: var(--danger);
+      border-color: var(--danger);
+      color: var(--danger-contrast);
+    }
+  }
+
   & .settings-toast {
-    position: fixed;
-    right: 18px;
-    bottom: 18px;
-    z-index: 40;
-    padding: 8px 14px;
-    border-radius: var(--radius-sm);
-    background: var(--bg-elevated);
+    pointer-events: auto;
+    max-width: 100%;
+    padding: 6px 14px;
+    border-radius: 999px;
+    background: var(--bg-surface);
     border: 1px solid var(--accent-border);
     color: var(--text-primary);
-    font-size: 12.5px;
-    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42);
-    animation: settings-toast-in 160ms ease-out;
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1.35;
+    box-shadow: var(--shadow-float);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    animation: settings-top-toast-in 180ms cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   /* 全局设置搜索弹窗（Ctrl+K） */
@@ -639,7 +736,7 @@ html[data-window="settings"] {
     align-items: flex-start;
     justify-content: center;
     padding: 56px 16px 24px;
-    background: rgba(9, 11, 15, 0.72);
+    background: var(--bg-backdrop);
     backdrop-filter: blur(4px);
   }
 
@@ -651,7 +748,7 @@ html[data-window="settings"] {
     border-radius: var(--radius-lg);
     background: var(--bg-surface);
     border: 1px solid var(--border-strong);
-    box-shadow: 0 22px 52px rgba(0, 0, 0, 0.56);
+    box-shadow: var(--shadow-modal);
     overflow: hidden;
   }
 
@@ -722,11 +819,16 @@ html[data-window="settings"] {
   & .settings-search-item-title {
     font-size: 13px;
     font-weight: 550;
+    line-height: 1.35;
     color: var(--text-primary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   & .settings-search-item-desc {
     font-size: 11.5px;
+    line-height: 1.35;
     color: var(--text-secondary);
     white-space: nowrap;
     overflow: hidden;
@@ -735,12 +837,17 @@ html[data-window="settings"] {
 
   & .settings-search-item-section {
     flex-shrink: 0;
+    max-width: 140px;
     padding: 2px 8px;
     border-radius: 999px;
     font-size: 11px;
+    line-height: 1.35;
     color: var(--text-secondary);
     background: var(--bg-elevated);
     border: 1px solid var(--border-subtle);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   & .settings-search-empty {
@@ -777,7 +884,7 @@ html[data-window="settings"] {
     border-radius: var(--radius-md);
     background: var(--bg-elevated);
     border: 1px solid var(--accent-border);
-    box-shadow: 0 -4px 20px rgba(0, 0, 0, 0.36);
+    box-shadow: var(--shadow-float);
   }
 
   & .settings-llm-dirty-bar-text {
@@ -794,14 +901,26 @@ html[data-window="settings"] {
   }
 }
 
-@keyframes settings-toast-in {
+@keyframes settings-top-toast-in {
   from {
     opacity: 0;
-    transform: translateY(8px);
+    transform: translateY(-10px);
   }
   to {
     opacity: 1;
     transform: translateY(0);
+  }
+}
+
+@keyframes settings-saving-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.8);
   }
 }
 
@@ -850,14 +969,13 @@ html[data-window="settings"] {
       }
     }
 
-    & .settings-content {
-      padding: 16px 16px 24px;
+    & .settings-header {
+      padding: 8px 10px 8px 16px;
+      gap: 10px;
     }
 
-    & .settings-header {
-      flex-direction: column;
-      align-items: stretch;
-      gap: 10px;
+    & .settings-content {
+      padding: 16px 16px 24px;
     }
   }
 }

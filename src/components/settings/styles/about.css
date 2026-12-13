@@ -35,6 +35,7 @@ html[data-window="settings"] {
     align-items: center;
     gap: 14px;
     min-width: 0;
+    flex: 1;
   }
 
   & .about-brand-icon {
@@ -42,7 +43,7 @@ html[data-window="settings"] {
     height: 46px;
     flex-shrink: 0;
     display: block;
-    filter: drop-shadow(0 4px 12px rgba(0, 0, 0, 0.28));
+    filter: drop-shadow(0 4px 12px rgba(0, 0, 0, 0.22));
   }
 
   & .about-brand-meta {
@@ -59,6 +60,9 @@ html[data-window="settings"] {
     line-height: 1.3;
     letter-spacing: -0.01em;
     color: var(--text-primary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   & .about-app-version {
@@ -66,12 +70,18 @@ html[data-window="settings"] {
     line-height: 1.4;
     font-variant-numeric: tabular-nums;
     color: var(--text-secondary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   & .about-check-btn {
     min-height: 34px;
     padding: 6px 14px;
     flex-shrink: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
 
     &[data-setting-highlight="true"] {
       animation: about-btn-highlight 1.5s ease-out;
@@ -110,11 +120,11 @@ html[data-window="settings"] {
     &.is-up-to-date {
       background: var(--success-soft);
       border-color: var(--success-border);
-      color: #b7f0d0;
+      color: var(--success-text);
     }
 
     &.is-preview {
-      background: rgba(255, 255, 255, 0.03);
+      background: var(--bg-subtle);
       border-color: var(--border-strong);
       color: var(--text-secondary);
     }
@@ -122,7 +132,7 @@ html[data-window="settings"] {
     &.is-error {
       background: var(--danger-soft);
       border-color: var(--danger-border);
-      color: #ffb3b9;
+      color: var(--danger-text);
     }
   }
 
@@ -139,6 +149,9 @@ html[data-window="settings"] {
     font-size: 11.5px;
     font-variant-numeric: tabular-nums;
     color: var(--text-secondary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   /* Band 2：自动检查更新开关行 */
@@ -160,18 +173,24 @@ html[data-window="settings"] {
     align-items: center;
     gap: 7px;
     min-width: 0;
+    flex: 1;
   }
 
   & .about-update-label {
     font-size: 13.5px;
     font-weight: 500;
     color: var(--text-primary);
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   & .about-help-wrap {
     position: relative;
     display: inline-flex;
     align-items: center;
+    flex-shrink: 0;
   }
 
   & .about-help-tip {
@@ -211,7 +230,7 @@ html[data-window="settings"] {
     border-radius: var(--radius-sm);
     background: var(--bg-rail);
     border: 1px solid var(--border-strong);
-    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
+    box-shadow: var(--shadow-float);
     color: var(--text-primary);
     font-size: 11.5px;
     font-weight: 400;
@@ -247,12 +266,15 @@ html[data-window="settings"] {
   & .about-link-btn {
     min-height: 34px;
     padding: 6px 13px;
-    background: rgba(255, 255, 255, 0.025);
+    background: var(--bg-chip);
     border-color: var(--border-strong);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
 
     &:hover:not(:disabled) {
-      background: var(--bg-elevated);
-      border-color: rgba(255, 255, 255, 0.24);
+      background: var(--bg-chip-hover);
+      border-color: var(--border-hover);
 
       & .about-btn-icon {
         color: var(--text-primary);
@@ -275,12 +297,8 @@ html[data-window="settings"] {
     justify-content: space-between;
     gap: 14px;
     padding: 13px 16px 13px 22px;
-    border-top: 1px solid rgba(229, 179, 83, 0.28);
-    background: linear-gradient(
-      90deg,
-      rgba(229, 179, 83, 0.14),
-      rgba(229, 179, 83, 0.06)
-    );
+    border-top: 1px solid var(--about-star-banner-border);
+    background: var(--about-star-banner-bg);
 
     &[data-setting-highlight="true"] {
       animation: about-star-highlight 1.5s ease-out;
@@ -298,11 +316,19 @@ html[data-window="settings"] {
     color: var(--text-primary);
   }
 
+  & .about-star-message-text {
+    min-width: 0;
+    flex: 1;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
   & .about-star-icon {
     width: 17px;
     height: 17px;
     flex-shrink: 0;
-    color: #e5b353;
+    color: var(--warning);
   }
 
   & .about-star-actions {
@@ -315,13 +341,16 @@ html[data-window="settings"] {
   & .about-star-btn {
     min-height: 32px;
     padding: 5px 12px;
-    background: rgba(17, 19, 24, 0.55);
-    border-color: rgba(229, 179, 83, 0.36);
+    background: var(--about-star-btn-bg);
+    border-color: var(--about-star-btn-border);
     color: var(--text-primary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
 
     &:hover:not(:disabled) {
-      background: rgba(17, 19, 24, 0.82);
-      border-color: rgba(229, 179, 83, 0.62);
+      background: var(--about-star-btn-hover);
+      border-color: var(--about-star-btn-border-hover);
     }
   }
 
@@ -340,7 +369,7 @@ html[data-window="settings"] {
     transition: background-color 140ms ease, color 140ms ease;
 
     &:hover {
-      background: rgba(255, 255, 255, 0.08);
+      background: var(--bg-hover);
       color: var(--text-primary);
     }
 
@@ -359,7 +388,7 @@ html[data-window="settings"] {
     align-items: center;
     justify-content: center;
     padding: 24px 16px;
-    background: rgba(9, 11, 15, 0.72);
+    background: var(--bg-backdrop);
     backdrop-filter: blur(4px);
   }
 
@@ -371,7 +400,7 @@ html[data-window="settings"] {
     border-radius: var(--radius-lg);
     background: var(--bg-surface);
     border: 1px solid var(--border-strong);
-    box-shadow: 0 22px 52px rgba(0, 0, 0, 0.56);
+    box-shadow: var(--shadow-modal);
     overflow: hidden;
   }
 
@@ -397,6 +426,10 @@ html[data-window="settings"] {
     font-size: 15px;
     font-weight: 650;
     color: var(--text-primary);
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   & .about-changelog-count {
@@ -404,8 +437,12 @@ html[data-window="settings"] {
     border-radius: 999px;
     font-size: 11px;
     color: var(--text-secondary);
-    background: rgba(255, 255, 255, 0.06);
+    background: var(--bg-chip);
     border: 1px solid var(--border-subtle);
+    flex-shrink: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   & .about-changelog-close {
@@ -495,7 +532,7 @@ html[data-window="settings"] {
     font-weight: 600;
     background: var(--success-soft);
     border: 1px solid var(--success-border);
-    color: var(--success);
+    color: var(--success-text);
   }
 
   & .about-changelog-date {
@@ -524,12 +561,12 @@ html[data-window="settings"] {
     border-radius: 4px;
     font-size: 11px;
     font-weight: 600;
-    background: rgba(255, 255, 255, 0.06);
+    background: var(--bg-chip);
     color: var(--text-secondary);
 
     &.is-added {
       background: var(--success-soft);
-      color: var(--success);
+      color: var(--success-text);
     }
 
     &.is-changed {
@@ -539,12 +576,12 @@ html[data-window="settings"] {
 
     &.is-fixed {
       background: var(--warning-soft);
-      color: var(--warning);
+      color: var(--warning-text);
     }
 
     &.is-removed {
       background: var(--danger-soft);
-      color: #ff9ba3;
+      color: var(--danger-text);
     }
   }
 
@@ -576,6 +613,10 @@ html[data-window="settings"] {
   & .about-changelog-footer-hint {
     font-size: 11.5px;
     color: var(--text-muted);
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 }
 
@@ -645,6 +686,10 @@ html[data-window="settings"] {
       align-items: flex-start;
       padding: 13px 16px;
       gap: 10px;
+    }
+
+    & .about-star-message {
+      width: 100%;
     }
 
     & .about-star-actions {

@@ -51,7 +51,7 @@ export const STUDIO_NAV_ITEMS: StudioNavItem[] = [
     id: "appearance",
     group: "workspace",
     label: "外观与窗口",
-    subtitle: "调节缩放、透明度、窗口置顶、穿透与游戏兼容",
+    subtitle: "调节主题、缩放、透明度、窗口置顶、穿透与游戏兼容",
   },
   {
     id: "behavior",

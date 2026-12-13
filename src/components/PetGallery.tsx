@@ -348,13 +348,19 @@ export function PetGallery({
         </div>
         <div className="pet-gallery-card-body">
           <div className="pet-gallery-card-head">
-            <span className="pet-gallery-card-name">{pet.name}</span>
+            <span className="pet-gallery-card-name" title={pet.name}>
+              {pet.name}
+            </span>
             {selected && <span className="pet-gallery-card-badge">当前</span>}
           </div>
           <div className="pet-gallery-card-meta">
-            <span className="pet-gallery-category-badge">{category.name}</span>
+            <span className="pet-gallery-category-badge" title={category.name}>
+              {category.name}
+            </span>
           </div>
-          <p className="pet-gallery-card-tagline">{pet.tagline}</p>
+          <p className="pet-gallery-card-tagline" title={pet.tagline}>
+            {pet.tagline}
+          </p>
           {pet.tags.length > 0 && (
             <div className="pet-gallery-card-tags">
               {pet.tags.map((tag) => (
@@ -388,12 +394,16 @@ export function PetGallery({
         <div className="pet-gallery-current-info">
           <div className="pet-gallery-current-title-row">
             <span className="pet-gallery-current-label">当前陪伴</span>
-            <strong className="pet-gallery-current-name">{currentProfile.name}</strong>
-            <span className="pet-gallery-category-badge is-accent">
+            <strong className="pet-gallery-current-name" title={currentProfile.name}>
+              {currentProfile.name}
+            </strong>
+            <span className="pet-gallery-category-badge is-accent" title={currentCategory.name}>
               {currentCategory.name}
             </span>
           </div>
-          <p className="pet-gallery-current-tagline">{currentProfile.tagline}</p>
+          <p className="pet-gallery-current-tagline" title={currentProfile.tagline}>
+            {currentProfile.tagline}
+          </p>
           {currentProfile.tags.length > 0 && (
             <div className="pet-gallery-card-tags">
               {currentProfile.tags.map((tag) => (
@@ -577,10 +587,14 @@ export function PetGallery({
             <section key={category.id} className="pet-gallery-group">
               <div className="pet-gallery-group-header">
                 <div className="pet-gallery-group-title-wrap">
-                  <h2 className="pet-gallery-group-title">{category.name}</h2>
+                  <h2 className="pet-gallery-group-title" title={category.name}>
+                    {category.name}
+                  </h2>
                   <span className="pet-gallery-group-count">{pets.length} 位</span>
                 </div>
-                <p className="pet-gallery-group-desc">{category.description}</p>
+                <p className="pet-gallery-group-desc" title={category.description}>
+                  {category.description}
+                </p>
               </div>
               <div className="pet-gallery-grid">
                 {pets.map((pet) => renderPetCard(pet))}
@@ -592,12 +606,17 @@ export function PetGallery({
             <section className="pet-gallery-upcoming" aria-label="即将入驻系列">
               <div className="pet-gallery-group-header">
                 <div className="pet-gallery-group-title-wrap">
-                  <h2 className="pet-gallery-group-title">即将入驻系列</h2>
+                  <h2 className="pet-gallery-group-title" title="即将入驻系列">
+                    即将入驻系列
+                  </h2>
                   <span className="pet-gallery-group-count">
                     {upcomingCategories.length} 个扩展位
                   </span>
                 </div>
-                <p className="pet-gallery-group-desc">
+                <p
+                  className="pet-gallery-group-desc"
+                  title="已预留多作品扩展分类，后续版本更新角色后将在此自动展示"
+                >
                   已预留多作品扩展分类，后续版本更新角色后将在此自动展示
                 </p>
               </div>
@@ -643,10 +662,14 @@ export function PetGallery({
                       onClick={() => setSelectedCategory(category.id)}
                     >
                       <div className="pet-gallery-upcoming-head">
-                        <span className="pet-gallery-upcoming-name">{category.name}</span>
+                        <span className="pet-gallery-upcoming-name" title={category.name}>
+                          {category.name}
+                        </span>
                         <span className="pet-gallery-upcoming-badge">待入驻</span>
                       </div>
-                      <p className="pet-gallery-upcoming-desc">{category.description}</p>
+                      <p className="pet-gallery-upcoming-desc" title={category.description}>
+                        {category.description}
+                      </p>
                     </button>
                   ))}
                 </div>
@@ -667,8 +690,12 @@ export function PetGallery({
         </div>
       ) : isSelectedCategoryEmpty && trimmedQuery.length === 0 && activeCategory ? (
         <div className="pet-gallery-empty-state">
-          <div className="pet-gallery-empty-badge">{activeCategory.name}</div>
-          <h2 className="pet-gallery-empty-title">该系列角色正在筹备中</h2>
+          <div className="pet-gallery-empty-badge" title={activeCategory.name}>
+            {activeCategory.name}
+          </div>
+          <h2 className="pet-gallery-empty-title" title="该系列角色正在筹备中">
+            该系列角色正在筹备中
+          </h2>
           <p className="pet-gallery-empty-desc">
             {activeCategory.description}。该系列暂未收录可切换角色，请先查看其他已收录角色。
           </p>
@@ -682,7 +709,9 @@ export function PetGallery({
         </div>
       ) : filteredPets.length === 0 ? (
         <div className="pet-gallery-empty-state">
-          <h2 className="pet-gallery-empty-title">没有找到匹配的角色</h2>
+          <h2 className="pet-gallery-empty-title" title="没有找到匹配的角色">
+            没有找到匹配的角色
+          </h2>
           <p className="pet-gallery-empty-desc">
             {trimmedQuery
               ? `未找到与「${trimmedQuery}」匹配的宠物角色，可以尝试更换关键词或切换分类。`
@@ -701,12 +730,16 @@ export function PetGallery({
           {activeCategory && trimmedQuery.length === 0 && (
             <div className="pet-gallery-group-header">
               <div className="pet-gallery-group-title-wrap">
-                <h2 className="pet-gallery-group-title">{activeCategory.name}</h2>
+                <h2 className="pet-gallery-group-title" title={activeCategory.name}>
+                  {activeCategory.name}
+                </h2>
                 <span className="pet-gallery-group-count">
                   {filteredPets.length} 位
                 </span>
               </div>
-              <p className="pet-gallery-group-desc">{activeCategory.description}</p>
+              <p className="pet-gallery-group-desc" title={activeCategory.description}>
+                {activeCategory.description}
+              </p>
             </div>
           )}
           <div className="pet-gallery-grid">

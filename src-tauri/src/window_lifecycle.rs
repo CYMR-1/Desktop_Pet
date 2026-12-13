@@ -146,8 +146,9 @@ pub(crate) fn create_or_focus_settings_window(
 
     let mut builder = WebviewWindowBuilder::new(&app, "settings", WebviewUrl::App(settings_url.into()))
         .title("Desktop Pet 设置")
-        .inner_size(780.0, 560.0)
-        .min_inner_size(660.0, 480.0)
+        .decorations(false)
+        .inner_size(960.0, 620.0)
+        .min_inner_size(920.0, 540.0)
         .resizable(true)
         .center();
     if let Some(args) = webview_additional_args() {

@@ -148,6 +148,15 @@ export const SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     keywords: ["focus", "timer", "守望", "专注", "计时"],
   },
   {
+    id: "settings-theme",
+    section: "appearance",
+    sectionLabel: "外观与窗口",
+    settingId: "settings-theme",
+    label: "设置界面主题",
+    description: "切换设置窗口为跟随系统、深色或浅色主题",
+    keywords: ["theme", "dark", "light", "system", "appearance", "主题", "深色", "浅色", "跟随系统", "外观"],
+  },
+  {
     id: "pet-scale",
     section: "appearance",
     sectionLabel: "外观与窗口",
@@ -610,8 +619,11 @@ export function computeAccentThemeVars(accent: string): {
     0.7152 * linearizeSrgb(g) +
     0.0722 * linearizeSrgb(b);
 
-  // #12141a 的相对亮度约为 0.00857；与纯白 (#ffffff, L=1) 比对哪侧对比度更高
-  const darkLum = 0.008568;
+  // 按 WCAG 相对亮度比对深文字 (#12141a) 与纯白 (#ffffff, L=1) 在强调色表面上的对比度
+  const darkLum =
+    0.2126 * linearizeSrgb(0x12 / 255) +
+    0.7152 * linearizeSrgb(0x14 / 255) +
+    0.0722 * linearizeSrgb(0x1a / 255);
   const contrastWithWhite = (1 + 0.05) / (luminance + 0.05);
   const contrastWithDark = (luminance + 0.05) / (darkLum + 0.05);
 

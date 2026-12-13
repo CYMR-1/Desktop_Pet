@@ -24,7 +24,15 @@ html[data-window="settings"] {
     gap: 12px;
     padding: 12px 16px;
     border-bottom: 1px solid var(--border-subtle);
-    background: rgba(255, 255, 255, 0.015);
+    background: var(--bg-subtle);
+
+    & > div {
+      min-width: 0;
+    }
+
+    & > div:first-child {
+      flex: 1 1 auto;
+    }
   }
 
   & .settings-group-title {
@@ -32,6 +40,10 @@ html[data-window="settings"] {
     font-size: 13.5px;
     font-weight: 600;
     color: var(--text-primary);
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   & .settings-group-desc {
@@ -39,6 +51,10 @@ html[data-window="settings"] {
     font-size: 12px;
     line-height: 1.45;
     color: var(--text-secondary);
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   & .settings-group-body {
@@ -63,7 +79,7 @@ html[data-window="settings"] {
     }
 
     &.settings-row-danger {
-      background: rgba(229, 99, 109, 0.04);
+      background: color-mix(in srgb, var(--danger-soft) 45%, transparent);
     }
 
     &[data-setting-highlight="true"] {
@@ -83,20 +99,29 @@ html[data-window="settings"] {
     font-size: 13px;
     font-weight: 550;
     color: var(--text-primary);
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   & .settings-desc {
     font-size: 12px;
     line-height: 1.5;
     color: var(--text-secondary);
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   & .settings-row-control {
     flex-shrink: 0;
+    min-width: 0;
     display: flex;
     align-items: center;
     gap: 8px;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     justify-content: flex-end;
   }
 
@@ -122,13 +147,16 @@ html[data-window="settings"] {
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
+    min-width: 0;
   }
 
   & .settings-label-meta {
     display: inline-flex;
     align-items: center;
     gap: 8px;
+    min-width: 0;
+    flex: 1 1 auto;
   }
 
   & .settings-field-error {
@@ -147,13 +175,13 @@ html[data-window="settings"] {
     padding: 2px;
     border-radius: 999px;
     border: 1px solid var(--border-strong);
-    background: rgba(255, 255, 255, 0.12);
+    background: var(--switch-track-off);
     cursor: pointer;
     flex-shrink: 0;
     transition: background-color 150ms ease, border-color 150ms ease;
 
     &:hover:not(:disabled) {
-      border-color: rgba(255, 255, 255, 0.28);
+      border-color: var(--border-hover);
     }
 
     &:disabled {
@@ -168,7 +196,7 @@ html[data-window="settings"] {
       & .settings-switch-thumb {
         transform: translateX(19px);
         background: var(--switch-thumb);
-        box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+        box-shadow: var(--shadow-btn);
       }
     }
   }
@@ -205,6 +233,8 @@ html[data-window="settings"] {
     font-weight: 600;
     font-variant-numeric: tabular-nums;
     color: var(--text-primary);
+    white-space: nowrap;
+    flex-shrink: 0;
   }
 
   /* 原生 Radio 驱动的分段选择器 */
@@ -216,7 +246,8 @@ html[data-window="settings"] {
     background: var(--bg-rail);
     border: 1px solid var(--border-subtle);
     gap: 2px;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
+    min-width: 0;
 
     &.is-disabled {
       opacity: 0.48;
@@ -235,6 +266,10 @@ html[data-window="settings"] {
     color: var(--text-secondary);
     cursor: pointer;
     user-select: none;
+    flex-shrink: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
     transition: background-color 140ms ease, color 140ms ease;
 
     &:hover {
@@ -353,7 +388,7 @@ html[data-window="settings"] {
     user-select: none;
     -webkit-user-select: none;
     touch-action: none;
-    background: rgba(255, 255, 255, 0.02);
+    background: var(--bg-subtle);
     transition: background-color 140ms ease;
 
     &.settings-resize-handle-top {
@@ -398,6 +433,10 @@ html[data-window="settings"] {
   & .settings-unit-label {
     font-size: 12px;
     color: var(--text-secondary);
+    flex-shrink: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   /* 按钮体系 */
@@ -415,12 +454,15 @@ html[data-window="settings"] {
     font-size: 12.5px;
     font-weight: 500;
     cursor: pointer;
+    min-width: 0;
     white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
     transition: background-color 140ms ease, border-color 140ms ease, opacity 140ms ease;
 
     &:hover:not(:disabled) {
-      background: #2c3240;
-      border-color: rgba(255, 255, 255, 0.24);
+      background: var(--bg-btn-hover);
+      border-color: var(--border-hover);
     }
 
     &:disabled {
@@ -455,10 +497,11 @@ html[data-window="settings"] {
     &.settings-btn-danger {
       background: var(--danger-soft);
       border-color: var(--danger-border);
-      color: #ff9ba3;
+      color: var(--danger-text);
 
       &:hover:not(:disabled) {
-        background: rgba(229, 99, 109, 0.22);
+        background: color-mix(in srgb, var(--danger) 22%, transparent);
+        border-color: var(--danger);
       }
     }
 
@@ -488,14 +531,22 @@ html[data-window="settings"] {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
     justify-content: flex-end;
   }
 
   & .settings-inline-confirm-text {
     font-size: 12px;
-    color: #ff9ba3;
+    color: var(--danger-text);
     font-weight: 500;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   /* 专属功能说明条与归属横幅 */
@@ -535,6 +586,10 @@ html[data-window="settings"] {
   & .settings-badge {
     display: inline-flex;
     align-items: center;
+    flex-shrink: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
     padding: 2px 8px;
     border-radius: 999px;
     font-size: 11px;
@@ -546,13 +601,13 @@ html[data-window="settings"] {
     &.is-success {
       background: var(--success-soft);
       border-color: var(--success-border);
-      color: var(--success);
+      color: var(--success-text);
     }
 
     &.is-warning {
       background: var(--warning-soft);
       border-color: var(--warning-border);
-      color: var(--warning);
+      color: var(--warning-text);
     }
 
     &.is-accent {
@@ -591,7 +646,7 @@ html[data-window="settings"] {
   }
 
   & .settings-repo-link {
-    color: var(--accent);
+    color: color-mix(in srgb, var(--accent) 72%, var(--text-primary));
     text-decoration: none;
     transition: border-color 140ms ease, color 140ms ease;
 
@@ -622,13 +677,13 @@ html[data-window="settings"] {
     &.is-success {
       background: var(--success-soft);
       border-color: var(--success-border);
-      color: #a9ecc5;
+      color: var(--success-text);
     }
 
     &.is-error {
       background: var(--danger-soft);
       border-color: var(--danger-border);
-      color: #ffb3b9;
+      color: var(--danger-text);
     }
   }
 
@@ -643,6 +698,10 @@ html[data-window="settings"] {
     font-size: 13px;
     color: var(--text-primary);
     font-weight: 500;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   & .settings-privacy-note {
@@ -650,7 +709,7 @@ html[data-window="settings"] {
     font-size: 12px;
     line-height: 1.55;
     color: var(--text-secondary);
-    background: rgba(255, 255, 255, 0.015);
+    background: var(--bg-subtle);
   }
 
   /* 绯雪专属「铃音祈福」护符展示卡 */
@@ -659,8 +718,8 @@ html[data-window="settings"] {
     border-bottom: 1px solid var(--border-subtle);
     background: linear-gradient(
       135deg,
-      var(--accent-soft, rgba(214, 69, 80, 0.14)) 0%,
-      rgba(176, 224, 255, 0.06) 100%
+      var(--accent-soft) 0%,
+      var(--bg-subtle) 100%
     );
     display: flex;
     flex-direction: column;

@@ -1,4 +1,4 @@
-import type { GameCompatBehavior } from "../../../core/types";
+import type { GameCompatBehavior, SettingsTheme } from "../../../core/types";
 import {
   SettingGroup,
   SettingRow,
@@ -8,6 +8,12 @@ import {
   type SegmentedOption,
 } from "../primitives";
 import { useSettingsActions, useSettingsState } from "../store/SettingsContext";
+
+const SETTINGS_THEME_OPTIONS: readonly SegmentedOption<SettingsTheme>[] = [
+  { value: "system", label: "跟随系统" },
+  { value: "dark", label: "深色" },
+  { value: "light", label: "浅色" },
+];
 
 const GAME_COMPAT_BEHAVIOR_OPTIONS: readonly SegmentedOption<GameCompatBehavior>[] = [
   { value: "overlay", label: "游戏上方显示（推荐）" },
@@ -33,6 +39,25 @@ export function AppearancePanel({
 
   return (
     <div className="settings-section">
+      <SettingGroup title="界面主题">
+        <SettingRow
+          settingId="settings-theme"
+          label="主题模式"
+          description="切换设置窗口的外观配色，支持跟随系统深浅色"
+          highlighted={highlightedSettingId === "settings-theme"}
+        >
+          {({ descId }) => (
+            <SettingSegmented
+              label="主题模式"
+              value={settings.settingsTheme}
+              options={SETTINGS_THEME_OPTIONS}
+              describedBy={descId}
+              onChange={(next) => updateSettings({ settingsTheme: next })}
+            />
+          )}
+        </SettingRow>
+      </SettingGroup>
+
       <SettingGroup title="外观表现">
         <SettingRow
           settingId="pet-scale"

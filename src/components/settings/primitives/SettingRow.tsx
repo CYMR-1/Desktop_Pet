@@ -61,18 +61,27 @@ export function SettingRow({
       <div className="settings-row-info">
         <div className="shortcut-row-head">
           {htmlFor ? (
-            <label id={labelId} className="settings-label" htmlFor={htmlFor}>
+            <label
+              id={labelId}
+              className="settings-label"
+              htmlFor={htmlFor}
+              title={label}
+            >
               {label}
             </label>
           ) : (
-            <div id={labelId} className="settings-label">
+            <div id={labelId} className="settings-label" title={label}>
               {label}
             </div>
           )}
           {badge}
         </div>
         {description && (
-          <div id={descId} className="settings-desc">
+          <div
+            id={descId}
+            className="settings-desc"
+            title={typeof description === "string" ? description : undefined}
+          >
             {description}
           </div>
         )}

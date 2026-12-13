@@ -1,4 +1,5 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type MouseEvent } from "react";
+import { startSettingsWindowDragging } from "../../../core/windowController";
 import { SectionIcon } from "../registry/sectionRegistry";
 import {
   useLlmDraft,
@@ -12,7 +13,14 @@ export interface SettingsSidebarProps {
   onToggleCollapse: () => void;
 }
 
-/** Studio 左侧可折叠导航轨：角色名片 + 折叠开关 + Ctrl+K 搜索入口 + 分组导航 + 实时保存胶囊 */
+function isInteractiveTarget(target: EventTarget | null): boolean {
+  return (
+    target instanceof Element &&
+    Boolean(target.closest('button, a, input, select, textarea, [role="button"]'))
+  );
+}
+
+/** Studio 左侧可折叠导航轨：角色名片 + 折叠开关 + Ctrl+K 搜索入口 + 分组导航 + 关闭按钮 */
 export function SettingsSidebar({
   onOpenSearch,
   collapsed,
@@ -24,11 +32,8 @@ export function SettingsSidebar({
     currentPetProfile,
     currentPetCategory,
     visibleStudioNavGroups,
-    saveStatus,
-    canRetrySave,
-    isPreviewMode,
   } = useSettingsState();
-  const { setActiveSection, retryLastFailedSave, closeSettings } = useSettingsActions();
+  const { setActiveSection, closeSettings } = useSettingsActions();
   const llm = useLlmDraft();
 
   const navRef = useRef<HTMLElement | null>(null);
@@ -54,26 +59,21 @@ export function SettingsSidebar({
     }
   }, [activeSection, collapsed]);
 
-  const saveLabel =
-    saveStatus === "saving"
-      ? "正在保存…"
-      : saveStatus === "pending"
-        ? "即将保存…"
-        : saveStatus === "saved"
-          ? "已自动保存"
-          : saveStatus === "error"
-            ? "保存失败"
-            : isPreviewMode
-              ? "预览模式"
-              : "实时保存就绪";
-
   const collapseActionLabel = collapsed ? "展开侧边栏" : "收起侧边栏";
   const petTooltip = `${currentPetProfile.name} · ${currentPetCategory.name}`;
+
+  const handleSidebarMouseDown = (event: MouseEvent<HTMLElement>) => {
+    if (event.button !== 0 || isInteractiveTarget(event.target)) {
+      return;
+    }
+    void startSettingsWindowDragging();
+  };
 
   return (
     <aside
       className={`settings-sidebar${collapsed ? " is-collapsed" : ""}`}
       aria-label="设置分组导航"
+      onMouseDown={handleSidebarMouseDown}
     >
       <div className="sidebar-pet-card">
         <div className="sidebar-pet-avatar" title={collapsed ? petTooltip : undefined}>
@@ -86,8 +86,12 @@ export function SettingsSidebar({
         </div>
         {!collapsed && (
           <div className="sidebar-pet-meta">
-            <div className="sidebar-pet-name">{currentPetProfile.name}</div>
-            <div className="sidebar-pet-badge">{currentPetCategory.name}</div>
+            <div className="sidebar-pet-name" title={currentPetProfile.name}>
+              {currentPetProfile.name}
+            </div>
+            <div className="sidebar-pet-badge" title={currentPetCategory.name}>
+              {currentPetCategory.name}
+            </div>
           </div>
         )}
         <button
@@ -155,7 +159,7 @@ export function SettingsSidebar({
       <nav ref={navRef} className="settings-nav" aria-label="设置分区">
         {visibleStudioNavGroups.map((group) => (
           <div key={group.id} className="settings-nav-group">
-            <div className="settings-nav-group-label">
+            <div className="settings-nav-group-label" title={group.label}>
               <span className="settings-nav-group-label-text">{group.label}</span>
             </div>
             {group.items.map((item) => {
@@ -168,7 +172,7 @@ export function SettingsSidebar({
                   data-section={item.id}
                   aria-current={active ? "page" : undefined}
                   aria-label={item.label}
-                  title={collapsed ? item.label : undefined}
+                  title={item.label}
                   className={`settings-nav-item ${active ? "is-active" : ""}`}
                   onClick={() => setActiveSection(item.id)}
                 >
@@ -189,52 +193,10 @@ export function SettingsSidebar({
       </nav>
 
       <div className="sidebar-footer">
-        <div
-          className={`sidebar-save-pill is-${saveStatus}`}
-          role="status"
-          aria-live="polite"
-          title={collapsed ? saveLabel : undefined}
-        >
-          <span className="sidebar-save-pill-main">
-            <span className="sidebar-save-dot" aria-hidden="true" />
-            <span className="sidebar-save-label">{saveLabel}</span>
-          </span>
-          {saveStatus === "error" && canRetrySave && (
-            <button
-              type="button"
-              className="sidebar-save-retry"
-              title="重试保存"
-              aria-label="重试保存"
-              onClick={() => {
-                void retryLastFailedSave();
-              }}
-            >
-              {collapsed ? (
-                <svg
-                  className="sidebar-retry-icon"
-                  viewBox="0 0 20 20"
-                  fill="none"
-                  aria-hidden="true"
-                >
-                  <path
-                    d="M15.25 10a5.25 5.25 0 1 1-1.38-3.55M14.75 3.75v3h-3"
-                    stroke="currentColor"
-                    strokeWidth="1.7"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                </svg>
-              ) : (
-                "重试"
-              )}
-            </button>
-          )}
-        </div>
-
         <button
           type="button"
           className="settings-btn settings-btn-block sidebar-close-btn"
-          title={collapsed ? "关闭设置" : undefined}
+          title="关闭设置"
           aria-label="关闭设置"
           onClick={() => {
             void closeSettings();

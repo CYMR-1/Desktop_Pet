@@ -175,6 +175,8 @@ pub struct AppSettings {
     #[serde(default = "deserialized_missing_schema_version")]
     pub schema_version: u32,
     pub pet_id: String,
+    /// 设置工作台外观主题：`"system"`（跟随系统）、`"dark"`（深色）或 `"light"`（浅色）
+    pub settings_theme: String,
     pub scale: f64,
     pub opacity: f64,
     pub always_on_top: bool,
@@ -227,6 +229,7 @@ pub struct PublicAppSettings {
     pub schema_version: u32,
     pub revision: u64,
     pub pet_id: String,
+    pub settings_theme: String,
     pub scale: f64,
     pub opacity: f64,
     pub always_on_top: bool,
@@ -270,6 +273,7 @@ pub struct PublicAppSettings {
 #[serde(rename_all = "camelCase", default)]
 pub struct AppSettingsPatch {
     pub pet_id: Option<String>,
+    pub settings_theme: Option<String>,
     pub scale: Option<f64>,
     pub opacity: Option<f64>,
     pub always_on_top: Option<bool>,
@@ -330,6 +334,7 @@ impl Default for AppSettings {
         Self {
             schema_version: CURRENT_SCHEMA_VERSION,
             pet_id: catalog::default_pet_id().to_string(),
+            settings_theme: "system".to_string(),
             scale: 1.0,
             opacity: 1.0,
             always_on_top: true,
@@ -368,6 +373,14 @@ impl AppSettings {
         // 先规范化角色 ID，后续迁移与按角色隔离的配置都要以它为归属依据
         self.pet_id = catalog::resolve_pet_id(&self.pet_id).to_string();
         self.migrate();
+
+        // 设置工作台主题仅接受 system / dark / light，其余脏值统一回退为跟随系统
+        if self.settings_theme != "system"
+            && self.settings_theme != "dark"
+            && self.settings_theme != "light"
+        {
+            self.settings_theme = "system".to_string();
+        }
 
         if !self.scale.is_finite() {
             self.scale = 1.0;
@@ -599,6 +612,7 @@ impl AppSettings {
             schema_version: self.schema_version,
             revision,
             pet_id: self.pet_id.clone(),
+            settings_theme: self.settings_theme.clone(),
             scale: self.scale,
             opacity: self.opacity,
             always_on_top: self.always_on_top,
@@ -646,6 +660,9 @@ impl AppSettings {
         // 这里只切换「当前角色」指针。
         if let Some(pet_id) = patch.pet_id {
             self.pet_id = catalog::resolve_pet_id(&pet_id).to_string();
+        }
+        if let Some(settings_theme) = patch.settings_theme {
+            self.settings_theme = settings_theme;
         }
         if let Some(scale) = patch.scale {
             self.scale = scale;
@@ -925,6 +942,7 @@ mod tests {
         let raw = AppSettings {
             schema_version: 0,
             pet_id: "unknown".to_string(),
+            settings_theme: "neon".to_string(),
             scale: 2.5,
             opacity: 0.1,
             always_on_top: false,
@@ -979,6 +997,7 @@ mod tests {
         let sanitized = raw.sanitized();
         assert_eq!(sanitized.schema_version, CURRENT_SCHEMA_VERSION);
         assert_eq!(sanitized.pet_id, catalog::default_pet_id());
+        assert_eq!(sanitized.settings_theme, "system");
         assert!((sanitized.scale - 1.8).abs() < f64::EPSILON);
         assert!((sanitized.opacity - 0.4).abs() < f64::EPSILON);
         assert_eq!(sanitized.idle_sleep_seconds, 600);
@@ -1896,5 +1915,53 @@ mod tests {
             .expect("反序列化缺少 autoCheckUpdates 的旧配置失败")
             .sanitized();
         assert!(!parsed.auto_check_updates);
+    }
+
+    #[test]
+    fn settings_theme_defaults_system_patches_and_deserializes_legacy_json() {
+        let defaults = AppSettings::default();
+        assert_eq!(defaults.settings_theme, "system");
+        assert_eq!(defaults.to_public(1).settings_theme, "system");
+
+        let dark = defaults.apply_patch(AppSettingsPatch {
+            settings_theme: Some("dark".to_string()),
+            ..AppSettingsPatch::default()
+        });
+        assert_eq!(dark.settings_theme, "dark");
+        assert_eq!(dark.to_public(2).settings_theme, "dark");
+
+        // 未携带 settingsTheme 的增量补丁不得重置现有主题
+        let untouched = dark.clone().apply_patch(AppSettingsPatch {
+            scale: Some(1.1),
+            ..AppSettingsPatch::default()
+        });
+        assert_eq!(untouched.settings_theme, "dark");
+
+        let light = untouched.apply_patch(AppSettingsPatch {
+            settings_theme: Some("light".to_string()),
+            ..AppSettingsPatch::default()
+        });
+        assert_eq!(light.settings_theme, "light");
+        assert_eq!(light.to_public(3).settings_theme, "light");
+
+        // 非法主题值统一归一化为跟随系统
+        for invalid in ["", "sepia", "DARK", " light "] {
+            let fallback = light.clone().apply_patch(AppSettingsPatch {
+                settings_theme: Some(invalid.to_string()),
+                ..AppSettingsPatch::default()
+            });
+            assert_eq!(fallback.settings_theme, "system");
+            assert_eq!(fallback.to_public(4).settings_theme, "system");
+        }
+
+        // 缺少 settingsTheme 字段的旧版 JSON 必须安全回退为 "system"
+        let legacy_json = r#"{
+            "schemaVersion": 3,
+            "petId": "hutao"
+        }"#;
+        let parsed = serde_json::from_str::<AppSettings>(legacy_json)
+            .expect("反序列化缺少 settingsTheme 的旧配置失败")
+            .sanitized();
+        assert_eq!(parsed.settings_theme, "system");
     }
 }
