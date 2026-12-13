@@ -284,7 +284,7 @@ describe("角色目录一致性闸门", () => {
 });
 
 describe("新版 Studio 信息架构与零破坏路由映射", () => {
-  it("Studio 导航包含 6 个工作区与 3 个分组，专属功能紧跟角色库之后", () => {
+  it("Studio 导航包含 7 个工作区与 3 个分组，专属功能紧跟角色库之后", () => {
     const aemeath = getPetProfile("aemeath");
     const hutao = getPetProfile("hutao");
 
@@ -296,10 +296,19 @@ describe("新版 Studio 信息架构与零破坏路由映射", () => {
       "llm",
       "shortcuts",
       "general",
+      "about",
     ]);
 
     const hutaoItems = getVisibleStudioNavItems(hutao).map((item) => item.id);
-    expect(hutaoItems).toEqual(["pets", "appearance", "behavior", "llm", "shortcuts", "general"]);
+    expect(hutaoItems).toEqual([
+      "pets",
+      "appearance",
+      "behavior",
+      "llm",
+      "shortcuts",
+      "general",
+      "about",
+    ]);
 
     const aemeathItems = getVisibleStudioNavItems(aemeath).map((item) => item.id);
     expect(aemeathItems).toEqual([
@@ -310,6 +319,7 @@ describe("新版 Studio 信息架构与零破坏路由映射", () => {
       "llm",
       "shortcuts",
       "general",
+      "about",
     ]);
 
     const aemeathGroups = getVisibleStudioNavGroups(aemeath);
@@ -321,10 +331,10 @@ describe("新版 Studio 信息架构与零破坏路由映射", () => {
       "llm",
       "shortcuts",
     ]);
-    expect(aemeathGroups[2]?.items.map((i) => i.id)).toEqual(["general"]);
+    expect(aemeathGroups[2]?.items.map((i) => i.id)).toEqual(["general", "about"]);
   });
 
-  it("resolveSettingsRoute 正确映射旧版 window/about 路由、专属分区回落与非法输入", () => {
+  it("resolveSettingsRoute 正确映射旧版 window 路由、about 直达路由、专属分区回落与非法输入", () => {
     const aemeath = getPetProfile("aemeath");
     const hiyuki = getPetProfile("hiyuki");
     const hutao = getPetProfile("hutao");
@@ -334,9 +344,9 @@ describe("新版 Studio 信息架构与零破坏路由映射", () => {
       focusGroup: "window",
     });
     expect(resolveSettingsRoute("about", hutao)).toEqual({
-      section: "general",
-      focusGroup: "maintenance",
+      section: "about",
     });
+    expect(resolveStudioSettingsSection("about", hutao)).toBe("about");
     expect(resolveSettingsRoute("feature:pixel-form", aemeath)).toEqual({
       section: "feature:pixel-form",
     });

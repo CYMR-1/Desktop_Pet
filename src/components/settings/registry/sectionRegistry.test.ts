@@ -1,6 +1,7 @@
 import { isValidElement } from "react";
 import { describe, expect, it } from "vitest";
 import { PET_FEATURE_DESCRIPTORS, type PetFeatureDescriptor } from "../../../core/petFeatures";
+import { AboutPanel } from "../panels/AboutPanel";
 import { PetFeaturePanel } from "../panels/PetFeaturePanel";
 import { renderSectionContent } from "./sectionRegistry";
 
@@ -43,5 +44,20 @@ describe("renderSectionContent", () => {
     });
 
     expect(element).toBeNull();
+  });
+
+  it("将 about 分发到 AboutPanel 并透传 highlightedSettingId", () => {
+    const element = renderSectionContent({
+      section: "about",
+      highlightedSettingId: "about-auto-check-updates",
+      visibleFeatureDescriptors: PET_FEATURE_DESCRIPTORS,
+    });
+
+    expect(isValidElement(element)).toBe(true);
+    if (!isValidElement<{ highlightedSettingId?: string | null }>(element)) {
+      return;
+    }
+    expect(element.type).toBe(AboutPanel);
+    expect(element.props.highlightedSettingId).toBe("about-auto-check-updates");
   });
 });

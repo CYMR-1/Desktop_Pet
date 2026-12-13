@@ -15,6 +15,18 @@ import {
 } from "./settings/store/SettingsContext";
 
 const HIGHLIGHT_DURATION_MS = 1500;
+const SIDEBAR_COLLAPSED_STORAGE_KEY = "desktop-pet.settings-sidebar-collapsed";
+
+function readInitialSidebarCollapsed(): boolean {
+  try {
+    if (typeof window === "undefined") {
+      return false;
+    }
+    return window.localStorage.getItem(SIDEBAR_COLLAPSED_STORAGE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
 
 /** 内部工作台外壳：注入动态角色主题对比度令牌并协调搜索直达滚动高亮 */
 function SettingsStudioShell() {
@@ -28,9 +40,21 @@ function SettingsStudioShell() {
   const { setActiveSection } = useSettingsActions();
 
   const [searchOpen, setSearchOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(readInitialSidebarCollapsed);
   const [highlightedSettingId, setHighlightedSettingId] = useState<string | null>(null);
   const contentRef = useRef<HTMLElement | null>(null);
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        SIDEBAR_COLLAPSED_STORAGE_KEY,
+        sidebarCollapsed ? "1" : "0"
+      );
+    } catch {
+      // 忽略存储受限或无痕模式异常
+    }
+  }, [sidebarCollapsed]);
 
   const shellThemeStyle = useMemo<CSSProperties>(() => {
     const contrastVars = computeAccentThemeVars(currentPetProfile.theme.accent);
@@ -105,8 +129,15 @@ function SettingsStudioShell() {
   );
 
   return (
-    <div className="settings-shell" style={shellThemeStyle}>
-      <SettingsSidebar onOpenSearch={() => setSearchOpen(true)} />
+    <div
+      className={`settings-shell${sidebarCollapsed ? " is-sidebar-collapsed" : ""}`}
+      style={shellThemeStyle}
+    >
+      <SettingsSidebar
+        onOpenSearch={() => setSearchOpen(true)}
+        collapsed={sidebarCollapsed}
+        onToggleCollapse={() => setSidebarCollapsed((prev) => !prev)}
+      />
 
       <main ref={contentRef} className="settings-content">
         <SettingsHeader />

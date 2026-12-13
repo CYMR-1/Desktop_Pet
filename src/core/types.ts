@@ -30,7 +30,7 @@ export type SettingsSection =
 /** 新版 Studio 设置页侧边栏分组标识 */
 export type StudioNavGroupId = "character" | "workspace" | "system";
 
-/** 新版 Studio 设置页一级工作区标识（收敛为 6 个公共工作区 + 动态专属功能区） */
+/** 新版 Studio 设置页一级工作区标识（7 个公共工作区 + 动态专属功能区） */
 export type StudioSectionId =
   | "pets"
   | "appearance"
@@ -38,7 +38,29 @@ export type StudioSectionId =
   | "llm"
   | "shortcuts"
   | "general"
+  | "about"
   | `feature:${string}`;
+
+/** 关于页允许打开的安全外部链接目标 */
+export type AboutLinkTarget =
+  | "homepage"
+  | "repository"
+  | "releases"
+  | "changelog"
+  | "guide"
+  | "star"
+  | "issues";
+
+/** 应用更新检查结果 */
+export interface AppUpdateCheckResult {
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  releaseUrl: string;
+  publishedAt: string | null;
+  releaseName: string | null;
+  previewMode?: boolean;
+}
 
 /** 全屏/无边框游戏兼容模式触发策略 */
 export type GameCompatBehavior = "overlay" | "passthrough" | "hide";
@@ -559,6 +581,7 @@ export interface AppSettings {
   autoStart: boolean;
   startMinimized: boolean;
   rememberPosition: boolean;
+  autoCheckUpdates: boolean;
   lastX: number | null;
   lastY: number | null;
   lockPosition: boolean;
@@ -610,6 +633,7 @@ export interface AppSettingsPatch {
   autoStart?: boolean;
   startMinimized?: boolean;
   rememberPosition?: boolean;
+  autoCheckUpdates?: boolean;
   lockPosition?: boolean;
   flipHorizontal?: boolean;
   autoWalkEnabled?: boolean;
@@ -667,6 +691,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   autoStart: false,
   startMinimized: false,
   rememberPosition: true,
+  autoCheckUpdates: false,
   lastX: null,
   lastY: null,
   lockPosition: false,

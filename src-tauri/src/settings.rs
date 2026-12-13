@@ -184,6 +184,7 @@ pub struct AppSettings {
     pub auto_start: bool,
     pub start_minimized: bool,
     pub remember_position: bool,
+    pub auto_check_updates: bool,
     pub last_x: Option<i32>,
     pub last_y: Option<i32>,
     pub lock_position: bool,
@@ -235,6 +236,7 @@ pub struct PublicAppSettings {
     pub auto_start: bool,
     pub start_minimized: bool,
     pub remember_position: bool,
+    pub auto_check_updates: bool,
     pub last_x: Option<i32>,
     pub last_y: Option<i32>,
     pub lock_position: bool,
@@ -277,6 +279,7 @@ pub struct AppSettingsPatch {
     pub auto_start: Option<bool>,
     pub start_minimized: Option<bool>,
     pub remember_position: Option<bool>,
+    pub auto_check_updates: Option<bool>,
     pub lock_position: Option<bool>,
     pub flip_horizontal: Option<bool>,
     pub auto_walk_enabled: Option<bool>,
@@ -336,6 +339,7 @@ impl Default for AppSettings {
             auto_start: false,
             start_minimized: false,
             remember_position: true,
+            auto_check_updates: false,
             last_x: None,
             last_y: None,
             lock_position: false,
@@ -604,6 +608,7 @@ impl AppSettings {
             auto_start: self.auto_start,
             start_minimized: self.start_minimized,
             remember_position: self.remember_position,
+            auto_check_updates: self.auto_check_updates,
             last_x: self.last_x,
             last_y: self.last_y,
             lock_position: self.lock_position,
@@ -672,6 +677,9 @@ impl AppSettings {
                 self.last_x = None;
                 self.last_y = None;
             }
+        }
+        if let Some(auto_check_updates) = patch.auto_check_updates {
+            self.auto_check_updates = auto_check_updates;
         }
         if let Some(lock_position) = patch.lock_position {
             self.lock_position = lock_position;
@@ -926,6 +934,7 @@ mod tests {
             auto_start: true,
             start_minimized: true,
             remember_position: false,
+            auto_check_updates: false,
             last_x: Some(100),
             last_y: Some(200),
             lock_position: true,
@@ -1850,5 +1859,42 @@ mod tests {
         let frost_bell = hiyuki_features.get("frost-bell").expect("应包含 frost-bell 切片");
         assert_eq!(frost_bell.get("focusMinutes"), Some(&serde_json::json!(40.0)));
         assert_eq!(frost_bell.get("blessingCategory"), Some(&serde_json::json!("study")));
+    }
+
+    #[test]
+    fn auto_check_updates_defaults_false_patches_and_deserializes_legacy_json() {
+        let defaults = AppSettings::default();
+        assert!(!defaults.auto_check_updates);
+        assert!(!defaults.to_public(1).auto_check_updates);
+
+        let enabled = defaults.apply_patch(AppSettingsPatch {
+            auto_check_updates: Some(true),
+            ..AppSettingsPatch::default()
+        });
+        assert!(enabled.auto_check_updates);
+        assert!(enabled.to_public(2).auto_check_updates);
+
+        // 未包含该字段的增量补丁不应意外重置已有状态
+        let untouched = enabled.clone().apply_patch(AppSettingsPatch {
+            scale: Some(1.1),
+            ..AppSettingsPatch::default()
+        });
+        assert!(untouched.auto_check_updates);
+
+        let disabled = untouched.apply_patch(AppSettingsPatch {
+            auto_check_updates: Some(false),
+            ..AppSettingsPatch::default()
+        });
+        assert!(!disabled.auto_check_updates);
+
+        // 缺少 autoCheckUpdates 字段的旧版 JSON 必须安全回退为 false
+        let legacy_json = r#"{
+            "schemaVersion": 3,
+            "petId": "hutao"
+        }"#;
+        let parsed = serde_json::from_str::<AppSettings>(legacy_json)
+            .expect("反序列化缺少 autoCheckUpdates 的旧配置失败")
+            .sanitized();
+        assert!(!parsed.auto_check_updates);
     }
 }

@@ -4,6 +4,7 @@ import {
   type PetFeatureDescriptor,
 } from "../../../core/petFeatures";
 import type { StudioSectionId } from "../../../core/types";
+import { AboutPanel } from "../panels/AboutPanel";
 import { AppearancePanel } from "../panels/AppearancePanel";
 import { BehaviorPanel } from "../panels/BehaviorPanel";
 import { GeneralPanel } from "../panels/GeneralPanel";
@@ -487,16 +488,6 @@ export const SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     keywords: ["hide", "show", "reset position", "右下角", "归位"],
   },
   {
-    id: "app-info",
-    section: "general",
-    sectionLabel: "通用与维护",
-    settingId: "app-info",
-    focusGroup: "maintenance",
-    label: "应用名称与当前版本",
-    description: "查看 Desktop Pet 当前版本",
-    keywords: ["about", "version", "版本", "关于"],
-  },
-  {
     id: "config-path",
     section: "general",
     sectionLabel: "通用与维护",
@@ -505,16 +496,6 @@ export const SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     label: "本机配置文件路径",
     description: "复制或打开 settings.json 与 chat_history/ 所在目录",
     keywords: ["config", "path", "appdata", "folder", "配置路径", "打开目录"],
-  },
-  {
-    id: "project-repo",
-    section: "general",
-    sectionLabel: "通用与维护",
-    settingId: "project-repo",
-    focusGroup: "maintenance",
-    label: "开源仓库",
-    description: "查看、复制或打开 GitHub 开源仓库",
-    keywords: ["github", "repo", "repository", "git", "source", "开源", "仓库", "源码"],
   },
   {
     id: "reset-all-settings",
@@ -533,6 +514,66 @@ export const SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     label: "退出程序",
     description: "关闭全部窗口并完全退出 Desktop Pet",
     keywords: ["exit", "quit", "close", "退出程序", "关闭应用"],
+  },
+  {
+    id: "app-info",
+    section: "about",
+    sectionLabel: "关于",
+    settingId: "app-info",
+    label: "应用名称与当前版本",
+    description: "查看 Desktop Pet 当前版本与应用信息",
+    keywords: ["about", "version", "desktop pet", "版本", "关于"],
+  },
+  {
+    id: "about-check-update",
+    section: "about",
+    sectionLabel: "关于",
+    settingId: "about-check-update",
+    label: "检查更新",
+    description: "立即查询 GitHub Releases 最新正式版本",
+    keywords: ["update", "release", "latest", "version", "检查更新", "版本更新", "新版本"],
+  },
+  {
+    id: "about-auto-check-updates",
+    section: "about",
+    sectionLabel: "关于",
+    settingId: "about-auto-check-updates",
+    label: "自动检查更新",
+    description: "打开关于页时自动查询 GitHub 最新版本（仅提示，不自动下载）",
+    keywords: ["auto", "update", "check", "自动更新", "自动检查更新", "更新提示"],
+  },
+  {
+    id: "project-repo",
+    section: "about",
+    sectionLabel: "关于",
+    settingId: "about-links",
+    label: "项目主页与使用指南",
+    description: "打开 GitHub 项目主页、完整更新日志、使用指南或去点 Star",
+    keywords: [
+      "github",
+      "repo",
+      "repository",
+      "homepage",
+      "guide",
+      "star",
+      "changelog",
+      "git",
+      "source",
+      "开源",
+      "仓库",
+      "源码",
+      "主页",
+      "指南",
+    ],
+  },
+  {
+    id: "about-recent-updates",
+    section: "about",
+    sectionLabel: "关于",
+    settingId: "about-links",
+    label: "近期更新",
+    description: "在应用内查看近期已发布版本的更新记录",
+    keywords: ["changelog", "recent", "updates", "release notes", "近期更新", "更新日志", "版本记录"],
   },
 ];
 
@@ -587,10 +628,10 @@ export function SectionIcon({ section }: { section: StudioSectionId }) {
     case "pets":
       return (
         <svg className="settings-nav-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-          <rect x="3.25" y="3.25" width="5.75" height="5.75" rx="1.4" stroke="currentColor" strokeWidth="1.5" />
-          <rect x="11" y="3.25" width="5.75" height="5.75" rx="1.4" stroke="currentColor" strokeWidth="1.5" />
-          <rect x="3.25" y="11" width="5.75" height="5.75" rx="1.4" stroke="currentColor" strokeWidth="1.5" />
-          <rect x="11" y="11" width="5.75" height="5.75" rx="1.4" stroke="currentColor" strokeWidth="1.5" />
+          <rect x="3.25" y="3.25" width="5.75" height="5.75" rx="1.4" stroke="currentColor" strokeWidth="1.6" />
+          <rect x="11" y="3.25" width="5.75" height="5.75" rx="1.4" stroke="currentColor" strokeWidth="1.6" />
+          <rect x="3.25" y="11" width="5.75" height="5.75" rx="1.4" stroke="currentColor" strokeWidth="1.6" />
+          <rect x="11" y="11" width="5.75" height="5.75" rx="1.4" stroke="currentColor" strokeWidth="1.6" />
         </svg>
       );
     case "appearance":
@@ -599,7 +640,7 @@ export function SectionIcon({ section }: { section: StudioSectionId }) {
           <path
             d="M10 3.25a6.75 6.75 0 1 0 0 13.5h1.15a1.85 1.85 0 0 0 1.4-3.05 1.45 1.45 0 0 1 1.1-2.4h1.1A2 2 0 0 0 16.75 9.3 6.05 6.05 0 0 0 10 3.25Z"
             stroke="currentColor"
-            strokeWidth="1.5"
+            strokeWidth="1.6"
             strokeLinejoin="round"
           />
           <circle cx="7.25" cy="8.25" r="0.95" fill="currentColor" />
@@ -613,7 +654,7 @@ export function SectionIcon({ section }: { section: StudioSectionId }) {
           <path
             d="M3.25 10.5h2.9l1.6-4.4 2.75 7.8 2-3.4h4.25"
             stroke="currentColor"
-            strokeWidth="1.5"
+            strokeWidth="1.6"
             strokeLinecap="round"
             strokeLinejoin="round"
           />
@@ -625,7 +666,7 @@ export function SectionIcon({ section }: { section: StudioSectionId }) {
           <path
             d="M4.5 5.25h11a1.5 1.5 0 0 1 1.5 1.5v6.5a1.5 1.5 0 0 1-1.5 1.5H9.2l-3.45 2.4a.5.5 0 0 1-.78-.41v-1.99H4.5a1.5 1.5 0 0 1-1.5-1.5v-6.5a1.5 1.5 0 0 1 1.5-1.5Z"
             stroke="currentColor"
-            strokeWidth="1.5"
+            strokeWidth="1.6"
             strokeLinejoin="round"
           />
           <circle cx="7.5" cy="10" r="0.85" fill="currentColor" />
@@ -636,11 +677,11 @@ export function SectionIcon({ section }: { section: StudioSectionId }) {
     case "shortcuts":
       return (
         <svg className="settings-nav-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-          <rect x="2.5" y="4.75" width="15" height="10.5" rx="2" stroke="currentColor" strokeWidth="1.5" />
+          <rect x="2.5" y="4.75" width="15" height="10.5" rx="2" stroke="currentColor" strokeWidth="1.6" />
           <path
             d="M5.5 8.25h1.5M9.25 8.25h1.5M13 8.25h1.5M6.5 11.75h7"
             stroke="currentColor"
-            strokeWidth="1.5"
+            strokeWidth="1.6"
             strokeLinecap="round"
           />
         </svg>
@@ -651,12 +692,25 @@ export function SectionIcon({ section }: { section: StudioSectionId }) {
           <path
             d="M4 5.5h12M4 10h12M4 14.5h12"
             stroke="currentColor"
-            strokeWidth="1.5"
+            strokeWidth="1.6"
             strokeLinecap="round"
           />
           <circle cx="7" cy="5.5" r="1.35" fill="currentColor" />
           <circle cx="13" cy="10" r="1.35" fill="currentColor" />
           <circle cx="8.5" cy="14.5" r="1.35" fill="currentColor" />
+        </svg>
+      );
+    case "about":
+      return (
+        <svg className="settings-nav-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+          <circle cx="10" cy="10" r="6.75" stroke="currentColor" strokeWidth="1.6" />
+          <path
+            d="M10 9.25v4.25"
+            stroke="currentColor"
+            strokeWidth="1.6"
+            strokeLinecap="round"
+          />
+          <circle cx="10" cy="6.65" r="0.95" fill="currentColor" />
         </svg>
       );
     case "feature:frost-bell":
@@ -665,14 +719,14 @@ export function SectionIcon({ section }: { section: StudioSectionId }) {
           <path
             d="M10 3.2v1.2m0 0a4.2 4.2 0 0 1 4.2 4.2v2.9c0 .9.45 1.75 1.2 2.25l.45.3H4.15l.45-.3c.75-.5 1.2-1.35 1.2-2.25V8.6A4.2 4.2 0 0 1 10 4.4Z"
             stroke="currentColor"
-            strokeWidth="1.5"
+            strokeWidth="1.6"
             strokeLinecap="round"
             strokeLinejoin="round"
           />
           <path
             d="M8.35 15.6a1.75 1.75 0 0 0 3.3 0"
             stroke="currentColor"
-            strokeWidth="1.5"
+            strokeWidth="1.6"
             strokeLinecap="round"
           />
         </svg>
@@ -683,7 +737,7 @@ export function SectionIcon({ section }: { section: StudioSectionId }) {
           <path
             d="M10 3.25 11.8 7.6l4.45.45-3.35 3.05.95 4.4L10 13.15l-3.85 2.35.95-4.4-3.35-3.05 4.45-.45L10 3.25Z"
             stroke="currentColor"
-            strokeWidth="1.45"
+            strokeWidth="1.6"
             strokeLinejoin="round"
           />
         </svg>
@@ -728,6 +782,8 @@ export function renderSectionContent({
           highlightedSettingId={highlightedSettingId}
         />
       );
+    case "about":
+      return <AboutPanel highlightedSettingId={highlightedSettingId} />;
     default: {
       const featureId = getFeatureIdFromSection(section);
       const descriptor = featureId

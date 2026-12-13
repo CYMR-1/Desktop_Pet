@@ -38,7 +38,7 @@ export const STUDIO_NAV_GROUPS: StudioNavGroup[] = [
 ];
 
 /**
- * 新版 Studio 设置窗口一级工作区清单（6 个紧凑工作区；专属功能动态插在角色库后）
+ * 新版 Studio 设置窗口一级工作区清单（7 个紧凑工作区；专属功能动态插在角色库后）
  */
 export const STUDIO_NAV_ITEMS: StudioNavItem[] = [
   {
@@ -76,6 +76,12 @@ export const STUDIO_NAV_ITEMS: StudioNavItem[] = [
     group: "system",
     label: "通用与维护",
     subtitle: "管理启动项、位置记忆、配置路径与维护操作",
+  },
+  {
+    id: "about",
+    group: "system",
+    label: "关于",
+    subtitle: "查看应用版本、检查更新与项目链接",
   },
 ];
 

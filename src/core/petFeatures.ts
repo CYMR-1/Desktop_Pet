@@ -355,7 +355,7 @@ export function getVisibleSettingsNavItems(
 }
 
 /**
- * 新版 Studio 设置窗口当前角色可见的导航项（6 个工作区 + 动态专属功能紧跟角色库后）
+ * 新版 Studio 设置窗口当前角色可见的导航项（7 个工作区 + 动态专属功能紧跟角色库后）
  */
 export function getVisibleStudioNavItems(
   profile: PetProfile,
@@ -418,7 +418,7 @@ export function isSettingsSectionVisible(
 }
 
 /**
- * 将原始路由分区（含旧版 `"window"` / `"about"`、直达深链与 `feature:<id>`）
+ * 将原始路由分区（含旧版 `"window"`、直达深链与 `feature:<id>`）
  * 零破坏地映射到新版 Studio 分区与可选子分组焦点
  */
 export function resolveSettingsRoute(
@@ -434,7 +434,7 @@ export function resolveSettingsRoute(
     return { section: "appearance", focusGroup: "window" };
   }
   if (trimmed === "about") {
-    return { section: "general", focusGroup: "maintenance" };
+    return { section: "about" };
   }
   if (isPetFeatureSection(trimmed)) {
     return isSettingsSectionVisible(trimmed, profile, options)

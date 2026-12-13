@@ -1,0 +1,664 @@
+/* 设置窗口「关于」页卡片、更新状态栏、快捷外链与近期更新日志弹窗样式 */
+
+html[data-window="settings"] {
+  & .about-card {
+    width: 100%;
+    max-width: 760px;
+    border-radius: var(--radius-lg);
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    overflow: hidden;
+  }
+
+  /* Band 1：品牌信息 + 检查更新 + 更新状态条 */
+  & .about-hero {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding: 20px 22px;
+    border-bottom: 1px solid var(--border-subtle);
+
+    &[data-setting-highlight="true"] {
+      animation: setting-row-highlight 1.5s ease-out;
+    }
+  }
+
+  & .about-hero-main {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+  }
+
+  & .about-brand {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    min-width: 0;
+  }
+
+  & .about-brand-icon {
+    width: 46px;
+    height: 46px;
+    flex-shrink: 0;
+    display: block;
+    filter: drop-shadow(0 4px 12px rgba(0, 0, 0, 0.28));
+  }
+
+  & .about-brand-meta {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  & .about-app-name {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 700;
+    line-height: 1.3;
+    letter-spacing: -0.01em;
+    color: var(--text-primary);
+  }
+
+  & .about-app-version {
+    font-size: 12.5px;
+    line-height: 1.4;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-secondary);
+  }
+
+  & .about-check-btn {
+    min-height: 34px;
+    padding: 6px 14px;
+    flex-shrink: 0;
+
+    &[data-setting-highlight="true"] {
+      animation: about-btn-highlight 1.5s ease-out;
+    }
+  }
+
+  & .about-refresh-icon {
+    width: 14px;
+    height: 14px;
+    flex-shrink: 0;
+
+    &.is-spinning {
+      animation: about-spin 0.9s linear infinite;
+    }
+  }
+
+  & .about-update-notice {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding: 10px 13px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-rail);
+    color: var(--text-primary);
+    font-size: 12.5px;
+    line-height: 1.45;
+
+    &.is-has-update {
+      background: var(--accent-soft);
+      border-color: var(--accent-border);
+    }
+
+    &.is-up-to-date {
+      background: var(--success-soft);
+      border-color: var(--success-border);
+      color: #b7f0d0;
+    }
+
+    &.is-preview {
+      background: rgba(255, 255, 255, 0.03);
+      border-color: var(--border-strong);
+      color: var(--text-secondary);
+    }
+
+    &.is-error {
+      background: var(--danger-soft);
+      border-color: var(--danger-border);
+      color: #ffb3b9;
+    }
+  }
+
+  & .about-update-notice-main {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    min-width: 0;
+    flex: 1;
+  }
+
+  & .about-update-date {
+    font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-secondary);
+  }
+
+  /* Band 2：自动检查更新开关行 */
+  & .about-update-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 15px 22px;
+    border-bottom: 1px solid var(--border-subtle);
+
+    &[data-setting-highlight="true"] {
+      animation: setting-row-highlight 1.5s ease-out;
+    }
+  }
+
+  & .about-update-label-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+  }
+
+  & .about-update-label {
+    font-size: 13.5px;
+    font-weight: 500;
+    color: var(--text-primary);
+  }
+
+  & .about-help-wrap {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+  }
+
+  & .about-help-tip {
+    width: 17px;
+    height: 17px;
+    padding: 0;
+    border-radius: 999px;
+    border: 1px solid var(--border-strong);
+    background: transparent;
+    color: var(--text-secondary);
+    font-family: inherit;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: help;
+    transition: color 140ms ease, border-color 140ms ease, background-color 140ms ease;
+
+    &:hover,
+    &:focus-visible {
+      color: var(--text-primary);
+      border-color: var(--accent-border);
+      background: var(--accent-soft);
+    }
+  }
+
+  & .about-help-tooltip {
+    position: absolute;
+    bottom: calc(100% + 8px);
+    left: -36px;
+    z-index: 15;
+    width: max-content;
+    max-width: 264px;
+    padding: 7px 10px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-rail);
+    border: 1px solid var(--border-strong);
+    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
+    color: var(--text-primary);
+    font-size: 11.5px;
+    font-weight: 400;
+    line-height: 1.45;
+    white-space: normal;
+    pointer-events: none;
+    opacity: 0;
+    visibility: hidden;
+    transform: translateY(3px);
+    transition: opacity 140ms ease, transform 140ms ease, visibility 140ms ease;
+  }
+
+  & .about-help-wrap:hover .about-help-tooltip,
+  & .about-help-wrap:focus-within .about-help-tooltip {
+    opacity: 1;
+    visibility: visible;
+    transform: translateY(0);
+  }
+
+  /* Band 3：四个外链/弹窗操作按钮 */
+  & .about-links-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    padding: 16px 22px;
+
+    &[data-setting-highlight="true"] {
+      animation: setting-row-highlight 1.5s ease-out;
+    }
+  }
+
+  & .about-link-btn {
+    min-height: 34px;
+    padding: 6px 13px;
+    background: rgba(255, 255, 255, 0.025);
+    border-color: var(--border-strong);
+
+    &:hover:not(:disabled) {
+      background: var(--bg-elevated);
+      border-color: rgba(255, 255, 255, 0.24);
+
+      & .about-btn-icon {
+        color: var(--text-primary);
+      }
+    }
+  }
+
+  & .about-btn-icon {
+    width: 15px;
+    height: 15px;
+    flex-shrink: 0;
+    color: var(--text-secondary);
+    transition: color 140ms ease;
+  }
+
+  /* Band 4：暖琥珀色 GitHub Star 提示横幅（可关闭） */
+  & .about-star-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    padding: 13px 16px 13px 22px;
+    border-top: 1px solid rgba(229, 179, 83, 0.28);
+    background: linear-gradient(
+      90deg,
+      rgba(229, 179, 83, 0.14),
+      rgba(229, 179, 83, 0.06)
+    );
+
+    &[data-setting-highlight="true"] {
+      animation: about-star-highlight 1.5s ease-out;
+    }
+  }
+
+  & .about-star-message {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    min-width: 0;
+    flex: 1;
+    font-size: 12.5px;
+    line-height: 1.45;
+    color: var(--text-primary);
+  }
+
+  & .about-star-icon {
+    width: 17px;
+    height: 17px;
+    flex-shrink: 0;
+    color: #e5b353;
+  }
+
+  & .about-star-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+
+  & .about-star-btn {
+    min-height: 32px;
+    padding: 5px 12px;
+    background: rgba(17, 19, 24, 0.55);
+    border-color: rgba(229, 179, 83, 0.36);
+    color: var(--text-primary);
+
+    &:hover:not(:disabled) {
+      background: rgba(17, 19, 24, 0.82);
+      border-color: rgba(229, 179, 83, 0.62);
+    }
+  }
+
+  & .about-star-dismiss {
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    border-radius: var(--radius-sm);
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-secondary);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: background-color 140ms ease, color 140ms ease;
+
+    &:hover {
+      background: rgba(255, 255, 255, 0.08);
+      color: var(--text-primary);
+    }
+
+    & svg {
+      width: 14px;
+      height: 14px;
+    }
+  }
+
+  /* 应用内近期更新日志弹窗 */
+  & .about-changelog-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 65;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px 16px;
+    background: rgba(9, 11, 15, 0.72);
+    backdrop-filter: blur(4px);
+  }
+
+  & .about-changelog-modal {
+    width: min(580px, 100%);
+    max-height: min(500px, calc(100vh - 64px));
+    display: flex;
+    flex-direction: column;
+    border-radius: var(--radius-lg);
+    background: var(--bg-surface);
+    border: 1px solid var(--border-strong);
+    box-shadow: 0 22px 52px rgba(0, 0, 0, 0.56);
+    overflow: hidden;
+  }
+
+  & .about-changelog-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 14px 18px;
+    border-bottom: 1px solid var(--border-subtle);
+    background: var(--bg-rail);
+  }
+
+  & .about-changelog-title-wrap {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }
+
+  & .about-changelog-title {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 650;
+    color: var(--text-primary);
+  }
+
+  & .about-changelog-count {
+    padding: 1px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    color: var(--text-secondary);
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid var(--border-subtle);
+  }
+
+  & .about-changelog-close {
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border-radius: var(--radius-sm);
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-secondary);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: background-color 140ms ease, color 140ms ease;
+
+    &:hover {
+      background: var(--bg-hover);
+      color: var(--text-primary);
+    }
+
+    & svg {
+      width: 15px;
+      height: 15px;
+    }
+  }
+
+  & .about-changelog-body {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 16px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  & .about-changelog-empty {
+    padding: 28px 16px;
+    text-align: center;
+    font-size: 12.5px;
+    color: var(--text-muted);
+  }
+
+  & .about-changelog-release {
+    padding: 13px 15px;
+    border-radius: var(--radius-md);
+    background: var(--bg-rail);
+    border: 1px solid var(--border-subtle);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  & .about-changelog-release-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  & .about-changelog-version-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  & .about-changelog-version {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 9px;
+    border-radius: 999px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    font-weight: 650;
+    font-variant-numeric: tabular-nums;
+    background: var(--accent-soft);
+    border: 1px solid var(--accent-border);
+    color: var(--text-primary);
+  }
+
+  & .about-changelog-latest-tag {
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 600;
+    background: var(--success-soft);
+    border: 1px solid var(--success-border);
+    color: var(--success);
+  }
+
+  & .about-changelog-date {
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-muted);
+  }
+
+  & .about-changelog-sections {
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+  }
+
+  & .about-changelog-section {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  & .about-changelog-section-heading {
+    display: inline-flex;
+    align-items: center;
+    width: fit-content;
+    padding: 1px 7px;
+    border-radius: 4px;
+    font-size: 11px;
+    font-weight: 600;
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--text-secondary);
+
+    &.is-added {
+      background: var(--success-soft);
+      color: var(--success);
+    }
+
+    &.is-changed {
+      background: var(--accent-soft);
+      color: var(--text-primary);
+    }
+
+    &.is-fixed {
+      background: var(--warning-soft);
+      color: var(--warning);
+    }
+
+    &.is-removed {
+      background: var(--danger-soft);
+      color: #ff9ba3;
+    }
+  }
+
+  & .about-changelog-items {
+    margin: 0;
+    padding-left: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 12.5px;
+    line-height: 1.55;
+    color: var(--text-secondary);
+
+    & li::marker {
+      color: var(--text-muted);
+    }
+  }
+
+  & .about-changelog-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 18px;
+    border-top: 1px solid var(--border-subtle);
+    background: var(--bg-rail);
+  }
+
+  & .about-changelog-footer-hint {
+    font-size: 11.5px;
+    color: var(--text-muted);
+  }
+}
+
+@keyframes about-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes about-btn-highlight {
+  0%,
+  70% {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 2px var(--accent-soft);
+  }
+  100% {
+    border-color: var(--border-strong);
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+@keyframes about-star-highlight {
+  0%,
+  70% {
+    box-shadow: inset 0 0 0 1px var(--accent-border);
+  }
+  100% {
+    box-shadow: inset 0 0 0 1px transparent;
+  }
+}
+
+@media (max-width: 700px) {
+  html[data-window="settings"] {
+    & .about-hero {
+      padding: 16px;
+    }
+
+    & .about-hero-main {
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 12px;
+    }
+
+    & .about-check-btn {
+      align-self: flex-start;
+    }
+
+    & .about-update-row {
+      padding: 14px 16px;
+    }
+
+    & .about-help-tooltip {
+      left: -48px;
+      max-width: 220px;
+    }
+
+    & .about-links-row {
+      padding: 14px 16px;
+      gap: 8px;
+    }
+
+    & .about-star-banner {
+      flex-direction: column;
+      align-items: flex-start;
+      padding: 13px 16px;
+      gap: 10px;
+    }
+
+    & .about-star-actions {
+      width: 100%;
+      justify-content: space-between;
+    }
+
+    & .about-changelog-backdrop {
+      padding: 14px 10px;
+    }
+
+    & .about-changelog-footer {
+      flex-direction: column;
+      align-items: stretch;
+    }
+  }
+}

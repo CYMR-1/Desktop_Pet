@@ -1,8 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-import {
-  PROJECT_REPOSITORY_URL,
-  openProjectRepository,
-} from "../../../core/windowController";
 import { InlineConfirmButton, SettingGroup, SettingRow, SettingSwitch } from "../primitives";
 import { useLlmDraft, useSettingsActions, useSettingsState } from "../store/SettingsContext";
 
@@ -11,12 +7,12 @@ export interface GeneralPanelProps {
   highlightedSettingId?: string | null;
 }
 
-/** 「通用与维护」工作区面板（合并启动与记忆、关于与配置目录、危险操作区） */
+/** 「通用与维护」工作区面板（启动与桌面位置、配置与数据维护、危险操作区） */
 export function GeneralPanel({
   focusGroup,
   highlightedSettingId = null,
 }: GeneralPanelProps) {
-  const { settings, appVersion, configPath, petVisible } = useSettingsState();
+  const { settings, configPath, petVisible } = useSettingsState();
   const {
     updateSettings,
     patchAutoStart,
@@ -31,20 +27,15 @@ export function GeneralPanel({
   const llm = useLlmDraft();
 
   const [copiedPath, setCopiedPath] = useState(false);
-  const [copiedRepo, setCopiedRepo] = useState(false);
   const [resetting, setResetting] = useState(false);
   const [confirmingExit, setConfirmingExit] = useState(false);
   const [exiting, setExiting] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const copyRepoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     return () => {
       if (copyTimerRef.current !== null) {
         clearTimeout(copyTimerRef.current);
-      }
-      if (copyRepoTimerRef.current !== null) {
-        clearTimeout(copyRepoTimerRef.current);
       }
     };
   }, []);
@@ -81,32 +72,6 @@ export function GeneralPanel({
       }, 1800);
     } catch {
       showToast("复制失败，请手动选中复制");
-    }
-  };
-
-  const handleCopyRepoUrl = async () => {
-    try {
-      await navigator.clipboard.writeText(PROJECT_REPOSITORY_URL);
-      setCopiedRepo(true);
-      showToast("已复制开源仓库地址");
-      if (copyRepoTimerRef.current !== null) {
-        clearTimeout(copyRepoTimerRef.current);
-      }
-      copyRepoTimerRef.current = setTimeout(() => {
-        setCopiedRepo(false);
-        copyRepoTimerRef.current = null;
-      }, 1800);
-    } catch {
-      showToast("复制失败，请手动选中复制");
-    }
-  };
-
-  const handleOpenProjectRepository = async () => {
-    try {
-      await openProjectRepository();
-    } catch (error: unknown) {
-      const reason = error instanceof Error ? error.message : String(error);
-      showToast(reason || "打开仓库页面失败");
     }
   };
 
@@ -230,21 +195,10 @@ export function GeneralPanel({
       </SettingGroup>
 
       <SettingGroup
-        title="关于与配置维护"
+        title="配置与数据维护"
         focusGroup="maintenance"
         highlighted={focusGroup === "maintenance"}
       >
-        <SettingRow
-          settingId="app-info"
-          label="应用与版本"
-          description="Windows 轻量级桌面宠物应用"
-          highlighted={highlightedSettingId === "app-info"}
-        >
-          <span className="settings-value-text">
-            Desktop Pet · <span className="settings-metric">v{appVersion}</span>
-          </span>
-        </SettingRow>
-
         <div
           className="settings-field-row"
           data-setting-id="config-path"
@@ -277,50 +231,6 @@ export function GeneralPanel({
           </div>
           <div className="settings-desc">
             本地设置 settings.json 与聊天记录 chat_history/ 所在目录
-          </div>
-        </div>
-
-        <div
-          className="settings-field-row"
-          data-setting-id="project-repo"
-          data-setting-highlight={highlightedSettingId === "project-repo" ? "true" : undefined}
-        >
-          <div className="settings-label">开源仓库</div>
-          <div className="settings-path-group">
-            <a
-              href={PROJECT_REPOSITORY_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="settings-path-code settings-repo-link"
-              title={PROJECT_REPOSITORY_URL}
-              onClick={(event) => {
-                event.preventDefault();
-                void handleOpenProjectRepository();
-              }}
-            >
-              {PROJECT_REPOSITORY_URL}
-            </a>
-            <button
-              type="button"
-              className="settings-btn"
-              onClick={() => {
-                void handleCopyRepoUrl();
-              }}
-            >
-              {copiedRepo ? "已复制" : "复制地址"}
-            </button>
-            <button
-              type="button"
-              className="settings-btn"
-              onClick={() => {
-                void handleOpenProjectRepository();
-              }}
-            >
-              打开仓库
-            </button>
-          </div>
-          <div className="settings-desc">
-            前往 GitHub 查看源码、更新日志或反馈问题
           </div>
         </div>
       </SettingGroup>

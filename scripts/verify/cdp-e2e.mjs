@@ -3,8 +3,8 @@
  * CDP 端到端验证脚本（零第三方依赖）
  *
  * 两路用途：
- * 1. 无头浏览器 + 本地 Vite：验证浏览器预览模式下的界面（Studio 6+1 设置分区、全局快速搜索、
- *    旧深链别名兼容、窄屏侧边栏布局、专属功能分区显隐、开关写入 localStorage）；
+ * 1. 无头浏览器 + 本地 Vite：验证浏览器预览模式下的界面（Studio 7+1 设置分区、侧栏折叠、
+ *    全局快速搜索、旧深链兼容、窄屏侧边栏布局、关于页、专属功能分区显隐、开关写入 localStorage）；
  * 2. 真机 + WebView2 远程调试：连接真实 Tauri WebView，验证真实运行时与后端闸门
  *    （目录版本、查看屏幕授权、角色专属设置归属）。
  *
@@ -226,6 +226,7 @@ const STUDIO_COMMON_SECTIONS = [
   { section: "llm", label: "AI 与人设" },
   { section: "shortcuts", label: "快捷键" },
   { section: "general", label: "通用与维护" },
+  { section: "about", label: "关于" },
 ];
 
 async function readSettingsNavItems(cdp, sessionId) {
@@ -261,15 +262,15 @@ function buildSettingsSectionUrl(baseUrl, section) {
   return next.toString();
 }
 
-/** 浏览器预览模式：设置窗口（新版 Studio 6+1 架构） */
+/** 浏览器预览模式：设置窗口（新版 Studio 7+1 架构） */
 async function scenarioSettingsPreview(cdp, sessionId) {
   await waitFor(cdp, sessionId, `!!document.querySelector('.settings-shell')`, 25_000, ".settings-shell");
   check("设置窗口外壳渲染", true);
 
   const navItems = await readSettingsNavItems(cdp, sessionId);
   check(
-    "侧边栏公共分区数量 ≥ 6",
-    navItems.length >= 6,
+    "侧边栏公共分区数量 ≥ 7",
+    navItems.length >= 7,
     navItems.map((n) => `${n.section}(${n.label})`).join(" / ")
   );
   for (const item of STUDIO_COMMON_SECTIONS) {
@@ -285,13 +286,13 @@ async function scenarioSettingsPreview(cdp, sessionId) {
     navItems.map((n) => `${n.section}(${n.label})`).join("/")
   );
 
-  // 逐一点击 6 个公共分区并断言可渲染
+  // 逐一点击 7 个公共分区并断言可渲染
   for (const item of STUDIO_COMMON_SECTIONS) {
     await clickSettingsNavBySection(cdp, sessionId, item.section);
     const rendered = await evaluate(
       cdp,
       sessionId,
-      `!!document.querySelector('.settings-content .settings-group, .settings-content .pet-gallery, .settings-content form')`
+      `!!document.querySelector('.settings-content .settings-group, .settings-content .pet-gallery, .settings-content form, .settings-content .about-card')`
     );
     check(`分区可渲染：${item.label}`, rendered);
   }
@@ -576,22 +577,158 @@ async function scenarioSettingsPreview(cdp, sessionId) {
     JSON.stringify(resizableInfo)
   );
 
-  // 5) 通用与维护显示远程仓库
-  await clickSettingsNavBySection(cdp, sessionId, "general");
-  const repoInfo = await evaluate(
+  // 5) 独立「关于」工作区：应用信息、检查更新、自动检查更新开关、4 个快捷入口、近期更新弹窗与 Star 横幅
+  await clickSettingsNavBySection(cdp, sessionId, "about");
+  await waitFor(cdp, sessionId, `!!document.querySelector('.settings-content .about-card')`, 10_000, ".about-card");
+  const aboutInitial = await evaluate(
     cdp,
     sessionId,
     `(() => {
-      const row = document.querySelector('[data-setting-id="project-repo"]');
-      if (!row) return null;
-      return { text: (row.textContent || '').trim() };
+      const card = document.querySelector('.settings-content .about-card');
+      const hero = card?.querySelector('[data-setting-id="app-info"]');
+      const checkBtn = card?.querySelector('[data-setting-id="about-check-update"]');
+      const autoSwitch = card?.querySelector('[data-setting-id="about-auto-check-updates"] .settings-switch');
+      const linksRow = card?.querySelector('[data-setting-id="about-links"]');
+      const linkTexts = Array.from(linksRow?.querySelectorAll('.about-link-btn') ?? [])
+        .map((el) => (el.textContent || '').trim());
+      const starBanner = card?.querySelector('[data-setting-id="about-star"]');
+      if (!card || !hero || !checkBtn || !autoSwitch || !linksRow || !starBanner) return null;
+      const heroText = (hero.textContent || '').trim();
+      return {
+        hasTitle: heroText.includes('Desktop Pet'),
+        hasVersion: /v\\d+\\.\\d+\\.\\d+/.test(heroText),
+        checkBtnText: (checkBtn.textContent || '').trim(),
+        autoSwitchChecked: autoSwitch.getAttribute('aria-checked') === 'true',
+        linkTexts,
+        hasStarBtn: !!starBanner.querySelector('.about-star-btn'),
+        hasStarDismiss: !!starBanner.querySelector('.about-star-dismiss'),
+      };
     })()`
   );
+  const expectedLinkLabels = ["项目主页", "更新日志", "近期更新", "使用指南"];
   check(
-    "通用与维护显示远程仓库 https://github.com/CYMR-1/Desktop_Pet",
-    Boolean(repoInfo && repoInfo.text.includes("https://github.com/CYMR-1/Desktop_Pet")),
-    JSON.stringify(repoInfo)
+    "关于页展示应用信息（Desktop Pet + 版本号）、4 个快捷入口与 Star 横幅",
+    Boolean(
+      aboutInitial &&
+        aboutInitial.hasTitle &&
+        aboutInitial.hasVersion &&
+        aboutInitial.checkBtnText.includes("检查更新") &&
+        aboutInitial.linkTexts.length === 4 &&
+        expectedLinkLabels.every((label) => aboutInitial.linkTexts.some((t) => t.includes(label))) &&
+        aboutInitial.hasStarBtn &&
+        aboutInitial.hasStarDismiss
+    ),
+    JSON.stringify(aboutInitial)
   );
+
+  await evaluate(cdp, sessionId, `document.querySelector('[data-setting-id="about-check-update"]')?.click()`);
+  const updateNotice = await waitFor(
+    cdp,
+    sessionId,
+    `(() => {
+      const notice = document.querySelector('.about-card .about-update-notice');
+      if (!notice) return null;
+      const text = (notice.textContent || '').trim();
+      return text.length > 0 ? { text } : null;
+    })()`,
+    10_000,
+    ".about-update-notice"
+  );
+  check(
+    "点击「检查更新」展示更新状态反馈条",
+    Boolean(
+      updateNotice &&
+        (updateNotice.text.includes("预览模式") ||
+          updateNotice.text.includes("最新版本") ||
+          updateNotice.text.includes("发现新版本"))
+    ),
+    JSON.stringify(updateNotice)
+  );
+
+  const origAutoCheck = Boolean(aboutInitial?.autoSwitchChecked);
+  const nextAutoCheck = !origAutoCheck;
+  await evaluate(
+    cdp,
+    sessionId,
+    `document.querySelector('[data-setting-id="about-auto-check-updates"] .settings-switch')?.click()`
+  );
+  const autoCheckPersisted = await waitFor(
+    cdp,
+    sessionId,
+    `(() => {
+      const sw = document.querySelector('[data-setting-id="about-auto-check-updates"] .settings-switch');
+      const raw = localStorage.getItem('desktop-pet.preview-settings');
+      const stored = raw ? JSON.parse(raw) : null;
+      if (!sw || !stored) return null;
+      const checked = sw.getAttribute('aria-checked') === 'true';
+      return checked === ${nextAutoCheck} && stored.autoCheckUpdates === ${nextAutoCheck}
+        ? { checked, storedValue: stored.autoCheckUpdates }
+        : null;
+    })()`,
+    5_000,
+    "autoCheckUpdates 持久化"
+  );
+  check("自动检查更新开关可切换并持久化 autoCheckUpdates", Boolean(autoCheckPersisted), JSON.stringify(autoCheckPersisted));
+  await evaluate(
+    cdp,
+    sessionId,
+    `document.querySelector('[data-setting-id="about-auto-check-updates"] .settings-switch')?.click()`
+  );
+  await waitFor(
+    cdp,
+    sessionId,
+    `document.querySelector('[data-setting-id="about-auto-check-updates"] .settings-switch')?.getAttribute('aria-checked') === ${JSON.stringify(String(origAutoCheck))}`,
+    5_000,
+    "恢复 autoCheckUpdates"
+  );
+
+  await evaluate(
+    cdp,
+    sessionId,
+    `(() => {
+      const btn = Array.from(document.querySelectorAll('.about-link-btn'))
+        .find((el) => (el.textContent || '').includes('近期更新'));
+      btn?.click();
+      return !!btn;
+    })()`
+  );
+  const changelogOpened = await waitFor(
+    cdp,
+    sessionId,
+    `(() => {
+      const modal = document.querySelector('.about-changelog-modal');
+      if (!modal) return null;
+      const text = (modal.textContent || '').trim();
+      const hasVersion = /v?\\d+\\.\\d+\\.\\d+/.test(text);
+      return hasVersion ? { textLen: text.length, hasVersion } : null;
+    })()`,
+    10_000,
+    ".about-changelog-modal 打开"
+  );
+  check("点击「近期更新」打开更新记录弹窗并渲染版本条目", Boolean(changelogOpened), JSON.stringify(changelogOpened));
+  await pressEscape(cdp, sessionId);
+  const changelogClosed = await waitFor(
+    cdp,
+    sessionId,
+    `!document.querySelector('.about-changelog-modal')`,
+    10_000,
+    ".about-changelog-modal 按 Esc 关闭"
+  );
+  check("近期更新弹窗按 Esc 正常关闭", Boolean(changelogClosed));
+
+  await evaluate(cdp, sessionId, `document.querySelector('.about-star-dismiss')?.click()`);
+  const starDismissed = await waitFor(
+    cdp,
+    sessionId,
+    `(() => {
+      const banner = document.querySelector('[data-setting-id="about-star"]');
+      const stored = localStorage.getItem('desktop-pet.about.star-banner-dismissed');
+      return !banner && stored === '1' ? { dismissed: true, stored } : null;
+    })()`,
+    5_000,
+    "Star 横幅关闭持久化"
+  );
+  check("点击关闭 Star 横幅后隐藏并持久化 localStorage", Boolean(starDismissed), JSON.stringify(starDismissed));
 
   // 6) 行为与互动：屏幕边缘行为包含 3 项，关闭漫步时不禁用，点击「随机触发」可持久化
   await clickSettingsNavBySection(cdp, sessionId, "behavior");
@@ -865,6 +1002,182 @@ async function scenarioSettingsPreview(cdp, sessionId) {
     JSON.stringify(narrowLayout)
   );
 
+  // 侧边栏放大图标尺寸 + 880×620 全量 8 项不裁切/无滚动条 + 折叠收起/展开 + 窄屏折叠态布局检查
+  await cdp.send(
+    "Emulation.setDeviceMetricsOverride",
+    { width: 880, height: 620, deviceScaleFactor: 1, mobile: false },
+    sessionId
+  );
+  await new Promise((r) => setTimeout(r, 150));
+  const sidebarExpandedInfo = await evaluate(
+    cdp,
+    sessionId,
+    `(() => {
+      const shell = document.querySelector('.settings-shell');
+      const sidebar = document.querySelector('.settings-sidebar');
+      const nav = document.querySelector('.settings-nav');
+      const aboutItem = document.querySelector('.settings-nav-item[data-section="about"]');
+      const icon = document.querySelector('.settings-nav-icon');
+      if (!shell || !sidebar || !nav || !aboutItem || !icon) return null;
+      const navRect = nav.getBoundingClientRect();
+      const aboutRect = aboutItem.getBoundingClientRect();
+      return {
+        collapsed: shell.classList.contains('is-sidebar-collapsed'),
+        sidebarWidth: Math.round(sidebar.getBoundingClientRect().width),
+        iconWidth: Math.round(icon.getBoundingClientRect().width),
+        navScrollHeight: Math.round(nav.scrollHeight),
+        navClientHeight: Math.round(nav.clientHeight),
+        aboutTop: Math.round(aboutRect.top),
+        aboutBottom: Math.round(aboutRect.bottom),
+        navTop: Math.round(navRect.top),
+        navBottom: Math.round(navRect.bottom),
+      };
+    })()`
+  );
+  check(
+    "展开态侧边栏图标 ≥ 20px 且 880×620 下「关于」项完整无裁切",
+    Boolean(
+      sidebarExpandedInfo &&
+        !sidebarExpandedInfo.collapsed &&
+        sidebarExpandedInfo.iconWidth >= 20 &&
+        sidebarExpandedInfo.navScrollHeight <= sidebarExpandedInfo.navClientHeight + 1 &&
+        sidebarExpandedInfo.aboutTop >= sidebarExpandedInfo.navTop - 1 &&
+        sidebarExpandedInfo.aboutBottom <= sidebarExpandedInfo.navBottom + 1
+    ),
+    JSON.stringify(sidebarExpandedInfo)
+  );
+
+  await evaluate(cdp, sessionId, `document.querySelector('.sidebar-collapse-btn')?.click()`);
+  const sidebarCollapsedInfo = await waitFor(
+    cdp,
+    sessionId,
+    `(() => {
+      const shell = document.querySelector('.settings-shell');
+      const sidebar = document.querySelector('.settings-sidebar');
+      const nav = document.querySelector('.settings-nav');
+      const aboutItem = document.querySelector('.settings-nav-item[data-section="about"]');
+      const icon = document.querySelector('.settings-nav-icon');
+      const btn = document.querySelector('.sidebar-collapse-btn');
+      if (!shell || !sidebar || !nav || !aboutItem || !icon || !btn) return null;
+      const sidebarWidth = Math.round(sidebar.getBoundingClientRect().width);
+      const iconWidth = Math.round(icon.getBoundingClientRect().width);
+      if (!shell.classList.contains('is-sidebar-collapsed') || sidebarWidth > 69) return null;
+      const navRect = nav.getBoundingClientRect();
+      const aboutRect = aboutItem.getBoundingClientRect();
+      return {
+        collapsed: true,
+        ariaExpanded: btn.getAttribute('aria-expanded'),
+        sidebarWidth,
+        iconWidth,
+        navScrollHeight: Math.round(nav.scrollHeight),
+        navClientHeight: Math.round(nav.clientHeight),
+        aboutTop: Math.round(aboutRect.top),
+        aboutBottom: Math.round(aboutRect.bottom),
+        navTop: Math.round(navRect.top),
+        navBottom: Math.round(navRect.bottom),
+        stored: localStorage.getItem('desktop-pet.settings-sidebar-collapsed'),
+      };
+    })()`,
+    5_000,
+    "侧边栏收起为图标轨"
+  );
+  await cdp.send("Emulation.clearDeviceMetricsOverride", {}, sessionId);
+  check(
+    "收起侧边栏后宽度 ≤ 76px、图标 ≥ 21px、880×620 下「关于」项无裁切且持久化 localStorage",
+    Boolean(
+      sidebarCollapsedInfo &&
+        sidebarCollapsedInfo.collapsed &&
+        sidebarCollapsedInfo.ariaExpanded === "false" &&
+        sidebarCollapsedInfo.sidebarWidth <= 76 &&
+        sidebarCollapsedInfo.iconWidth >= 21 &&
+        sidebarCollapsedInfo.navScrollHeight <= sidebarCollapsedInfo.navClientHeight + 1 &&
+        sidebarCollapsedInfo.aboutTop >= sidebarCollapsedInfo.navTop - 1 &&
+        sidebarCollapsedInfo.aboutBottom <= sidebarCollapsedInfo.navBottom + 1 &&
+        sidebarCollapsedInfo.stored === "1"
+    ),
+    JSON.stringify(sidebarCollapsedInfo)
+  );
+
+  await cdp.send(
+    "Emulation.setDeviceMetricsOverride",
+    { width: 660, height: 480, deviceScaleFactor: 1, mobile: false },
+    sessionId
+  );
+  await new Promise((r) => setTimeout(r, 220));
+  const collapsedNarrowLayout = await evaluate(
+    cdp,
+    sessionId,
+    `(() => {
+      const sidebar = document.querySelector('.settings-sidebar');
+      const nav = document.querySelector('.settings-nav');
+      const footer = document.querySelector('.sidebar-footer');
+      const closeBtn = document.querySelector('.sidebar-footer .settings-btn');
+      if (!sidebar || !nav || !footer || !closeBtn) return null;
+      const sidebarRect = sidebar.getBoundingClientRect();
+      const navRect = nav.getBoundingClientRect();
+      const footerRect = footer.getBoundingClientRect();
+      const closeBtnRect = closeBtn.getBoundingClientRect();
+      return {
+        sidebarWidth: Math.round(sidebarRect.width),
+        sidebarBottom: sidebarRect.bottom,
+        navBottom: navRect.bottom,
+        footerTop: footerRect.top,
+        footerBottom: footerRect.bottom,
+        closeBtnBottom: closeBtnRect.bottom,
+        closeBtnHeight: closeBtnRect.height,
+        navOverflowY: getComputedStyle(nav).overflowY,
+      };
+    })()`
+  );
+  await cdp.send("Emulation.clearDeviceMetricsOverride", {}, sessionId);
+  check(
+    "窄屏 660×480 收起态侧栏宽度 ≤ 76px、底部关闭按钮不裁切且导航独立滚动",
+    Boolean(
+      collapsedNarrowLayout &&
+        collapsedNarrowLayout.sidebarWidth <= 76 &&
+        collapsedNarrowLayout.sidebarBottom <= 480.5 &&
+        collapsedNarrowLayout.footerBottom <= 480.5 &&
+        collapsedNarrowLayout.closeBtnBottom <= 480.5 &&
+        collapsedNarrowLayout.closeBtnHeight > 0 &&
+        (collapsedNarrowLayout.navOverflowY === "auto" || collapsedNarrowLayout.navOverflowY === "scroll") &&
+        collapsedNarrowLayout.navBottom <= collapsedNarrowLayout.footerTop + 1
+    ),
+    JSON.stringify(collapsedNarrowLayout)
+  );
+
+  await evaluate(cdp, sessionId, `document.querySelector('.sidebar-collapse-btn')?.click()`);
+  const sidebarReExpandedInfo = await waitFor(
+    cdp,
+    sessionId,
+    `(() => {
+      const shell = document.querySelector('.settings-shell');
+      const sidebar = document.querySelector('.settings-sidebar');
+      const btn = document.querySelector('.sidebar-collapse-btn');
+      if (!shell || !sidebar || !btn) return null;
+      const sidebarWidth = Math.round(sidebar.getBoundingClientRect().width);
+      if (shell.classList.contains('is-sidebar-collapsed') || sidebarWidth < 176) return null;
+      return {
+        collapsed: false,
+        ariaExpanded: btn.getAttribute('aria-expanded'),
+        sidebarWidth,
+        stored: localStorage.getItem('desktop-pet.settings-sidebar-collapsed'),
+      };
+    })()`,
+    5_000,
+    "侧边栏重新展开"
+  );
+  check(
+    "再次点击折叠按钮后侧边栏展开（宽度 ≥ 170px）",
+    Boolean(
+      sidebarReExpandedInfo &&
+        !sidebarReExpandedInfo.collapsed &&
+        sidebarReExpandedInfo.ariaExpanded === "true" &&
+        sidebarReExpandedInfo.sidebarWidth >= 170 &&
+        sidebarReExpandedInfo.stored === "0"
+    ),
+    JSON.stringify(sidebarReExpandedInfo)
+  );
+
   // 旧深链别名兼容：section=window -> appearance + [data-focus-group="window"]
   await cdp.send("Page.navigate", { url: buildSettingsSectionUrl(url, "window") }, sessionId);
   await waitFor(cdp, sessionId, `!!document.querySelector('.settings-shell')`, 20_000, "window 别名跳转");
@@ -882,20 +1195,34 @@ async function scenarioSettingsPreview(cdp, sessionId) {
     JSON.stringify(windowAlias)
   );
 
-  // 旧深链别名兼容：section=about -> general + [data-focus-group="maintenance"]
+  // 直接深链：section=about -> about + .about-card（且侧栏活动项在 880×620 下完整可见）
+  await cdp.send(
+    "Emulation.setDeviceMetricsOverride",
+    { width: 880, height: 620, deviceScaleFactor: 1, mobile: false },
+    sessionId
+  );
   await cdp.send("Page.navigate", { url: buildSettingsSectionUrl(url, "about") }, sessionId);
-  await waitFor(cdp, sessionId, `!!document.querySelector('.settings-shell')`, 20_000, "about 别名跳转");
+  await waitFor(cdp, sessionId, `!!document.querySelector('.settings-shell')`, 20_000, "about 深链跳转");
   const aboutAlias = await evaluate(
     cdp,
     sessionId,
-    `({
-      activeSection: document.querySelector('.settings-nav-item.is-active')?.getAttribute('data-section') ?? null,
-      hasFocusGroup: !!document.querySelector('.settings-content [data-focus-group="maintenance"]'),
-    })`
+    `(() => {
+      const nav = document.querySelector('.settings-nav');
+      const activeItem = document.querySelector('.settings-nav-item.is-active');
+      if (!nav || !activeItem) return null;
+      const navRect = nav.getBoundingClientRect();
+      const itemRect = activeItem.getBoundingClientRect();
+      return {
+        activeSection: activeItem.getAttribute('data-section') ?? null,
+        hasAboutCard: !!document.querySelector('.settings-content .about-card'),
+        activeVisible: itemRect.top >= navRect.top - 1 && itemRect.bottom <= navRect.bottom + 1,
+      };
+    })()`
   );
+  await cdp.send("Emulation.clearDeviceMetricsOverride", {}, sessionId);
   check(
-    "旧深链兼容：section=about 映射至 general 且存在 focusGroup=maintenance",
-    aboutAlias?.activeSection === "general" && aboutAlias?.hasFocusGroup === true,
+    "深链路由：section=about 直达关于页、渲染 .about-card 且侧栏活动项不被裁切",
+    Boolean(aboutAlias && aboutAlias.activeSection === "about" && aboutAlias.hasAboutCard === true && aboutAlias.activeVisible),
     JSON.stringify(aboutAlias)
   );
 }
@@ -1165,7 +1492,7 @@ async function scenarioRealRuntime(browser, sessionId, port) {
         section: e.getAttribute('data-section') || '',
         label: (e.querySelector('.settings-nav-label')?.textContent ?? e.textContent ?? '').trim(),
       }));
-      return n.length >= 6 ? n : null;
+      return n.length >= 7 ? n : null;
     })()`,
     20_000,
     "设置页导航"

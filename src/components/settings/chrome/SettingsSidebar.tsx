@@ -8,10 +8,16 @@ import {
 
 export interface SettingsSidebarProps {
   onOpenSearch: () => void;
+  collapsed: boolean;
+  onToggleCollapse: () => void;
 }
 
-/** Studio 左侧固定导航轨：角色名片 + Ctrl+K 搜索入口 + 分组导航 + 实时保存胶囊 */
-export function SettingsSidebar({ onOpenSearch }: SettingsSidebarProps) {
+/** Studio 左侧可折叠导航轨：角色名片 + 折叠开关 + Ctrl+K 搜索入口 + 分组导航 + 实时保存胶囊 */
+export function SettingsSidebar({
+  onOpenSearch,
+  collapsed,
+  onToggleCollapse,
+}: SettingsSidebarProps) {
   const {
     settings,
     activeSection,
@@ -28,8 +34,13 @@ export function SettingsSidebar({ onOpenSearch }: SettingsSidebarProps) {
   const navRef = useRef<HTMLElement | null>(null);
   const prevSectionRef = useRef(activeSection);
 
-  // 当切换角色导致当前专属分区自动收窄回落时，自动将焦点引导至新的活动导航项
+  // 首次挂载及切换分区时确保活动导航项可见；切换角色导致分区收窄回落时引导焦点
   useEffect(() => {
+    const activeBtn = navRef.current?.querySelector<HTMLButtonElement>(
+      `[data-section="${CSS.escape(activeSection)}"]`
+    );
+    activeBtn?.scrollIntoView?.({ block: "nearest" });
+
     const prev = prevSectionRef.current;
     prevSectionRef.current = activeSection;
     if (prev === activeSection) {
@@ -39,12 +50,9 @@ export function SettingsSidebar({ onOpenSearch }: SettingsSidebarProps) {
     const lostFocusToBody = activeEl === null || activeEl === document.body;
     const focusInsideNav = Boolean(activeEl && navRef.current?.contains(activeEl));
     if (lostFocusToBody || focusInsideNav) {
-      const nextBtn = navRef.current?.querySelector<HTMLButtonElement>(
-        `[data-section="${CSS.escape(activeSection)}"]`
-      );
-      nextBtn?.focus();
+      activeBtn?.focus();
     }
-  }, [activeSection]);
+  }, [activeSection, collapsed]);
 
   const saveLabel =
     saveStatus === "saving"
@@ -59,10 +67,16 @@ export function SettingsSidebar({ onOpenSearch }: SettingsSidebarProps) {
               ? "预览模式"
               : "实时保存就绪";
 
+  const collapseActionLabel = collapsed ? "展开侧边栏" : "收起侧边栏";
+  const petTooltip = `${currentPetProfile.name} · ${currentPetCategory.name}`;
+
   return (
-    <aside className="settings-sidebar" aria-label="设置分组导航">
+    <aside
+      className={`settings-sidebar${collapsed ? " is-collapsed" : ""}`}
+      aria-label="设置分组导航"
+    >
       <div className="sidebar-pet-card">
-        <div className="sidebar-pet-avatar">
+        <div className="sidebar-pet-avatar" title={collapsed ? petTooltip : undefined}>
           <img
             src={currentPetProfile.assets.idle.src}
             alt={currentPetProfile.assets.idle.alt}
@@ -70,16 +84,52 @@ export function SettingsSidebar({ onOpenSearch }: SettingsSidebarProps) {
             draggable={false}
           />
         </div>
-        <div className="sidebar-pet-meta">
-          <div className="sidebar-pet-name">{currentPetProfile.name}</div>
-          <div className="sidebar-pet-badge">{currentPetCategory.name}</div>
-        </div>
+        {!collapsed && (
+          <div className="sidebar-pet-meta">
+            <div className="sidebar-pet-name">{currentPetProfile.name}</div>
+            <div className="sidebar-pet-badge">{currentPetCategory.name}</div>
+          </div>
+        )}
+        <button
+          type="button"
+          className="sidebar-collapse-btn"
+          aria-expanded={!collapsed}
+          aria-label={collapseActionLabel}
+          title={collapseActionLabel}
+          onClick={onToggleCollapse}
+        >
+          <svg
+            className="sidebar-collapse-icon"
+            viewBox="0 0 20 20"
+            fill="none"
+            aria-hidden="true"
+          >
+            <rect
+              x="2.75"
+              y="3.5"
+              width="14.5"
+              height="13"
+              rx="2"
+              stroke="currentColor"
+              strokeWidth="1.6"
+            />
+            <path d="M7.75 3.5v13" stroke="currentColor" strokeWidth="1.6" />
+            <path
+              d={collapsed ? "M11.1 7.75 13.6 10l-2.5 2.25" : "M13.4 7.75 10.9 10l2.5 2.25"}
+              stroke="currentColor"
+              strokeWidth="1.6"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+        </button>
       </div>
 
       <button
         type="button"
         className="sidebar-search-btn"
         aria-label="搜索设置项 (Ctrl+K)"
+        title="搜索设置 (Ctrl+K)"
         onClick={onOpenSearch}
       >
         <span className="sidebar-search-left">
@@ -89,15 +139,15 @@ export function SettingsSidebar({ onOpenSearch }: SettingsSidebarProps) {
             fill="none"
             aria-hidden="true"
           >
-            <circle cx="9" cy="9" r="5.5" stroke="currentColor" strokeWidth="1.5" />
+            <circle cx="9" cy="9" r="5.5" stroke="currentColor" strokeWidth="1.6" />
             <path
               d="m13.2 13.2 3.3 3.3"
               stroke="currentColor"
-              strokeWidth="1.5"
+              strokeWidth="1.6"
               strokeLinecap="round"
             />
           </svg>
-          <span>搜索设置…</span>
+          <span className="sidebar-search-text">搜索设置…</span>
         </span>
         <kbd className="sidebar-search-kbd">Ctrl+K</kbd>
       </button>
@@ -105,7 +155,9 @@ export function SettingsSidebar({ onOpenSearch }: SettingsSidebarProps) {
       <nav ref={navRef} className="settings-nav" aria-label="设置分区">
         {visibleStudioNavGroups.map((group) => (
           <div key={group.id} className="settings-nav-group">
-            <div className="settings-nav-group-label">{group.label}</div>
+            <div className="settings-nav-group-label">
+              <span className="settings-nav-group-label-text">{group.label}</span>
+            </div>
             {group.items.map((item) => {
               const active = item.id === activeSection;
               const showLlmDirtyDot = item.id === "llm" && llm.dirty;
@@ -115,6 +167,8 @@ export function SettingsSidebar({ onOpenSearch }: SettingsSidebarProps) {
                   type="button"
                   data-section={item.id}
                   aria-current={active ? "page" : undefined}
+                  aria-label={item.label}
+                  title={collapsed ? item.label : undefined}
                   className={`settings-nav-item ${active ? "is-active" : ""}`}
                   onClick={() => setActiveSection(item.id)}
                 >
@@ -139,32 +193,69 @@ export function SettingsSidebar({ onOpenSearch }: SettingsSidebarProps) {
           className={`sidebar-save-pill is-${saveStatus}`}
           role="status"
           aria-live="polite"
+          title={collapsed ? saveLabel : undefined}
         >
           <span className="sidebar-save-pill-main">
             <span className="sidebar-save-dot" aria-hidden="true" />
-            <span>{saveLabel}</span>
+            <span className="sidebar-save-label">{saveLabel}</span>
           </span>
           {saveStatus === "error" && canRetrySave && (
             <button
               type="button"
               className="sidebar-save-retry"
+              title="重试保存"
+              aria-label="重试保存"
               onClick={() => {
                 void retryLastFailedSave();
               }}
             >
-              重试
+              {collapsed ? (
+                <svg
+                  className="sidebar-retry-icon"
+                  viewBox="0 0 20 20"
+                  fill="none"
+                  aria-hidden="true"
+                >
+                  <path
+                    d="M15.25 10a5.25 5.25 0 1 1-1.38-3.55M14.75 3.75v3h-3"
+                    stroke="currentColor"
+                    strokeWidth="1.7"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+              ) : (
+                "重试"
+              )}
             </button>
           )}
         </div>
 
         <button
           type="button"
-          className="settings-btn settings-btn-block"
+          className="settings-btn settings-btn-block sidebar-close-btn"
+          title={collapsed ? "关闭设置" : undefined}
+          aria-label="关闭设置"
           onClick={() => {
             void closeSettings();
           }}
         >
-          关闭设置
+          {collapsed && (
+            <svg
+              className="sidebar-close-icon"
+              viewBox="0 0 20 20"
+              fill="none"
+              aria-hidden="true"
+            >
+              <path
+                d="M5.5 5.5 14.5 14.5M14.5 5.5 5.5 14.5"
+                stroke="currentColor"
+                strokeWidth="1.75"
+                strokeLinecap="round"
+              />
+            </svg>
+          )}
+          <span className="sidebar-close-label">关闭设置</span>
         </button>
       </div>
     </aside>

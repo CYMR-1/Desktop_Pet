@@ -2,7 +2,7 @@
 
 ## 1. Project Overview
 这是一个基于 **Tauri 2** 构建的 **Windows 轻量级桌面宠物（Desktop Pet）** 应用。
-核心特性：无边框透明置顶窗口、像素级 Alpha 轮廓命中与鼠标穿透、多形态与解耦状态机、Windows 游戏兼容保活、系统托盘与全局快捷键、Studio 6+1 独立设置工作台，以及支持流式响应与授权「查看屏幕」的多模态 AI 对话。
+核心特性：无边框透明置顶窗口、像素级 Alpha 轮廓命中与鼠标穿透、多形态与解耦状态机、Windows 游戏兼容保活、系统托盘与全局快捷键、Studio 7+1 独立设置工作台，以及支持流式响应与授权「查看屏幕」的多模态 AI 对话。
 
 ## 2. Tech Stack
 - **桌面端框架**: Tauri 2.x（Rust 后端：`tauri` 2 + `tray-icon` / `image-png`；官方插件 `autostart` / `global-shortcut` / `single-instance`；`reqwest` 0.13 固定使用 Windows 原生 `native-tls` Schannel）
@@ -39,7 +39,7 @@
 - **多窗口架构与样式隔离**:
   - `src/main.tsx` 按 `?window=settings` / `?window=chat` 路由懒加载三窗口并注入 `html[data-window="pet" | "settings" | "chat"]` 样式作用域。
   - `main`（`pet`）：默认 `decorations: false`、`transparent: true`、`alwaysOnTop: true`、`skipTaskbar: true`、`shadow: false`，`global.css` 保持透明基底与 `overflow: hidden`；承载主宠物、`PetContextMenu.tsx` 及桌面胶囊气泡直聊（`SpeechBubble.tsx` + `bubbleMirror.ts` / `useBubbleChatMirror.ts`）。
-  - `settings`：Studio 6+1 独立设置工作台（`pets`、`appearance`、`behavior`、`llm`、`shortcuts`、`general` 6 大公共工作区 + 按角色动态插入 `feature:<id>` 专属分区，支持 `Ctrl+K` 全局搜索与三通道保存引擎 `settingsSaveEngine.ts`；新增专属功能需同步 `petCatalog.json`、`pet_features.rs`、`petFeatures.ts` 及可选 `featureExtensions.tsx`）。
+  - `settings`：Studio 7+1 独立设置工作台（`pets`、`appearance`、`behavior`、`llm`、`shortcuts`、`general`、`about` 7 大公共工作区 + 按角色动态插入 `feature:<id>` 专属分区，支持可折叠侧边导航轨、放大分区图标、`Ctrl+K` 全局搜索与三通道保存引擎 `settingsSaveEngine.ts`；新增专属功能需同步 `petCatalog.json`、`pet_features.rs`、`petFeatures.ts` 及可选 `featureExtensions.tsx`）。
   - `chat`：独立 AI 对话窗口（`ChatWindow.tsx` + `chat.css`），与桌面气泡直聊共用 `chat_history/<petId>.json` 实时双向同步。
   - `window_lifecycle.rs` 规定 `settings` / `chat` 必须经 `spawn_blocking` 异步互斥创建，关闭按钮仅执行 `hide()` 复用，规避 Windows WebView2 同步死锁与销毁卡死。
 - **Windows 游戏兼容与全局快捷键**:
@@ -58,16 +58,16 @@
 - `src/` — 前端源码
   - `src/main.tsx` / `src/App.tsx` — 多窗口懒加载路由（`?window=settings` / `?window=chat`）与桌面宠物主舞台
   - `src/components/` — `PetSprite.tsx`、`SpeechBubble.tsx`、`PetContextMenu.tsx`、`PetGallery.tsx`、`SettingsWindow.tsx`、`ChatWindow.tsx`、`ShortcutRecorder.tsx`
-  - `src/components/settings/` — Studio 设置工作台（`store/`、`primitives/`、`chrome/`、`registry/`、`panels/`、`styles/`、`shortcutItems.ts`）
+  - `src/components/settings/` — Studio 设置工作台（`store/`、`primitives/`、`chrome/`、`registry/`、`panels/` 含 `AboutPanel.tsx`、`styles/` 含 `about.css`、`shortcutItems.ts`）
   - `src/core/` — 核心模块与 Vitest 单测（`*.test.ts`）
     - 目录与资源：`petCatalog.json`、`pets/`（`hutao.ts` / `odette.ts` / `aemeath.ts` / `hiyuki.ts` / `index.ts`）、`petRegistry.ts`、`assetUrl.ts`、`types.ts`
     - 状态与运动：`usePetStateMachine.ts`、`petTiming.ts`、`petGesture.ts`、`edgeDocking.ts`、`flightController.ts`、`pixelFormLayout.ts`、`useCursorLook.ts`、`proactive.ts`、`useProactiveChat.ts`、`frostBell.ts`、`useFrostBell.ts`
-    - 布局与通信：`petHitMask.ts`、`overlayLayout.ts`、`menuLayout.ts`、`windowController.ts`、`features.ts`、`petFeatures.ts`
+    - 布局与通信：`petHitMask.ts`、`overlayLayout.ts`、`menuLayout.ts`、`windowController.ts`、`features.ts`、`petFeatures.ts`、`aboutChangelog.ts`
     - 对话与看屏：`chatHistory.ts`、`bubbleMirror.ts`、`useBubbleChatMirror.ts`、`screenView.ts`、`screenViewRelay.ts`
   - `src/assets/pets/` — 角色外置美术资源（`aemeath/`、`hiyuki/`、`hutao/`、`odette/`）
   - `src/styles/` — `global.css`（主窗口透明基底与桌面气泡）、`chat.css`（AI 对话窗口）
 - `src-tauri/` — Rust 后端与打包配置
-  - `src-tauri/src/` — `main.rs`、`lib.rs`（组合根与插件/协议/命令注册）、`assets.rs`、`catalog.rs`、`pet_features.rs`、`settings.rs`、`settings_commands.rs`、`settings_commit.rs`、`secret.rs`、`chat_history.rs`、`llm.rs`、`screen_capture.rs`、`screen_view.rs`、`game_compat.rs`、`hit_test.rs`、`rects.rs`、`menu_panel.rs`、`motion.rs`、`position.rs`、`window_math.rs`、`window_size.rs`、`window_lifecycle.rs`、`shortcuts.rs`、`tray.rs`、`interaction_commands.rs`
+  - `src-tauri/src/` — `main.rs`、`lib.rs`（组合根与插件/协议/命令注册）、`assets.rs`、`catalog.rs`、`pet_features.rs`、`settings.rs`、`settings_commands.rs`、`settings_commit.rs`、`secret.rs`、`chat_history.rs`、`llm.rs`、`screen_capture.rs`、`screen_view.rs`、`game_compat.rs`、`hit_test.rs`、`rects.rs`、`menu_panel.rs`、`motion.rs`、`position.rs`、`window_math.rs`、`window_size.rs`、`window_lifecycle.rs`、`about.rs`、`shortcuts.rs`、`tray.rs`、`interaction_commands.rs`
   - `src-tauri/capabilities/` — 按窗口拆分的最小权限：`main.json`、`settings.json`、`chat.json`
   - `src-tauri/icons/` — Windows 应用与托盘图标
   - `src-tauri/Cargo.toml` / `src-tauri/tauri.conf.json` — Rust 依赖与 Tauri 2 配置

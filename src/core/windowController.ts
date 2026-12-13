@@ -6,8 +6,10 @@ import { isValidSettingsSection, setCatalogConsistent } from "./petFeatures";
 import { CATALOG_VERSION, getPetProfile, isValidPetId, resolvePetId } from "./petRegistry";
 import {
   DEFAULT_APP_SETTINGS,
+  type AboutLinkTarget,
   type AppSettings,
   type AppSettingsPatch,
+  type AppUpdateCheckResult,
   type ChatBubbleStreamEvent,
   type ChatDeltaEvent,
   type ChatHistoryAppendResult,
@@ -272,6 +274,9 @@ function readLocalPreviewSettings(): AppSettings {
         typeof parsed.revision === "number" && Number.isFinite(parsed.revision)
           ? Math.max(0, Math.floor(parsed.revision))
           : 0,
+      autoCheckUpdates: Boolean(
+        parsed.autoCheckUpdates ?? DEFAULT_APP_SETTINGS.autoCheckUpdates
+      ),
       gameCompatMode: Boolean(
         parsed.gameCompatMode ?? DEFAULT_APP_SETTINGS.gameCompatMode
       ),
@@ -306,6 +311,9 @@ function persistPreviewSettings(
       petId: resolvedPetId,
       // 界面上承载的永远是当前角色的扁平切片，嵌套结构单独存
       petFeatures: projectPreviewPetFeatures(byPetFeatures, resolvedPetId),
+      autoCheckUpdates: Boolean(
+        settings.autoCheckUpdates ?? DEFAULT_APP_SETTINGS.autoCheckUpdates
+      ),
       gameCompatMode: Boolean(settings.gameCompatMode),
       gameCompatBehavior: sanitizePreviewGameCompatBehavior(settings.gameCompatBehavior),
       llm: {
@@ -659,6 +667,17 @@ export async function setAutoWalkEnabled(enabled: boolean): Promise<void> {
 /** 项目 GitHub 开源仓库地址 */
 export const PROJECT_REPOSITORY_URL = "https://github.com/CYMR-1/Desktop_Pet";
 
+/** 关于页允许打开的固定外部链接地址映射 */
+export const ABOUT_LINK_URLS: Record<AboutLinkTarget, string> = {
+  homepage: PROJECT_REPOSITORY_URL,
+  repository: PROJECT_REPOSITORY_URL,
+  star: PROJECT_REPOSITORY_URL,
+  releases: `${PROJECT_REPOSITORY_URL}/releases`,
+  changelog: `${PROJECT_REPOSITORY_URL}/blob/main/CHANGELOG.md`,
+  guide: `${PROJECT_REPOSITORY_URL}#readme`,
+  issues: `${PROJECT_REPOSITORY_URL}/issues`,
+};
+
 /** 在 Windows 资源管理器中打开配置文件所在目录 */
 export async function openConfigDir(): Promise<void> {
   if (!isTauriRuntime()) {
@@ -676,6 +695,35 @@ export async function openProjectRepository(): Promise<void> {
     return;
   }
   await invoke("open_project_repository");
+}
+
+/** 在系统默认浏览器中安全打开关于页白名单外部链接 */
+export async function openAboutLink(target: AboutLinkTarget): Promise<void> {
+  if (!isTauriRuntime()) {
+    if (typeof window !== "undefined") {
+      window.open(ABOUT_LINK_URLS[target], "_blank", "noopener,noreferrer");
+    }
+    return;
+  }
+  await invoke("open_about_link", { target });
+}
+
+const PREVIEW_APP_VERSION = "0.18.0";
+
+/** 检查 GitHub Releases 最新正式版本（浏览器预览模式返回模拟无更新结果） */
+export async function checkAppUpdate(): Promise<AppUpdateCheckResult> {
+  if (!isTauriRuntime()) {
+    return {
+      currentVersion: PREVIEW_APP_VERSION,
+      latestVersion: PREVIEW_APP_VERSION,
+      hasUpdate: false,
+      releaseUrl: ABOUT_LINK_URLS.releases,
+      publishedAt: null,
+      releaseName: null,
+      previewMode: true,
+    };
+  }
+  return invoke<AppUpdateCheckResult>("check_app_update");
 }
 
 /** 切换并持久化当前宠物角色 */
@@ -848,7 +896,7 @@ export async function getSettings(): Promise<SettingsPayload> {
   if (!isTauriRuntime()) {
     return {
       settings: readLocalPreviewSettings(),
-      appVersion: "0.18.0",
+      appVersion: PREVIEW_APP_VERSION,
       configPath: "浏览器本地预览（localStorage）",
       loadWarning: null,
     };

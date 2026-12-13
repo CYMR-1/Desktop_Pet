@@ -27,12 +27,13 @@
   - `src/components/settings/`：按职责拆分为 6 个子目录的 Studio 设置工作台：
     - `store/`：`SettingsContext.tsx`（按状态 / 动作 / LLM 草稿 / 快捷键 / 目录一致性拆分的 Context Hook）、`settingsSaveEngine.ts`（三通道并发保存引擎：120ms 防抖增量 / 串行即时 / LLM 事务草稿）、`llmDraftState.ts`、`useLlmDraftController.ts`、`shortcutCoordinator.ts`、`useShortcutController.ts`、`useCatalogConsistency.ts`；
     - `primitives/`：`SettingGroup`、`SettingRow`、`SettingField`、`SettingSwitch`、`SettingSlider`、`SettingSelect`、`SettingSegmented`、`InlineConfirmButton`、`ResizableTextarea`（`src/components/settings/primitives/ResizableTextarea.tsx`，默认高度 `220px`，支持鼠标顶部/底部双边手柄拖拽调节与双击复位）等基础表单原语；
-    - `chrome/`：`SettingsSidebar`（角色名片 + 搜索入口 + 分组导航 + 实时保存胶囊）、`SettingsHeader`、`SettingsSearchModal`（`Ctrl+K` 全局检索弹窗）、`LlmDirtyBar`；
+    - `chrome/`：`SettingsSidebar`（角色名片 + 折叠收起开关 + 搜索入口 + 分组导航 + 实时保存胶囊）、`SettingsHeader`、`SettingsSearchModal`（`Ctrl+K` 全局检索弹窗）、`LlmDirtyBar`；
     - `registry/`：`sectionRegistry.tsx`（中英文同义检索索引 `SEARCH_INDEX`、WCAG 对比度计算 `computeAccentThemeVars`、`SectionIcon`、`renderSectionContent`）与 `featureExtensions.tsx`（角色专属功能运行时交互扩展卡注册表）；
-    - `panels/`：6 个 Studio 公共工作区面板（`PetsPanel`、`AppearancePanel`、`BehaviorPanel`、`LlmPanel`、`ShortcutsPanel`、`GeneralPanel`）与通用专属功能面板 `PetFeaturePanel`（按元数据自动渲染 `bool / number / text / enum` 并挂载扩展运行卡）；
-    - `styles/`：`tokens.css`、`layout.css`、`controls.css`、`gallery.css`、`shortcuts.css`、`index.css`（及快捷键元数据 `shortcutItems.ts`）。
-  - `src/core/features.ts`：集中维护新版 Studio 导航分组 `STUDIO_NAV_GROUPS`（`当前角色` / `陪伴体验` / `系统`）、6 个工作区导航 `STUDIO_NAV_ITEMS`、兼容旧壳的 `SETTINGS_NAV_ITEMS` 与平台能力清单 `FEATURE_MODULES`。
-  - `src/core/petFeatures.ts`：角色专属功能前端注册表 `PET_FEATURE_DESCRIPTORS`（支持 `bool / number / text / enum` 四类 `PetFeatureSettingItem`）、目录一致性状态闸门（`setCatalogConsistent` / `useCatalogConsistent`）、Studio 导航裁剪（`getVisibleStudioNavItems` / `getVisibleStudioNavGroups`）与统一路由解析 `resolveSettingsRoute`（含旧 `"window"` / `"about"` 别名映射到 `focusGroup`）。
+    - `panels/`：7 个 Studio 公共工作区面板（`PetsPanel`、`AppearancePanel`、`BehaviorPanel`、`LlmPanel`、`ShortcutsPanel`、`GeneralPanel`、`AboutPanel`）与通用专属功能面板 `PetFeaturePanel`（按元数据自动渲染 `bool / number / text / enum` 并挂载扩展运行卡）；
+    - `styles/`：`tokens.css`、`layout.css`、`controls.css`、`gallery.css`、`shortcuts.css`、`about.css`、`index.css`（及快捷键元数据 `shortcutItems.ts`）。
+  - `src/core/features.ts`：集中维护新版 Studio 导航分组 `STUDIO_NAV_GROUPS`（`当前角色` / `陪伴体验` / `系统`）、7 个工作区导航 `STUDIO_NAV_ITEMS`、兼容旧壳的 `SETTINGS_NAV_ITEMS` 与平台能力清单 `FEATURE_MODULES`。
+  - `src/core/petFeatures.ts`：角色专属功能前端注册表 `PET_FEATURE_DESCRIPTORS`（支持 `bool / number / text / enum` 四类 `PetFeatureSettingItem`）、目录一致性状态闸门（`setCatalogConsistent` / `useCatalogConsistent`）、Studio 导航裁剪（`getVisibleStudioNavItems` / `getVisibleStudioNavGroups`）与统一路由解析 `resolveSettingsRoute`（`"about"` 直接路由至 `"about"` 关于页，旧 `"window"` 别名映射到 `"appearance"` 的 `window` 子分组）。
+  - `src/core/aboutChangelog.ts`：解析 `CHANGELOG.md` 近期正式版本记录（`parseChangelogReleases`、`RECENT_CHANGELOG_RELEASES`），供关于页「近期更新」弹窗展示。
   - `src/core/usePetStateMachine.ts`：独立于 UI 与渲染层的行为状态机 Hook（提供 `sayLine` 支持外部台词气泡联动；待机微动作可用 `enableMicroActions` 关闭；`sayAmbientLine` 用于空闲主动搭话）。
   - `src/core/petGesture.ts`：点击手势的纯函数判定（单击 / 双击 / 狂点），供主窗口事件处理与单元测试复用。
   - `src/core/petHitMask.ts`：按贴图 alpha 计算命中遮罩、角色轮廓包围盒与热区矩形（含镜像与单元测试），驱动像素级鼠标穿透与轮廓碰撞。
@@ -341,7 +342,7 @@ export const PET_ASSET_BUNDLES: Record<string, PetAssetBundle> = {
 
 ### 3. 设置分区与功能模块扩展（`features.ts`、`petFeatures.ts`、`sectionRegistry.tsx` 与 `normalize_settings_section`）
 
-设置分区分为两类：**公共工作区**（所有角色都有，Studio 版为 6 个分组工作区）与**角色专属分区**（只有声明了对应功能的角色才有，在 Studio 侧栏中自动插在「角色库」之后）。
+设置分区分为两类：**公共工作区**（所有角色都有，Studio 版为 7 个分组工作区）与**角色专属分区**（只有声明了对应功能的角色才有，在 Studio 侧栏中自动插在「角色库」之后）。
 
 #### 3.1 新增一个公共分区
 
@@ -355,7 +356,7 @@ export const PET_ASSET_BUNDLES: Record<string, PetAssetBundle> = {
    - 在 `src/components/settings/registry/sectionRegistry.tsx` 的 `SectionIcon` 中补充 SVG 图标分支、在 `renderSectionContent` 中增加分发分支，并在 `SEARCH_INDEX` 中补充中英文搜索条目；
    - 外部通过 `openSettingsWindow("<new-section>")`（`src/core/windowController.ts`）唤起或聚焦设置窗口并直达该分区（新建窗口走 `?window=settings&section=...`，已存在窗口走 `subscribeSettingsNavigate` 监听 `pet:settings-navigate`，内部统一经 `resolveSettingsRoute` 解析并支持 `focusGroup` 聚焦滚动）。
 3. **Rust 后端分区白名单同步（关键）**：
-   - 更新 `src-tauri/src/lib.rs` 的 `normalize_settings_section(section: Option<&str>) -> Option<String>`，把新分区 ID 加入匹配分支（当前接受 `general | pets | appearance | window | behavior | shortcuts | llm | about` 以及 `feature:<id>` 形态，其中旧 `"window"` / `"about"` 别名由前端 `resolveSettingsRoute` 自动映射到 `"appearance"` / `"general"` 的对应子分组），否则后端视为非法参数并回退默认分区。
+   - 更新 `src-tauri/src/lib.rs` 的 `normalize_settings_section(section: Option<&str>) -> Option<String>`，把新分区 ID 加入匹配分支（当前接受 `general | pets | appearance | window | behavior | shortcuts | llm | about` 以及 `feature:<id>` 形态，其中 `"about"` 直接路由至 `"about"` 关于页，旧 `"window"` 别名由前端 `resolveSettingsRoute` 自动映射到 `"appearance"` 的对应子分组），否则后端视为非法参数并回退默认分区。
 
 > 分区合法性与路由映射只有一处入口：`src/core/petFeatures.ts` 的 `isValidSettingsSection` / `resolveSettingsRoute`（前端）与 `normalize_settings_section`（后端）。不要再在别处各写一份白名单——这是「直达链接能进但内容不渲染」这类 bug 的常见来源。
 
@@ -443,6 +444,7 @@ export const PET_ASSET_BUNDLES: Record<string, PetAssetBundle> = {
 
 | 模块文件 | 核心职责 | 关键导出符号 |
 | --- | --- | --- |
+| `src-tauri/src/about.rs` | 关于页白名单外部链接跳转与 GitHub 最新版本检查（SemVer 比较、Release URL 清洗与响应大小上限防护） | `resolve_about_link_url`、`open_about_link`、`is_newer_version`、`sanitize_release_url`、`AppUpdateCheckResult`、`check_app_update` |
 | `src-tauri/src/assets.rs` | `petasset` 协议处理、URI 解码、路径防穿越与外置文件读取 | `decode_uri_path`、`sanitize_relative_asset_path`、`mime_type_for_path`、`resolve_external_file`、`handle_petasset_protocol` |
 | `src-tauri/src/catalog.rs` | 运行期优先读取外置 `resources/petCatalog.json`（内置 JSON 兜底）并缓存；解析角色声明的专属功能归属 | `PetCatalog`、`PetCatalogEntry`、`PetCategoryEntry`、`PetThemeCatalog`、`init_catalog_from_app`、`pet_catalog`、`default_pet_id`、`is_valid_pet_id`、`resolve_pet_id`、`find_pet`、`pet_declares_feature`、`pet_feature_ids`、`default_system_prompt_for_pet`、`tray_tooltip_for_pet`、`pets_grouped_by_category` |
 | `src-tauri/src/pet_features.rs` | 角色专属功能的静态注册表：功能标识、设置分区、字段类型与取值范围、默认值、补丁校验与合并策略 | `FieldKind`、`FeatureFieldSpec`、`PetFeatureSpec`、`PET_FEATURE_SPECS`、`find_feature`、`feature_ids`、`validate_patch`、`sanitize_values`、`merge_patch`、`default_values`、`resolved_values`、`resolved_for_pet` |
@@ -494,7 +496,7 @@ export const PET_ASSET_BUNDLES: Record<string, PetAssetBundle> = {
 
 | 场景 | 运行方式 | 覆盖内容 |
 | --- | --- | --- |
-| `settings-preview` | `npm.cmd run dev` 后连 headless Edge/Chrome | Studio 6+1 分区渲染（6 公共工作区 + 专属功能）、全局快速搜索定位、旧深链别名兼容（`window` / `about`）、窄屏 `660×480` 侧边栏独立滚动不裁切、开关写入 `localStorage` 的两层结构 |
+| `settings-preview` | `npm.cmd run dev` 后连 headless Edge/Chrome | Studio 7+1 分区渲染（7 公共工作区 + 专属功能）、侧栏折叠收起/展开与图标尺寸检查、关于页与近期更新弹窗、全局快速搜索定位、旧深链别名兼容（`window`）与 `about` 直达、窄屏 `660×480` 展开与收起态侧边栏独立滚动不裁切、开关写入 `localStorage` 的两层结构 |
 | `feature-isolation` | 同上 | **角色专属设置的隔离闭环**：改 → 切角色分区消失且配置保留 → 切回恢复且取值保留 |
 | `pet-preview` | 同上 | 浏览器预览模式下主窗口 `data-window="pet"` 与宠物贴图元素渲染 |
 | `real-runtime` | release 构建 + WebView2 远程调试 | 真实 IPC：配置迁移、目录版本、查看屏幕三重授权、窗口来源校验、当前角色投影与 Studio 设置页导航 |
