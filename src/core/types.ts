@@ -62,7 +62,39 @@ export interface AppUpdateCheckResult {
   releaseUrl: string;
   publishedAt: string | null;
   releaseName: string | null;
+  downloadUrl: string | null;
+  assetName: string | null;
+  assetSize: number | null;
+  downloadedPath: string | null;
   previewMode?: boolean;
+}
+
+/** 触发应用更新安装包下载请求 */
+export interface AppUpdateDownloadRequest {
+  version: string;
+  downloadUrl: string;
+  assetName: string;
+  expectedSize?: number | null;
+}
+
+/** 更新安装包下载实时进度事件载荷 */
+export interface AppUpdateDownloadProgress {
+  version: string;
+  assetName: string;
+  downloadedBytes: number;
+  totalBytes: number | null;
+  status: "downloading" | "completed" | "error";
+  filePath: string | null;
+  error: string | null;
+}
+
+/** 更新安装包下载完成结果 */
+export interface AppUpdateDownloadResult {
+  version: string;
+  assetName: string;
+  filePath: string;
+  sizeBytes: number;
+  alreadyExisted: boolean;
 }
 
 /** 全屏/无边框游戏兼容模式触发策略 */
@@ -585,7 +617,7 @@ export interface AppSettings {
   autoStart: boolean;
   startMinimized: boolean;
   rememberPosition: boolean;
-  autoCheckUpdates: boolean;
+  autoDownloadUpdates: boolean;
   lastX: number | null;
   lastY: number | null;
   lockPosition: boolean;
@@ -638,7 +670,7 @@ export interface AppSettingsPatch {
   autoStart?: boolean;
   startMinimized?: boolean;
   rememberPosition?: boolean;
-  autoCheckUpdates?: boolean;
+  autoDownloadUpdates?: boolean;
   lockPosition?: boolean;
   flipHorizontal?: boolean;
   autoWalkEnabled?: boolean;
@@ -697,7 +729,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   autoStart: false,
   startMinimized: false,
   rememberPosition: true,
-  autoCheckUpdates: false,
+  autoDownloadUpdates: false,
   lastX: null,
   lastY: null,
   lockPosition: false,

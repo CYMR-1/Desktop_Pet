@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  PET_CATEGORIES,
   PET_LIST,
+  getCategoryInitialLetter,
   getDockEdgeAnchor,
   getDockPhaseDurationMs,
   getDockSegmentAsset,
@@ -13,8 +15,9 @@ import {
   resolveProactivePeriod,
   resolveRenderAsset,
   shouldFlipForDock,
+  sortCategoriesByInitial,
 } from "./petRegistry";
-import type { PetDockPhase, PetState } from "./types";
+import type { PetCategory, PetDockPhase, PetState } from "./types";
 
 /** 状态机当前使用的全部「每个角色都必须具备」的行为状态（新增状态时需同步此清单） */
 const ALL_PET_STATES: PetState[] = [
@@ -305,5 +308,70 @@ describe("pickProactiveLine", () => {
       );
       expect(result.text).not.toBe(previous);
     }
+  });
+});
+
+describe("getCategoryInitialLetter 与 sortCategoriesByInitial", () => {
+  it("准确提取中英文与数字分类名称的首字母", () => {
+    expect(getCategoryInitialLetter("崩坏：星穹铁道")).toBe("B");
+    expect(getCategoryInitialLetter("绝区零")).toBe("J");
+    expect(getCategoryInitialLetter("鸣潮")).toBe("M");
+    expect(getCategoryInitialLetter("其他")).toBe("Q");
+    expect(getCategoryInitialLetter("原神")).toBe("Y");
+    expect(getCategoryInitialLetter("阿米娅")).toBe("A");
+    expect(getCategoryInitialLetter("Arcaea")).toBe("A");
+    expect(getCategoryInitialLetter("Blue Archive")).toBe("B");
+    expect(getCategoryInitialLetter("007")).toBe("0");
+    expect(getCategoryInitialLetter("  ")).toBe("");
+  });
+
+  it("按首字母正序/倒序排列内置分类且不修改原数组", () => {
+    const beforeIds = PET_CATEGORIES.map((category) => category.id);
+    const ascNames = sortCategoriesByInitial(PET_CATEGORIES, "asc").map(
+      (category) => category.name
+    );
+    const descNames = sortCategoriesByInitial(PET_CATEGORIES, "desc").map(
+      (category) => category.name
+    );
+
+    expect(ascNames).toEqual(["崩坏：星穹铁道", "绝区零", "鸣潮", "原神", "其他"]);
+    expect(descNames).toEqual(["原神", "鸣潮", "绝区零", "崩坏：星穹铁道", "其他"]);
+    expect(PET_CATEGORIES.map((category) => category.id)).toEqual(beforeIds);
+  });
+
+  it("支持中英文混合分类按首字母正序与倒序排列且「其他」始终置尾", () => {
+    const mixed: PetCategory[] = [
+      ...PET_CATEGORIES,
+      { id: "ba", name: "Blue Archive", description: "", order: 10 },
+      { id: "arc", name: "Arcaea", description: "", order: 11 },
+      { id: "zz", name: "Zenless", description: "", order: 12 },
+      { id: "ami", name: "阿米娅系列", description: "", order: 13 },
+    ];
+
+    const ascNames = sortCategoriesByInitial(mixed, "asc").map((category) => category.name);
+    const descNames = sortCategoriesByInitial(mixed, "desc").map((category) => category.name);
+
+    expect(ascNames).toEqual([
+      "阿米娅系列",
+      "Arcaea",
+      "崩坏：星穹铁道",
+      "Blue Archive",
+      "绝区零",
+      "鸣潮",
+      "原神",
+      "Zenless",
+      "其他",
+    ]);
+    expect(descNames).toEqual([
+      "Zenless",
+      "原神",
+      "鸣潮",
+      "绝区零",
+      "Blue Archive",
+      "崩坏：星穹铁道",
+      "Arcaea",
+      "阿米娅系列",
+      "其他",
+    ]);
   });
 });

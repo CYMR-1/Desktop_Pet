@@ -689,6 +689,8 @@ pub fn run() {
             window_lifecycle::open_project_repository,
             about::open_about_link,
             about::check_app_update,
+            about::download_app_update,
+            about::launch_downloaded_update,
             window_lifecycle::open_settings_window,
             window_lifecycle::consume_pending_settings_section,
             window_lifecycle::close_settings_window,

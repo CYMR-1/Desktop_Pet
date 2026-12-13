@@ -162,6 +162,98 @@ export function getPetsByCategory(categoryId?: string): PetProfile[] {
   return PET_LIST.filter((pet) => pet.categoryId === categoryId);
 }
 
+/** 分类排序方向（按首字母正序或倒序） */
+export type CategorySortOrder = "asc" | "desc";
+
+const PINYIN_COLLATOR = new Intl.Collator("zh-Hans-CN-u-co-pinyin", {
+  sensitivity: "base",
+  numeric: true,
+});
+
+/** 汉字拼音首字母分段起始字符表（排除不作声母的 I/U/V） */
+const PINYIN_INITIAL_BOUNDARIES: ReadonlyArray<readonly [string, string]> = [
+  ["A", "吖"],
+  ["B", "八"],
+  ["C", "嚓"],
+  ["D", "咑"],
+  ["E", "妸"],
+  ["F", "发"],
+  ["G", "旮"],
+  ["H", "哈"],
+  ["J", "丌"],
+  ["K", "咔"],
+  ["L", "垃"],
+  ["M", "呣"],
+  ["N", "拏"],
+  ["O", "喔"],
+  ["P", "妑"],
+  ["Q", "七"],
+  ["R", "蚺"],
+  ["S", "仨"],
+  ["T", "他"],
+  ["W", "屲"],
+  ["X", "夕"],
+  ["Y", "丫"],
+  ["Z", "帀"],
+];
+
+/** 提取分类名称用于分组与排序的首字母（英文取首字母大写，中文按拼音首字母） */
+export function getCategoryInitialLetter(name: string): string {
+  const trimmed = name.trim();
+  if (!trimmed) {
+    return "";
+  }
+  const first = Array.from(trimmed)[0];
+  if (!first) {
+    return "";
+  }
+  if (/^[A-Za-z]$/.test(first)) {
+    return first.toUpperCase();
+  }
+  if (/^[0-9]$/.test(first)) {
+    return first;
+  }
+  if (/\p{Script=Han}/u.test(first)) {
+    for (let index = PINYIN_INITIAL_BOUNDARIES.length - 1; index >= 0; index -= 1) {
+      const [letter, boundaryChar] = PINYIN_INITIAL_BOUNDARIES[index];
+      if (PINYIN_COLLATOR.compare(first, boundaryChar) >= 0) {
+        return letter;
+      }
+    }
+    return "A";
+  }
+  return first.toUpperCase();
+}
+
+/** 按分类名称首字母排序（支持正序 A–Z 与倒序 Z–A），不修改原数组 */
+export function sortCategoriesByInitial(
+  categories: readonly PetCategory[],
+  order: CategorySortOrder = "asc"
+): PetCategory[] {
+  const direction = order === "desc" ? -1 : 1;
+  return [...categories].sort((a, b) => {
+    const aIsOther = a.id === "other";
+    const bIsOther = b.id === "other";
+    if (aIsOther !== bIsOther) {
+      return aIsOther ? 1 : -1;
+    }
+
+    const initialA = getCategoryInitialLetter(a.name);
+    const initialB = getCategoryInitialLetter(b.name);
+    let cmp = initialA < initialB ? -1 : initialA > initialB ? 1 : 0;
+    if (cmp === 0) {
+      cmp = PINYIN_COLLATOR.compare(a.name, b.name);
+    }
+    if (cmp === 0) {
+      cmp = a.order - b.order;
+    }
+    if (cmp === 0) {
+      cmp = a.id.localeCompare(b.id);
+    }
+    return cmp * direction;
+  });
+}
+
 /** 统计全部及各分类下的角色数量（用于角色库分类标签角标） */
 export function getCategoryCounts(): Record<string, number> {
   const counts: Record<string, number> = {

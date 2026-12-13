@@ -11,6 +11,9 @@ import {
   type AppSettings,
   type AppSettingsPatch,
   type AppUpdateCheckResult,
+  type AppUpdateDownloadProgress,
+  type AppUpdateDownloadRequest,
+  type AppUpdateDownloadResult,
   type ChatBubbleStreamEvent,
   type ChatDeltaEvent,
   type ChatHistoryAppendResult,
@@ -276,8 +279,8 @@ function readLocalPreviewSettings(): AppSettings {
         typeof parsed.revision === "number" && Number.isFinite(parsed.revision)
           ? Math.max(0, Math.floor(parsed.revision))
           : 0,
-      autoCheckUpdates: Boolean(
-        parsed.autoCheckUpdates ?? DEFAULT_APP_SETTINGS.autoCheckUpdates
+      autoDownloadUpdates: Boolean(
+        parsed.autoDownloadUpdates ?? DEFAULT_APP_SETTINGS.autoDownloadUpdates
       ),
       gameCompatMode: Boolean(
         parsed.gameCompatMode ?? DEFAULT_APP_SETTINGS.gameCompatMode
@@ -314,8 +317,8 @@ function persistPreviewSettings(
       settingsTheme: sanitizeSettingsTheme(settings.settingsTheme),
       // 界面上承载的永远是当前角色的扁平切片，嵌套结构单独存
       petFeatures: projectPreviewPetFeatures(byPetFeatures, resolvedPetId),
-      autoCheckUpdates: Boolean(
-        settings.autoCheckUpdates ?? DEFAULT_APP_SETTINGS.autoCheckUpdates
+      autoDownloadUpdates: Boolean(
+        settings.autoDownloadUpdates ?? DEFAULT_APP_SETTINGS.autoDownloadUpdates
       ),
       gameCompatMode: Boolean(settings.gameCompatMode),
       gameCompatBehavior: sanitizePreviewGameCompatBehavior(settings.gameCompatBehavior),
@@ -713,9 +716,38 @@ export async function openAboutLink(target: AboutLinkTarget): Promise<void> {
   await invoke("open_about_link", { target });
 }
 
-/** 检查 GitHub Releases 最新正式版本（浏览器预览模式返回模拟无更新结果） */
+const PREVIEW_MOCK_UPDATE_KEY = "desktop-pet.preview-mock-update";
+
+/** 检查 GitHub Releases 最新正式版本（浏览器预览模式默认返回无更新，或读取调试模拟版本） */
 export async function checkAppUpdate(): Promise<AppUpdateCheckResult> {
   if (!isTauriRuntime()) {
+    let mockVersion: string | null = null;
+    if (typeof window !== "undefined") {
+      try {
+        const raw = window.localStorage.getItem(PREVIEW_MOCK_UPDATE_KEY)?.trim() ?? "";
+        if (raw) {
+          mockVersion = raw.replace(/^[vV]/, "");
+        }
+      } catch {
+        mockVersion = null;
+      }
+    }
+    if (mockVersion) {
+      const assetName = `DesktopPet_${mockVersion}_x64-setup.exe`;
+      return {
+        currentVersion: PREVIEW_APP_VERSION,
+        latestVersion: mockVersion,
+        hasUpdate: true,
+        releaseUrl: `${ABOUT_LINK_URLS.releases}/tag/v${mockVersion}`,
+        publishedAt: "2026-12-13T10:00:00Z",
+        releaseName: `Desktop Pet v${mockVersion}`,
+        downloadUrl: `${ABOUT_LINK_URLS.releases}/download/v${mockVersion}/${assetName}`,
+        assetName,
+        assetSize: 33_554_432,
+        downloadedPath: null,
+        previewMode: true,
+      };
+    }
     return {
       currentVersion: PREVIEW_APP_VERSION,
       latestVersion: PREVIEW_APP_VERSION,
@@ -723,10 +755,71 @@ export async function checkAppUpdate(): Promise<AppUpdateCheckResult> {
       releaseUrl: ABOUT_LINK_URLS.releases,
       publishedAt: null,
       releaseName: null,
+      downloadUrl: null,
+      assetName: null,
+      assetSize: null,
+      downloadedPath: null,
       previewMode: true,
     };
   }
   return invoke<AppUpdateCheckResult>("check_app_update");
+}
+
+/** 订阅安装包下载实时进度事件（浏览器预览模式为空实现） */
+export async function listenUpdateDownloadProgress(
+  handler: (progress: AppUpdateDownloadProgress) => void
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  return listen<AppUpdateDownloadProgress>("about:update-download-progress", (event) => {
+    handler(event.payload);
+  });
+}
+
+/** 下载更新安装包至本地更新目录（浏览器预览模式模拟平滑下载进度） */
+export async function downloadAppUpdate(
+  request: AppUpdateDownloadRequest,
+  onPreviewProgress?: (progress: AppUpdateDownloadProgress) => void
+): Promise<AppUpdateDownloadResult> {
+  if (!isTauriRuntime()) {
+    const totalBytes = request.expectedSize && request.expectedSize > 0
+      ? request.expectedSize
+      : 33_554_432;
+    const mockPath = `C:\\Users\\Preview\\AppData\\Roaming\\com.cymr.desktop-pet\\updates\\${request.assetName}`;
+    for (const ratio of [0.25, 0.7, 1]) {
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      const downloadedBytes = Math.round(totalBytes * ratio);
+      onPreviewProgress?.({
+        version: request.version,
+        assetName: request.assetName,
+        downloadedBytes,
+        totalBytes,
+        status: ratio >= 1 ? "completed" : "downloading",
+        filePath: ratio >= 1 ? mockPath : null,
+        error: null,
+      });
+    }
+    return {
+      version: request.version,
+      assetName: request.assetName,
+      filePath: mockPath,
+      sizeBytes: totalBytes,
+      alreadyExisted: false,
+    };
+  }
+  return invoke<AppUpdateDownloadResult>("download_app_update", { request });
+}
+
+/** 启动已下载的更新安装程序或打开所在目录 */
+export async function launchDownloadedUpdate(
+  assetName: string,
+  revealOnly = false
+): Promise<void> {
+  if (!isTauriRuntime()) {
+    return;
+  }
+  await invoke("launch_downloaded_update", { assetName, revealOnly });
 }
 
 /** 切换并持久化当前宠物角色 */

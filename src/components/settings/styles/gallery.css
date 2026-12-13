@@ -309,10 +309,61 @@ html[data-window="settings"] {
     color: var(--text-secondary);
   }
 
+  & .pet-gallery-toolbar-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: 0 0 auto;
+    margin-top: 1px;
+  }
+
+  & .pet-gallery-tool-btn {
+    height: 34px;
+    padding: 0 10px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    flex-shrink: 0;
+    border-radius: 999px;
+    border: 1px solid var(--border-strong);
+    background: var(--bg-surface);
+    color: var(--text-secondary);
+    font-family: inherit;
+    font-size: 11.5px;
+    font-weight: 500;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+
+    & svg {
+      width: 14px;
+      height: 14px;
+      flex-shrink: 0;
+      pointer-events: none;
+    }
+
+    &:hover {
+      background: var(--bg-elevated);
+      border-color: var(--border-hover);
+      color: var(--text-primary);
+    }
+
+    &.is-active {
+      background: var(--accent-soft);
+      border-color: var(--accent-border);
+      color: var(--text-primary);
+    }
+  }
+
+  & .pet-gallery-tool-label {
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
   & .pet-gallery-search {
     position: relative;
     flex: 0 0 auto;
-    margin-top: 1px;
     display: flex;
     align-items: center;
     width: 34px;
@@ -512,6 +563,10 @@ html[data-window="settings"] {
       border-color: var(--card-accent, var(--accent));
       box-shadow: 0 0 0 1px var(--card-accent-border, var(--accent-border));
     }
+  }
+
+  & .pet-gallery.is-tags-hidden .pet-gallery-card {
+    height: 222px;
   }
 
   & .pet-gallery-card-figure {

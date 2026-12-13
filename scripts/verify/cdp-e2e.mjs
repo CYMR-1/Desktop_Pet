@@ -710,6 +710,155 @@ async function scenarioSettingsPreview(cdp, sessionId) {
   );
   check("角色库搜索框按 Esc 收起回图标态", Boolean(searchCollapsedAfterEsc), JSON.stringify(searchCollapsedAfterEsc));
 
+  // 分类首字母排序（默认正序 A-Z，可切换倒序 Z-A 并持久化）
+  const initialCategoryOrder = await evaluate(
+    cdp,
+    sessionId,
+    `(() => {
+      const sortBtn = document.querySelector('.pet-gallery-sort-btn');
+      const filterNames = Array.from(document.querySelectorAll('.pet-gallery-filters .pet-gallery-filter-btn'))
+        .map((btn) => (btn.querySelector('span')?.textContent || '').trim())
+        .filter((name) => name && name !== '全部');
+      const groupTitles = Array.from(document.querySelectorAll('.pet-gallery-group .pet-gallery-group-title'))
+        .map((el) => (el.textContent || '').trim());
+      return {
+        sortOrder: sortBtn?.getAttribute('data-sort-order') ?? null,
+        sortBtnText: (sortBtn?.textContent || '').trim(),
+        filterNames,
+        groupTitles,
+      };
+    })()`
+  );
+  check(
+    "角色库分类默认按首字母正序（A-Z）排列且「其他」置尾",
+    Boolean(
+      initialCategoryOrder &&
+        initialCategoryOrder.sortOrder === "asc" &&
+        initialCategoryOrder.sortBtnText.includes("A-Z") &&
+        JSON.stringify(initialCategoryOrder.filterNames) ===
+          JSON.stringify(["崩坏：星穹铁道", "绝区零", "鸣潮", "原神", "其他"]) &&
+        JSON.stringify(initialCategoryOrder.groupTitles) === JSON.stringify(["鸣潮", "原神"])
+    ),
+    JSON.stringify(initialCategoryOrder)
+  );
+
+  await evaluate(cdp, sessionId, `document.querySelector('.pet-gallery-sort-btn')?.click()`);
+  const descCategoryOrder = await waitFor(
+    cdp,
+    sessionId,
+    `(() => {
+      const sortBtn = document.querySelector('.pet-gallery-sort-btn');
+      if (!sortBtn || sortBtn.getAttribute('data-sort-order') !== 'desc') return null;
+      const filterNames = Array.from(document.querySelectorAll('.pet-gallery-filters .pet-gallery-filter-btn'))
+        .map((btn) => (btn.querySelector('span')?.textContent || '').trim())
+        .filter((name) => name && name !== '全部');
+      const groupTitles = Array.from(document.querySelectorAll('.pet-gallery-group .pet-gallery-group-title'))
+        .map((el) => (el.textContent || '').trim());
+      const upcomingNames = Array.from(document.querySelectorAll('.pet-gallery-upcoming-card .pet-gallery-upcoming-name'))
+        .map((el) => (el.textContent || '').trim());
+      return {
+        sortOrder: sortBtn.getAttribute('data-sort-order'),
+        sortBtnText: (sortBtn.textContent || '').trim(),
+        filterNames,
+        groupTitles,
+        upcomingNames,
+        stored: localStorage.getItem('desktop-pet.pet-gallery.category-sort-order'),
+      };
+    })()`,
+    5_000,
+    "切换分类首字母倒序"
+  );
+  check(
+    "点击分类排序切换为首字母倒序（Z-A）且「其他」仍置尾，同步筛选条/分组/待入驻与本地存储",
+    Boolean(
+      descCategoryOrder &&
+        descCategoryOrder.sortOrder === "desc" &&
+        descCategoryOrder.sortBtnText.includes("Z-A") &&
+        JSON.stringify(descCategoryOrder.filterNames) ===
+          JSON.stringify(["原神", "鸣潮", "绝区零", "崩坏：星穹铁道", "其他"]) &&
+        JSON.stringify(descCategoryOrder.groupTitles) === JSON.stringify(["原神", "鸣潮"]) &&
+        JSON.stringify(descCategoryOrder.upcomingNames) ===
+          JSON.stringify(["绝区零", "崩坏：星穹铁道", "其他"]) &&
+        descCategoryOrder.stored === "desc"
+    ),
+    JSON.stringify(descCategoryOrder)
+  );
+  await evaluate(cdp, sessionId, `document.querySelector('.pet-gallery-sort-btn')?.click()`);
+  await waitFor(
+    cdp,
+    sessionId,
+    `document.querySelector('.pet-gallery-sort-btn')?.getAttribute('data-sort-order') === 'asc'`,
+    5_000,
+    "恢复分类首字母正序"
+  );
+
+  // 隐藏/显示角色标签切换与卡片紧凑高度
+  await evaluate(cdp, sessionId, `document.querySelector('.pet-gallery-tags-toggle')?.click()`);
+  const hiddenTagsState = await waitFor(
+    cdp,
+    sessionId,
+    `(() => {
+      const root = document.querySelector('.pet-gallery');
+      if (!root || !root.classList.contains('is-tags-hidden')) return null;
+      const tagContainers = document.querySelectorAll('.pet-gallery-card-tags').length;
+      const cards = Array.from(document.querySelectorAll('.pet-gallery-card')).map((card) => {
+        const rect = card.getBoundingClientRect();
+        return { w: Math.round(rect.width), h: Math.round(rect.height) };
+      });
+      return {
+        tagContainers,
+        cards,
+        stored: localStorage.getItem('desktop-pet.pet-gallery.hide-tags'),
+      };
+    })()`,
+    5_000,
+    "隐藏角色标签生效"
+  );
+  check(
+    "点击隐藏标签后卡片与横幅标签消失、卡片高度紧凑为 196×222 且持久化 localStorage",
+    Boolean(
+      hiddenTagsState &&
+        hiddenTagsState.tagContainers === 0 &&
+        hiddenTagsState.cards.length > 0 &&
+        hiddenTagsState.cards.every((s) => s.w === 196 && s.h === 222) &&
+        hiddenTagsState.stored === "1"
+    ),
+    JSON.stringify(hiddenTagsState)
+  );
+
+  await evaluate(cdp, sessionId, `document.querySelector('.pet-gallery-tags-toggle')?.click()`);
+  const restoredTagsState = await waitFor(
+    cdp,
+    sessionId,
+    `(() => {
+      const root = document.querySelector('.pet-gallery');
+      if (!root || root.classList.contains('is-tags-hidden')) return null;
+      const tagContainers = document.querySelectorAll('.pet-gallery-card-tags').length;
+      const cards = Array.from(document.querySelectorAll('.pet-gallery-card')).map((card) => {
+        const rect = card.getBoundingClientRect();
+        return { w: Math.round(rect.width), h: Math.round(rect.height) };
+      });
+      return {
+        tagContainers,
+        cards,
+        stored: localStorage.getItem('desktop-pet.pet-gallery.hide-tags'),
+      };
+    })()`,
+    5_000,
+    "恢复显示角色标签"
+  );
+  check(
+    "再次点击恢复显示角色标签且卡片恢复 196×252",
+    Boolean(
+      restoredTagsState &&
+        restoredTagsState.tagContainers > 0 &&
+        restoredTagsState.cards.length > 0 &&
+        restoredTagsState.cards.every((s) => s.w === 196 && s.h === 252) &&
+        restoredTagsState.stored === "0"
+    ),
+    JSON.stringify(restoredTagsState)
+  );
+
   // 2) 自定义快捷键可正常进入录制态 + 像素形态专属快捷键
   await clickSettingsNavBySection(cdp, sessionId, "shortcuts");
   await evaluate(
@@ -787,7 +936,7 @@ async function scenarioSettingsPreview(cdp, sessionId) {
     JSON.stringify(resizableInfo)
   );
 
-  // 5) 独立「关于」工作区：应用信息、检查更新、自动检查更新开关、4 个快捷入口、近期更新弹窗与 Star 横幅
+  // 5) 独立「关于」工作区：应用信息、检查更新、模拟新版本下载更新、自动下载更新开关、4 个快捷入口、近期更新弹窗与 Star 横幅
   await clickSettingsNavBySection(cdp, sessionId, "about");
   await waitFor(cdp, sessionId, `!!document.querySelector('.settings-content .about-card')`, 10_000, ".about-card");
   const aboutInitial = await evaluate(
@@ -797,17 +946,20 @@ async function scenarioSettingsPreview(cdp, sessionId) {
       const card = document.querySelector('.settings-content .about-card');
       const hero = card?.querySelector('[data-setting-id="app-info"]');
       const checkBtn = card?.querySelector('[data-setting-id="about-check-update"]');
-      const autoSwitch = card?.querySelector('[data-setting-id="about-auto-check-updates"] .settings-switch');
+      const autoRow = card?.querySelector('[data-setting-id="about-auto-download-updates"]');
+      const autoSwitch = autoRow?.querySelector('.settings-switch');
+      const autoLabel = (autoRow?.querySelector('.about-update-label')?.textContent || '').trim();
       const linksRow = card?.querySelector('[data-setting-id="about-links"]');
       const linkTexts = Array.from(linksRow?.querySelectorAll('.about-link-btn') ?? [])
         .map((el) => (el.textContent || '').trim());
       const starBanner = card?.querySelector('[data-setting-id="about-star"]');
-      if (!card || !hero || !checkBtn || !autoSwitch || !linksRow || !starBanner) return null;
+      if (!card || !hero || !checkBtn || !autoRow || !autoSwitch || !linksRow || !starBanner) return null;
       const heroText = (hero.textContent || '').trim();
       return {
         hasTitle: heroText.includes('Desktop Pet'),
         hasVersion: /v\\d+\\.\\d+\\.\\d+/.test(heroText),
         checkBtnText: (checkBtn.textContent || '').trim(),
+        autoLabel,
         autoSwitchChecked: autoSwitch.getAttribute('aria-checked') === 'true',
         linkTexts,
         hasStarBtn: !!starBanner.querySelector('.about-star-btn'),
@@ -817,12 +969,13 @@ async function scenarioSettingsPreview(cdp, sessionId) {
   );
   const expectedLinkLabels = ["项目主页", "更新日志", "近期更新", "使用指南"];
   check(
-    "关于页展示应用信息（Desktop Pet + 版本号）、4 个快捷入口与 Star 横幅",
+    "关于页展示应用信息（Desktop Pet + 版本号）、自动下载更新开关、4 个快捷入口与 Star 横幅",
     Boolean(
       aboutInitial &&
         aboutInitial.hasTitle &&
         aboutInitial.hasVersion &&
         aboutInitial.checkBtnText.includes("检查更新") &&
+        aboutInitial.autoLabel.includes("自动下载更新") &&
         aboutInitial.linkTexts.length === 4 &&
         expectedLinkLabels.every((label) => aboutInitial.linkTexts.some((t) => t.includes(label))) &&
         aboutInitial.hasStarBtn &&
@@ -886,41 +1039,97 @@ async function scenarioSettingsPreview(cdp, sessionId) {
     JSON.stringify(updateNotice)
   );
 
-  const origAutoCheck = Boolean(aboutInitial?.autoSwitchChecked);
-  const nextAutoCheck = !origAutoCheck;
-  await evaluate(
-    cdp,
-    sessionId,
-    `document.querySelector('[data-setting-id="about-auto-check-updates"] .settings-switch')?.click()`
-  );
-  const autoCheckPersisted = await waitFor(
+  // 模拟检查出新版本 v0.19.0：展示「下载更新」按钮，点击完成模拟下载并展示「立即安装」与「打开目录」
+  await evaluate(cdp, sessionId, `localStorage.setItem('desktop-pet.preview-mock-update', '0.19.0')`);
+  await evaluate(cdp, sessionId, `document.querySelector('[data-setting-id="about-check-update"]')?.click()`);
+  const mockHasUpdate = await waitFor(
     cdp,
     sessionId,
     `(() => {
-      const sw = document.querySelector('[data-setting-id="about-auto-check-updates"] .settings-switch');
+      const notice = document.querySelector('.about-card .about-update-notice.is-has-update');
+      const dlBtn = notice?.querySelector('[data-setting-id="about-download-update"]');
+      if (!notice || !dlBtn) return null;
+      const text = (notice.textContent || '').trim();
+      const dlText = (dlBtn.textContent || '').trim();
+      return text.includes('发现新版本 v0.19.0') && dlText.includes('下载更新')
+        ? { text, dlText }
+        : null;
+    })()`,
+    5_000,
+    "模拟检查出新版本及下载更新按钮"
+  );
+  check(
+    "检查出新版本时展示「下载更新」按钮",
+    Boolean(mockHasUpdate),
+    JSON.stringify(mockHasUpdate)
+  );
+
+  await evaluate(cdp, sessionId, `document.querySelector('[data-setting-id="about-download-update"]')?.click()`);
+  const mockDownloadDone = await waitFor(
+    cdp,
+    sessionId,
+    `(() => {
+      const notice = document.querySelector('.about-card .about-update-notice.is-has-update');
+      const installBtn = notice?.querySelector('[data-setting-id="about-install-update"]');
+      const doneText = (notice?.querySelector('.about-download-done')?.textContent || '').trim();
+      const actionsText = (notice?.querySelector('.about-update-actions')?.textContent || '').trim();
+      if (!installBtn || !doneText) return null;
+      return {
+        installText: (installBtn.textContent || '').trim(),
+        actionsText,
+        doneText,
+      };
+    })()`,
+    5_000,
+    "模拟更新安装包下载完成"
+  );
+  await evaluate(cdp, sessionId, `localStorage.removeItem('desktop-pet.preview-mock-update')`);
+  check(
+    "点击「下载更新」完成下载并展示「立即安装」与「打开目录」按钮",
+    Boolean(
+      mockDownloadDone &&
+        mockDownloadDone.installText.includes("立即安装") &&
+        mockDownloadDone.actionsText.includes("打开目录") &&
+        mockDownloadDone.doneText.includes("DesktopPet_0.19.0_x64-setup.exe")
+    ),
+    JSON.stringify(mockDownloadDone)
+  );
+
+  const origAutoDownload = Boolean(aboutInitial?.autoSwitchChecked);
+  const nextAutoDownload = !origAutoDownload;
+  await evaluate(
+    cdp,
+    sessionId,
+    `document.querySelector('[data-setting-id="about-auto-download-updates"] .settings-switch')?.click()`
+  );
+  const autoDownloadPersisted = await waitFor(
+    cdp,
+    sessionId,
+    `(() => {
+      const sw = document.querySelector('[data-setting-id="about-auto-download-updates"] .settings-switch');
       const raw = localStorage.getItem('desktop-pet.preview-settings');
       const stored = raw ? JSON.parse(raw) : null;
       if (!sw || !stored) return null;
       const checked = sw.getAttribute('aria-checked') === 'true';
-      return checked === ${nextAutoCheck} && stored.autoCheckUpdates === ${nextAutoCheck}
-        ? { checked, storedValue: stored.autoCheckUpdates }
+      return checked === ${nextAutoDownload} && stored.autoDownloadUpdates === ${nextAutoDownload}
+        ? { checked, storedValue: stored.autoDownloadUpdates }
         : null;
     })()`,
     5_000,
-    "autoCheckUpdates 持久化"
+    "autoDownloadUpdates 持久化"
   );
-  check("自动检查更新开关可切换并持久化 autoCheckUpdates", Boolean(autoCheckPersisted), JSON.stringify(autoCheckPersisted));
+  check("自动下载更新开关可切换并持久化 autoDownloadUpdates", Boolean(autoDownloadPersisted), JSON.stringify(autoDownloadPersisted));
   await evaluate(
     cdp,
     sessionId,
-    `document.querySelector('[data-setting-id="about-auto-check-updates"] .settings-switch')?.click()`
+    `document.querySelector('[data-setting-id="about-auto-download-updates"] .settings-switch')?.click()`
   );
   await waitFor(
     cdp,
     sessionId,
-    `document.querySelector('[data-setting-id="about-auto-check-updates"] .settings-switch')?.getAttribute('aria-checked') === ${JSON.stringify(String(origAutoCheck))}`,
+    `document.querySelector('[data-setting-id="about-auto-download-updates"] .settings-switch')?.getAttribute('aria-checked') === ${JSON.stringify(String(origAutoDownload))}`,
     5_000,
-    "恢复 autoCheckUpdates"
+    "恢复 autoDownloadUpdates"
   );
 
   await evaluate(

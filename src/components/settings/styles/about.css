@@ -100,10 +100,9 @@ html[data-window="settings"] {
 
   & .about-update-notice {
     display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    flex-wrap: wrap;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
     padding: 10px 13px;
     border-radius: var(--radius-sm);
     border: 1px solid var(--border-subtle);
@@ -136,6 +135,14 @@ html[data-window="settings"] {
     }
   }
 
+  & .about-update-notice-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+
   & .about-update-notice-main {
     display: inline-flex;
     align-items: center;
@@ -145,13 +152,87 @@ html[data-window="settings"] {
     flex: 1;
   }
 
-  & .about-update-date {
+  & .about-update-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+
+    & .settings-btn-primary .about-btn-icon {
+      color: var(--accent-contrast);
+    }
+  }
+
+  & .about-update-date,
+  & .about-update-size {
     font-size: 11.5px;
     font-variant-numeric: tabular-nums;
     color: var(--text-secondary);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+
+  & .about-download-progress {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  & .about-download-progress-track {
+    width: 100%;
+    height: 6px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--text-primary) 12%, transparent);
+    overflow: hidden;
+  }
+
+  & .about-download-progress-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: var(--accent);
+    transition: width 140ms ease;
+
+    &.is-indeterminate {
+      width: 36%;
+      animation: about-progress-indeterminate 1.2s ease-in-out infinite;
+    }
+  }
+
+  & .about-download-progress-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-secondary);
+
+    & > span:first-child {
+      min-width: 0;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    & > span:last-child {
+      flex-shrink: 0;
+      white-space: nowrap;
+    }
+  }
+
+  & .about-download-done {
+    font-size: 11.5px;
+    color: var(--success-text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  & .about-download-error {
+    font-size: 11.5px;
+    color: var(--danger-text);
+    word-break: break-word;
   }
 
   /* Band 2：自动检查更新开关行 */
@@ -626,6 +707,15 @@ html[data-window="settings"] {
   }
   to {
     transform: rotate(360deg);
+  }
+}
+
+@keyframes about-progress-indeterminate {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(300%);
   }
 }
 

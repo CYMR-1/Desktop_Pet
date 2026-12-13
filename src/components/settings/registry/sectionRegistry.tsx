@@ -35,7 +35,7 @@ export const SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     settingId: "pet-selection",
     label: "切换桌面角色",
     description: "浏览、筛选并切换桌面陪伴角色",
-    keywords: ["pet", "character", "switch", "gallery", "宠物", "角色", "切换", "爱弥斯", "绯雪", "胡桃", "奥黛塔"],
+    keywords: ["pet", "character", "switch", "gallery", "宠物", "角色", "切换", "标签", "隐藏标签", "分类", "排序", "正序", "倒序", "爱弥斯", "绯雪", "胡桃", "奥黛塔"],
   },
   {
     id: "feature-pixel-autoTransform",
@@ -543,13 +543,13 @@ export const SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     keywords: ["update", "release", "latest", "version", "检查更新", "版本更新", "新版本"],
   },
   {
-    id: "about-auto-check-updates",
+    id: "about-auto-download-updates",
     section: "about",
     sectionLabel: "关于",
-    settingId: "about-auto-check-updates",
-    label: "自动检查更新",
-    description: "打开关于页时自动查询 GitHub 最新版本（仅提示，不自动下载）",
-    keywords: ["auto", "update", "check", "自动更新", "自动检查更新", "更新提示"],
+    settingId: "about-auto-download-updates",
+    label: "自动下载更新",
+    description: "打开关于页发现新版本时自动下载安装包到本地（不自动强制安装）",
+    keywords: ["auto", "update", "download", "自动更新", "自动下载更新", "下载更新", "更新安装包"],
   },
   {
     id: "project-repo",

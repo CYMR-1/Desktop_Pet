@@ -1,17 +1,44 @@
 use std::cmp::Ordering;
-use std::time::Duration;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 
 const GITHUB_LATEST_RELEASE_API_URL: &str =
     "https://api.github.com/repos/CYMR-1/Desktop_Pet/releases/latest";
 const MAX_RELEASE_RESPONSE_BYTES: usize = 256 * 1024;
+const MAX_UPDATE_DOWNLOAD_BYTES: u64 = 256 * 1024 * 1024;
 
 const PROJECT_RELEASES_URL: &str = "https://github.com/CYMR-1/Desktop_Pet/releases";
 const PROJECT_GUIDE_URL: &str = "https://github.com/CYMR-1/Desktop_Pet#readme";
 const PROJECT_ISSUES_URL: &str = "https://github.com/CYMR-1/Desktop_Pet/issues";
 const ALLOWED_RELEASE_URL_PREFIX: &str = "https://github.com/CYMR-1/Desktop_Pet/";
+const ALLOWED_ASSET_DOWNLOAD_PREFIX: &str =
+    "https://github.com/CYMR-1/Desktop_Pet/releases/download/";
+const UPDATE_DOWNLOAD_PROGRESS_EVENT: &str = "about:update-download-progress";
+
+static UPDATE_DOWNLOAD_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+
+struct DownloadInFlightGuard;
+
+impl DownloadInFlightGuard {
+    fn acquire() -> Result<Self, String> {
+        UPDATE_DOWNLOAD_IN_FLIGHT
+            .compare_exchange(false, true, AtomicOrdering::AcqRel, AtomicOrdering::Acquire)
+            .map(|_| Self)
+            .map_err(|_| "已有更新正在下载中，请稍候".to_string())
+    }
+}
+
+impl Drop for DownloadInFlightGuard {
+    fn drop(&mut self) {
+        UPDATE_DOWNLOAD_IN_FLIGHT.store(false, AtomicOrdering::Release);
+    }
+}
 
 /// 关于页允许打开的固定白名单外部链接映射
 pub(crate) fn resolve_about_link_url(target: &str, current_version: &str) -> Result<String, String> {
@@ -225,6 +252,65 @@ pub(crate) fn sanitize_release_url(raw_url: Option<&str>) -> String {
     PROJECT_RELEASES_URL.to_string()
 }
 
+/// 校验并规范化安装包文件名（仅允许扁平 ASCII 安全文件名且以 `.exe` / `.zip` 结尾）
+pub(crate) fn sanitize_asset_filename(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 160 || trimmed.contains("..") {
+        return None;
+    }
+    if !trimmed
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.ends_with(".exe") || lower.ends_with(".zip") {
+        Some(trimmed.to_string())
+    } else {
+        None
+    }
+}
+
+/// 校验并清洗 GitHub Release 安装包下载地址（仅放行本仓库 `/releases/download/` HTTPS 链接）
+pub(crate) fn sanitize_asset_download_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || !trimmed.starts_with(ALLOWED_ASSET_DOWNLOAD_PREFIX)
+        || trimmed.chars().any(char::is_whitespace)
+    {
+        return None;
+    }
+    let parsed = reqwest::Url::parse(trimmed).ok()?;
+    if parsed.scheme() != "https"
+        || parsed.host_str() != Some("github.com")
+        || parsed.port().is_some()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || !parsed
+            .path()
+            .starts_with("/CYMR-1/Desktop_Pet/releases/download/")
+    {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+/// 校验下载重定向目标域名（仅放行 GitHub 与 GitHub 对象存储 HTTPS 域名）
+pub(crate) fn is_allowed_download_redirect_url(url: &reqwest::Url) -> bool {
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
+        return false;
+    }
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let lower = host.to_ascii_lowercase();
+    lower == "github.com"
+        || lower.ends_with(".github.com")
+        || lower == "githubusercontent.com"
+        || lower.ends_with(".githubusercontent.com")
+}
+
 /// 应用更新检查结果（返回给设置窗口）
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -235,6 +321,52 @@ pub struct AppUpdateCheckResult {
     pub release_url: String,
     pub published_at: Option<String>,
     pub release_name: Option<String>,
+    pub download_url: Option<String>,
+    pub asset_name: Option<String>,
+    pub asset_size: Option<u64>,
+    pub downloaded_path: Option<String>,
+}
+
+/// 触发应用更新安装包下载请求
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppUpdateDownloadRequest {
+    pub version: String,
+    pub download_url: String,
+    pub asset_name: String,
+    #[serde(default)]
+    pub expected_size: Option<u64>,
+}
+
+/// 更新安装包下载实时进度事件载荷
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppUpdateDownloadProgress {
+    pub version: String,
+    pub asset_name: String,
+    pub downloaded_bytes: u64,
+    pub total_bytes: Option<u64>,
+    pub status: &'static str,
+    pub file_path: Option<String>,
+    pub error: Option<String>,
+}
+
+/// 更新安装包下载完成结果
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppUpdateDownloadResult {
+    pub version: String,
+    pub asset_name: String,
+    pub file_path: String,
+    pub size_bytes: u64,
+    pub already_existed: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitHubReleaseAssetPayload {
+    name: Option<String>,
+    browser_download_url: Option<String>,
+    size: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -243,6 +375,85 @@ struct GitHubLatestReleasePayload {
     name: Option<String>,
     html_url: Option<String>,
     published_at: Option<String>,
+    assets: Option<Vec<GitHubReleaseAssetPayload>>,
+}
+
+/// 从 Release 附件列表中优选下载产物（优先级：`-setup.exe` > `.exe` > `.zip`）
+fn select_preferred_update_asset(
+    assets: &[GitHubReleaseAssetPayload],
+) -> Option<(String, String, Option<u64>)> {
+    let mut best: Option<(u8, String, String, Option<u64>)> = None;
+
+    for asset in assets {
+        let Some(raw_name) = asset.name.as_deref() else {
+            continue;
+        };
+        let Some(safe_name) = sanitize_asset_filename(raw_name) else {
+            continue;
+        };
+        let Some(raw_url) = asset.browser_download_url.as_deref() else {
+            continue;
+        };
+        let Some(safe_url) = sanitize_asset_download_url(raw_url) else {
+            continue;
+        };
+        if let Some(size) = asset.size {
+            if size > MAX_UPDATE_DOWNLOAD_BYTES {
+                continue;
+            }
+        }
+
+        let lower = safe_name.to_ascii_lowercase();
+        let score = if lower.ends_with("-setup.exe") {
+            3
+        } else if lower.ends_with(".exe") {
+            2
+        } else if lower.ends_with(".zip") {
+            1
+        } else {
+            0
+        };
+
+        if score == 0 {
+            continue;
+        }
+        let should_replace = match &best {
+            None => true,
+            Some((best_score, _, _, _)) => score > *best_score,
+        };
+        if should_replace {
+            best = Some((score, safe_url, safe_name, asset.size));
+        }
+    }
+
+    best.map(|(_, url, name, size)| (url, name, size))
+}
+
+fn resolve_updates_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    let config_dir = app
+        .path()
+        .app_config_dir()
+        .map_err(|err| format!("获取本地更新目录失败: {err}"))?;
+    Ok(config_dir.join("updates"))
+}
+
+fn find_existing_downloaded_asset(
+    updates_dir: &Path,
+    asset_name: &str,
+    expected_size: Option<u64>,
+) -> Option<PathBuf> {
+    let safe_name = sanitize_asset_filename(asset_name)?;
+    let candidate = updates_dir.join(safe_name);
+    let metadata = fs::metadata(&candidate).ok()?;
+    if !metadata.is_file() || metadata.len() == 0 {
+        return None;
+    }
+    if let Some(expected) = expected_size.filter(|&size| size > 0) {
+        if metadata.len() != expected {
+            return None;
+        }
+    }
+    Some(candidate)
 }
 
 fn parse_latest_release_payload(
@@ -273,6 +484,12 @@ fn parse_latest_release_payload(
         .name
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty());
+    let (download_url, asset_name, asset_size) = payload
+        .assets
+        .as_deref()
+        .and_then(select_preferred_update_asset)
+        .map(|(url, name, size)| (Some(url), Some(name), size))
+        .unwrap_or((None, None, None));
 
     Ok(AppUpdateCheckResult {
         current_version: current_version.to_string(),
@@ -281,6 +498,10 @@ fn parse_latest_release_payload(
         release_url,
         published_at,
         release_name,
+        download_url,
+        asset_name,
+        asset_size,
+        downloaded_path: None,
     })
 }
 
@@ -346,14 +567,347 @@ pub(crate) async fn check_app_update(
         buf.extend_from_slice(&chunk);
     }
 
-    parse_latest_release_payload(&current_version, &buf)
+    let mut result = parse_latest_release_payload(&current_version, &buf)?;
+    if result.has_update {
+        if let (Some(asset_name), Ok(updates_dir)) =
+            (result.asset_name.as_deref(), resolve_updates_dir(&app))
+        {
+            result.downloaded_path =
+                find_existing_downloaded_asset(&updates_dir, asset_name, result.asset_size)
+                    .map(|path| path.to_string_lossy().into_owned());
+        }
+    }
+    Ok(result)
+}
+
+fn emit_download_progress(app: &AppHandle, progress: AppUpdateDownloadProgress) {
+    let _ = app.emit_to("settings", UPDATE_DOWNLOAD_PROGRESS_EVENT, progress);
+}
+
+/// 下载指定版本更新安装包至本地更新目录（仅允许 `settings` 窗口调用）
+#[tauri::command]
+pub(crate) async fn download_app_update(
+    request: AppUpdateDownloadRequest,
+    window: WebviewWindow,
+    app: AppHandle,
+) -> Result<AppUpdateDownloadResult, String> {
+    crate::ensure_window_label(&window, &["settings"])?;
+
+    if parse_semver(&request.version).is_none() {
+        return Err("更新版本号格式无效".to_string());
+    }
+    let clean_version = strip_version_prefix(&request.version).trim().to_string();
+    let download_url = sanitize_asset_download_url(&request.download_url)
+        .ok_or_else(|| "安装包下载地址不在受信任的 GitHub Release 白名单内".to_string())?;
+    let asset_name = sanitize_asset_filename(&request.asset_name)
+        .ok_or_else(|| "安装包文件名不合法".to_string())?;
+    if let Some(expected) = request.expected_size {
+        if expected > MAX_UPDATE_DOWNLOAD_BYTES {
+            return Err(format!(
+                "安装包体积超出 {} MB 上限",
+                MAX_UPDATE_DOWNLOAD_BYTES / (1024 * 1024)
+            ));
+        }
+    }
+
+    let _guard = DownloadInFlightGuard::acquire()?;
+    let updates_dir = resolve_updates_dir(&app)?;
+    fs::create_dir_all(&updates_dir).map_err(|err| format!("创建本地更新目录失败: {err}"))?;
+
+    if let Some(existing_path) =
+        find_existing_downloaded_asset(&updates_dir, &asset_name, request.expected_size)
+    {
+        let size_bytes = fs::metadata(&existing_path).map(|m| m.len()).unwrap_or(0);
+        let file_path = existing_path.to_string_lossy().into_owned();
+        emit_download_progress(
+            &app,
+            AppUpdateDownloadProgress {
+                version: clean_version.clone(),
+                asset_name: asset_name.clone(),
+                downloaded_bytes: size_bytes,
+                total_bytes: Some(size_bytes),
+                status: "completed",
+                file_path: Some(file_path.clone()),
+                error: None,
+            },
+        );
+        return Ok(AppUpdateDownloadResult {
+            version: clean_version,
+            asset_name,
+            file_path,
+            size_bytes,
+            already_existed: true,
+        });
+    }
+
+    let target_path = updates_dir.join(&asset_name);
+    let part_path = updates_dir.join(format!("{asset_name}.part"));
+    let _ = fs::remove_file(&part_path);
+
+    let fail_with = |err_msg: String, total_bytes: Option<u64>, downloaded_bytes: u64| {
+        let _ = fs::remove_file(&part_path);
+        emit_download_progress(
+            &app,
+            AppUpdateDownloadProgress {
+                version: clean_version.clone(),
+                asset_name: asset_name.clone(),
+                downloaded_bytes,
+                total_bytes,
+                status: "error",
+                file_path: None,
+                error: Some(err_msg.clone()),
+            },
+        );
+        err_msg
+    };
+
+    let current_version = app.package_info().version.to_string();
+    let redirect_policy = reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= 5 {
+            attempt.error("更新下载重定向次数过多")
+        } else if is_allowed_download_redirect_url(attempt.url()) {
+            attempt.follow()
+        } else {
+            attempt.error("更新下载跳转到了未受信任的域名")
+        }
+    });
+
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(300))
+        .redirect(redirect_policy)
+        .user_agent(format!("DesktopPet/{current_version}"))
+        .build()
+        .map_err(|err| fail_with(format!("初始化下载客户端失败: {err}"), request.expected_size, 0))?;
+
+    let mut response = client
+        .get(&download_url)
+        .send()
+        .await
+        .map_err(|err| {
+            fail_with(
+                format!("下载安装包网络请求失败: {}", err.without_url()),
+                request.expected_size,
+                0,
+            )
+        })?;
+
+    let status = response.status();
+    if !status.is_success() {
+        return Err(fail_with(
+            format!("下载安装包失败（HTTP {}）", status.as_u16()),
+            request.expected_size,
+            0,
+        ));
+    }
+
+    let content_length = response.content_length();
+    let total_bytes = content_length.or_else(|| request.expected_size.filter(|&s| s > 0));
+    if let Some(total) = total_bytes {
+        if total > MAX_UPDATE_DOWNLOAD_BYTES {
+            return Err(fail_with(
+                format!(
+                    "安装包体积超出 {} MB 上限，已中止下载",
+                    MAX_UPDATE_DOWNLOAD_BYTES / (1024 * 1024)
+                ),
+                Some(total),
+                0,
+            ));
+        }
+    }
+
+    let mut file = fs::File::create(&part_path)
+        .map_err(|err| fail_with(format!("创建临时安装包文件失败: {err}"), total_bytes, 0))?;
+
+    emit_download_progress(
+        &app,
+        AppUpdateDownloadProgress {
+            version: clean_version.clone(),
+            asset_name: asset_name.clone(),
+            downloaded_bytes: 0,
+            total_bytes,
+            status: "downloading",
+            file_path: None,
+            error: None,
+        },
+    );
+
+    let mut downloaded_bytes: u64 = 0;
+    let mut last_emit = Instant::now();
+
+    loop {
+        let chunk_opt = match response.chunk().await {
+            Ok(chunk) => chunk,
+            Err(err) => {
+                drop(file);
+                return Err(fail_with(
+                    format!("读取安装包数据流失败: {}", err.without_url()),
+                    total_bytes,
+                    downloaded_bytes,
+                ));
+            }
+        };
+        let Some(chunk) = chunk_opt else {
+            break;
+        };
+
+        let next_bytes = downloaded_bytes.saturating_add(chunk.len() as u64);
+        if next_bytes > MAX_UPDATE_DOWNLOAD_BYTES {
+            drop(file);
+            return Err(fail_with(
+                format!(
+                    "安装包体积超出 {} MB 上限，已中止下载",
+                    MAX_UPDATE_DOWNLOAD_BYTES / (1024 * 1024)
+                ),
+                total_bytes,
+                downloaded_bytes,
+            ));
+        }
+
+        if let Err(err) = file.write_all(&chunk) {
+            drop(file);
+            return Err(fail_with(
+                format!("写入安装包文件失败: {err}"),
+                total_bytes,
+                downloaded_bytes,
+            ));
+        }
+        downloaded_bytes = next_bytes;
+
+        if last_emit.elapsed() >= Duration::from_millis(120) {
+            last_emit = Instant::now();
+            emit_download_progress(
+                &app,
+                AppUpdateDownloadProgress {
+                    version: clean_version.clone(),
+                    asset_name: asset_name.clone(),
+                    downloaded_bytes,
+                    total_bytes,
+                    status: "downloading",
+                    file_path: None,
+                    error: None,
+                },
+            );
+        }
+    }
+
+    if let Err(err) = file.flush() {
+        drop(file);
+        return Err(fail_with(
+            format!("刷新安装包文件失败: {err}"),
+            total_bytes,
+            downloaded_bytes,
+        ));
+    }
+    drop(file);
+
+    if downloaded_bytes == 0 {
+        return Err(fail_with(
+            "下载的安装包文件为空，已取消保存".to_string(),
+            total_bytes,
+            0,
+        ));
+    }
+    if let Some(expected) = content_length.filter(|&s| s > 0) {
+        if downloaded_bytes != expected {
+            return Err(fail_with(
+                format!(
+                    "安装包下载不完整（预期 {expected} 字节，实际 {downloaded_bytes} 字节）"
+                ),
+                Some(expected),
+                downloaded_bytes,
+            ));
+        }
+    } else if let Some(expected) = request.expected_size.filter(|&s| s > 0) {
+        if downloaded_bytes != expected {
+            return Err(fail_with(
+                format!(
+                    "安装包校验失败（预期 {expected} 字节，实际 {downloaded_bytes} 字节）"
+                ),
+                Some(expected),
+                downloaded_bytes,
+            ));
+        }
+    }
+
+    if target_path.exists() {
+        let _ = fs::remove_file(&target_path);
+    }
+    fs::rename(&part_path, &target_path).map_err(|err| {
+        fail_with(
+            format!("保存安装包文件失败: {err}"),
+            total_bytes,
+            downloaded_bytes,
+        )
+    })?;
+
+    let file_path = target_path.to_string_lossy().into_owned();
+    emit_download_progress(
+        &app,
+        AppUpdateDownloadProgress {
+            version: clean_version.clone(),
+            asset_name: asset_name.clone(),
+            downloaded_bytes,
+            total_bytes: total_bytes.or(Some(downloaded_bytes)),
+            status: "completed",
+            file_path: Some(file_path.clone()),
+            error: None,
+        },
+    );
+
+    Ok(AppUpdateDownloadResult {
+        version: clean_version,
+        asset_name,
+        file_path,
+        size_bytes: downloaded_bytes,
+        already_existed: false,
+    })
+}
+
+/// 启动已下载的更新安装程序或打开所在目录（仅允许 `settings` 窗口调用）
+#[tauri::command]
+pub(crate) fn launch_downloaded_update(
+    asset_name: String,
+    reveal_only: bool,
+    window: WebviewWindow,
+    app: AppHandle,
+) -> Result<(), String> {
+    crate::ensure_window_label(&window, &["settings"])?;
+
+    let safe_name =
+        sanitize_asset_filename(&asset_name).ok_or_else(|| "安装包文件名不合法".to_string())?;
+    let updates_dir = resolve_updates_dir(&app)?;
+    let file_path = updates_dir.join(&safe_name);
+    let metadata = fs::metadata(&file_path)
+        .map_err(|_| "未找到已下载的安装包文件，请重新下载".to_string())?;
+    if !metadata.is_file() || metadata.len() == 0 {
+        return Err("已下载的安装包文件无效或已损坏，请重新下载".to_string());
+    }
+
+    if reveal_only || safe_name.to_ascii_lowercase().ends_with(".zip") {
+        std::process::Command::new("explorer")
+            .arg(format!("/select,{}", file_path.display()))
+            .spawn()
+            .map_err(|err| format!("打开安装包所在目录失败: {err}"))?;
+    } else {
+        std::process::Command::new(&file_path)
+            .spawn()
+            .map_err(|err| format!("启动更新安装程序失败: {err}"))?;
+    }
+
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
     use super::{
-        is_newer_version, parse_latest_release_payload, resolve_about_link_url,
-        sanitize_release_url, PROJECT_RELEASES_URL,
+        find_existing_downloaded_asset, is_allowed_download_redirect_url, is_newer_version,
+        parse_latest_release_payload, resolve_about_link_url, sanitize_asset_download_url,
+        sanitize_asset_filename, sanitize_release_url, select_preferred_update_asset,
+        GitHubReleaseAssetPayload, MAX_UPDATE_DOWNLOAD_BYTES, PROJECT_RELEASES_URL,
     };
     use crate::window_lifecycle::PROJECT_REPOSITORY_URL;
 
@@ -486,7 +1040,19 @@ mod tests {
             "tag_name": "v0.19.0",
             "name": "Desktop Pet v0.19.0",
             "html_url": "https://evil.example.com/phish",
-            "published_at": "2026-12-13T10:00:00Z"
+            "published_at": "2026-12-13T10:00:00Z",
+            "assets": [
+                {
+                    "name": "DesktopPet-0.19.0-win-x64.zip",
+                    "browser_download_url": "https://github.com/CYMR-1/Desktop_Pet/releases/download/v0.19.0/DesktopPet-0.19.0-win-x64.zip",
+                    "size": 25000000
+                },
+                {
+                    "name": "DesktopPet_0.19.0_x64-setup.exe",
+                    "browser_download_url": "https://github.com/CYMR-1/Desktop_Pet/releases/download/v0.19.0/DesktopPet_0.19.0_x64-setup.exe",
+                    "size": 33554432
+                }
+            ]
         }"#;
         let parsed = parse_latest_release_payload("0.18.0", json).expect("应成功解析发布响应");
         assert_eq!(parsed.current_version, "0.18.0");
@@ -495,5 +1061,148 @@ mod tests {
         assert_eq!(parsed.release_url, PROJECT_RELEASES_URL);
         assert_eq!(parsed.release_name.as_deref(), Some("Desktop Pet v0.19.0"));
         assert_eq!(parsed.published_at.as_deref(), Some("2026-12-13T10:00:00Z"));
+        assert_eq!(
+            parsed.asset_name.as_deref(),
+            Some("DesktopPet_0.19.0_x64-setup.exe")
+        );
+        assert_eq!(
+            parsed.download_url.as_deref(),
+            Some("https://github.com/CYMR-1/Desktop_Pet/releases/download/v0.19.0/DesktopPet_0.19.0_x64-setup.exe")
+        );
+        assert_eq!(parsed.asset_size, Some(33554432));
+        assert_eq!(parsed.downloaded_path, None);
+    }
+
+    #[test]
+    fn asset_filename_url_and_redirect_validation_enforce_allowlist() {
+        assert_eq!(
+            sanitize_asset_filename(" DesktopPet_0.19.0_x64-setup.exe "),
+            Some("DesktopPet_0.19.0_x64-setup.exe".to_string())
+        );
+        assert_eq!(
+            sanitize_asset_filename("DesktopPet-0.19.0-win-x64.zip"),
+            Some("DesktopPet-0.19.0-win-x64.zip".to_string())
+        );
+        assert_eq!(sanitize_asset_filename(""), None);
+        assert_eq!(sanitize_asset_filename("../evil.exe"), None);
+        assert_eq!(sanitize_asset_filename("dir/file.exe"), None);
+        assert_eq!(sanitize_asset_filename("installer.msi"), None);
+        assert_eq!(sanitize_asset_filename("bad name.exe"), None);
+
+        assert_eq!(
+            sanitize_asset_download_url(
+                "https://github.com/CYMR-1/Desktop_Pet/releases/download/v0.19.0/DesktopPet_0.19.0_x64-setup.exe"
+            ),
+            Some(
+                "https://github.com/CYMR-1/Desktop_Pet/releases/download/v0.19.0/DesktopPet_0.19.0_x64-setup.exe"
+                    .to_string()
+            )
+        );
+        assert_eq!(
+            sanitize_asset_download_url(
+                "http://github.com/CYMR-1/Desktop_Pet/releases/download/v0.19.0/a.exe"
+            ),
+            None
+        );
+        assert_eq!(
+            sanitize_asset_download_url(
+                "https://evil.example.com/CYMR-1/Desktop_Pet/releases/download/v0.19.0/a.exe"
+            ),
+            None
+        );
+        assert_eq!(
+            sanitize_asset_download_url("https://github.com/other/repo/releases/download/v1/a.exe"),
+            None
+        );
+
+        let allowed_redirects = [
+            "https://github.com/CYMR-1/Desktop_Pet/releases/download/v0.19.0/a.exe",
+            "https://objects.githubusercontent.com/github-production-release-asset/12345",
+            "https://release-assets.githubusercontent.com/asset.exe",
+        ];
+        for raw in allowed_redirects {
+            let parsed = reqwest::Url::parse(raw).expect("应能解析合法 URL");
+            assert!(is_allowed_download_redirect_url(&parsed), "应允许 {raw}");
+        }
+
+        let blocked_redirects = [
+            "http://objects.githubusercontent.com/asset.exe",
+            "https://evil.example.com/asset.exe",
+            "https://githubusercontent.com.evil.com/asset.exe",
+            "https://user:pass@github.com/asset.exe",
+        ];
+        for raw in blocked_redirects {
+            let parsed = reqwest::Url::parse(raw).expect("应能解析 URL");
+            assert!(!is_allowed_download_redirect_url(&parsed), "应拒绝 {raw}");
+        }
+    }
+
+    #[test]
+    fn select_preferred_update_asset_prioritizes_nsis_setup_and_filters_invalid() {
+        let assets = vec![
+            GitHubReleaseAssetPayload {
+                name: Some("DesktopPet_0.19.0_x64-setup.exe".to_string()),
+                browser_download_url: Some("https://evil.example.com/phish.exe".to_string()),
+                size: Some(1024),
+            },
+            GitHubReleaseAssetPayload {
+                name: Some("DesktopPet-0.19.0-win-x64.zip".to_string()),
+                browser_download_url: Some(
+                    "https://github.com/CYMR-1/Desktop_Pet/releases/download/v0.19.0/DesktopPet-0.19.0-win-x64.zip"
+                        .to_string(),
+                ),
+                size: Some(2048),
+            },
+            GitHubReleaseAssetPayload {
+                name: Some("DesktopPet_0.19.0_x64-setup.exe".to_string()),
+                browser_download_url: Some(
+                    "https://github.com/CYMR-1/Desktop_Pet/releases/download/v0.19.0/DesktopPet_0.19.0_x64-setup.exe"
+                        .to_string(),
+                ),
+                size: Some(MAX_UPDATE_DOWNLOAD_BYTES + 1),
+            },
+            GitHubReleaseAssetPayload {
+                name: Some("DesktopPet.exe".to_string()),
+                browser_download_url: Some(
+                    "https://github.com/CYMR-1/Desktop_Pet/releases/download/v0.19.0/DesktopPet.exe"
+                        .to_string(),
+                ),
+                size: Some(4096),
+            },
+        ];
+
+        let selected = select_preferred_update_asset(&assets).expect("应选出有效产物");
+        assert_eq!(selected.1, "DesktopPet.exe");
+        assert_eq!(selected.2, Some(4096));
+    }
+
+    #[test]
+    fn find_existing_downloaded_asset_checks_existence_and_expected_size() {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("系统时间异常")
+            .as_nanos();
+        let temp_dir = std::env::temp_dir().join(format!("dp-update-test-{unique}"));
+        fs::create_dir_all(&temp_dir).expect("创建临时更新目录失败");
+
+        let file_name = "DesktopPet_0.19.0_x64-setup.exe";
+        let file_path = temp_dir.join(file_name);
+        fs::write(&file_path, b"123456").expect("写入测试文件失败");
+
+        assert_eq!(
+            find_existing_downloaded_asset(&temp_dir, file_name, Some(6)),
+            Some(file_path.clone())
+        );
+        assert_eq!(
+            find_existing_downloaded_asset(&temp_dir, file_name, None),
+            Some(file_path.clone())
+        );
+        assert_eq!(find_existing_downloaded_asset(&temp_dir, file_name, Some(10)), None);
+        assert_eq!(find_existing_downloaded_asset(&temp_dir, "../escape.exe", None), None);
+
+        fs::write(&file_path, b"").expect("清空测试文件失败");
+        assert_eq!(find_existing_downloaded_asset(&temp_dir, file_name, None), None);
+
+        let _ = fs::remove_dir_all(&temp_dir);
     }
 }

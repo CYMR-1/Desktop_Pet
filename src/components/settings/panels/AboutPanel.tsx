@@ -1,13 +1,23 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { RECENT_CHANGELOG_RELEASES } from "../../../core/aboutChangelog";
-import type { AboutLinkTarget, AppUpdateCheckResult } from "../../../core/types";
-import { checkAppUpdate, openAboutLink } from "../../../core/windowController";
+import type {
+  AboutLinkTarget,
+  AppUpdateCheckResult,
+  AppUpdateDownloadProgress,
+} from "../../../core/types";
+import {
+  checkAppUpdate,
+  downloadAppUpdate,
+  launchDownloadedUpdate,
+  listenUpdateDownloadProgress,
+  openAboutLink,
+} from "../../../core/windowController";
 import { SettingSwitch } from "../primitives";
 import { useSettingsActions, useSettingsState } from "../store/SettingsContext";
 
 const STAR_BANNER_DISMISSED_KEY = "desktop-pet.about.star-banner-dismissed";
-const AUTO_CHECK_HELP_TEXT =
-  "打开关于页时自动查询 GitHub 最新版本（仅提示，不自动下载安装）";
+const AUTO_DOWNLOAD_HELP_TEXT =
+  "打开关于页发现新版本时自动下载安装包到本地（不自动强制安装）";
 
 let hasAutoCheckedUpdatesThisSession = false;
 
@@ -60,6 +70,16 @@ function formatReleaseDate(publishedAt: string | null): string | null {
   const month = String(date.getMonth() + 1).padStart(2, "0");
   const day = String(date.getDate()).padStart(2, "0");
   return `${year}-${month}-${day}`;
+}
+
+function formatAssetSize(bytes: number | null | undefined): string | null {
+  if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes <= 0) {
+    return null;
+  }
+  if (bytes < 1024 * 1024) {
+    return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  }
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 function getChangelogSectionToneClass(heading: string): string {
@@ -223,6 +243,11 @@ export function AboutPanel({ highlightedSettingId = null }: AboutPanelProps) {
   const [checking, setChecking] = useState(false);
   const [updateResult, setUpdateResult] = useState<AppUpdateCheckResult | null>(null);
   const [checkError, setCheckError] = useState<string | null>(null);
+  const [downloading, setDownloading] = useState(false);
+  const [downloadProgress, setDownloadProgress] = useState<AppUpdateDownloadProgress | null>(null);
+  const [downloadedPath, setDownloadedPath] = useState<string | null>(null);
+  const [downloadedAssetName, setDownloadedAssetName] = useState<string | null>(null);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
   const [starDismissed, setStarDismissed] = useState<boolean>(() =>
     readStarBannerDismissed()
   );
@@ -230,6 +255,9 @@ export function AboutPanel({ highlightedSettingId = null }: AboutPanelProps) {
 
   const mountedRef = useRef(true);
   const inFlightCheckRef = useRef(false);
+  const inFlightDownloadRef = useRef(false);
+  const autoDownloadEnabledRef = useRef(settings.autoDownloadUpdates);
+  autoDownloadEnabledRef.current = settings.autoDownloadUpdates;
   const recentBtnRef = useRef<HTMLButtonElement | null>(null);
   const modalCloseBtnRef = useRef<HTMLButtonElement | null>(null);
   const wasChangelogOpenRef = useRef(false);
@@ -244,52 +272,183 @@ export function AboutPanel({ highlightedSettingId = null }: AboutPanelProps) {
     };
   }, []);
 
-  const runUpdateCheck = useCallback(async (options?: { silent?: boolean }) => {
-    const silent = Boolean(options?.silent);
-    if (inFlightCheckRef.current) {
-      return;
-    }
-    inFlightCheckRef.current = true;
-    setChecking(true);
-    if (!silent) {
-      setCheckError(null);
-    }
-    try {
-      const result = await checkAppUpdate();
-      if (!mountedRef.current) {
+  useEffect(() => {
+    let active = true;
+    let unlisten: (() => void) | null = null;
+    void listenUpdateDownloadProgress((progress) => {
+      if (!active || !mountedRef.current) {
         return;
       }
-      if (!silent || result.hasUpdate) {
-        setUpdateResult(result);
+      setDownloadProgress(progress);
+      if (progress.status === "completed" && progress.filePath) {
+        setDownloading(false);
+        setDownloadedPath(progress.filePath);
+        setDownloadedAssetName(progress.assetName);
+        setDownloadError(null);
+      } else if (progress.status === "error" && progress.error) {
+        setDownloading(false);
+        setDownloadError(progress.error);
+      }
+    }).then((fn) => {
+      if (!active) {
+        fn();
+        return;
+      }
+      unlisten = fn;
+    });
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, []);
+
+  const handleOpenLink = useCallback(
+    async (target: AboutLinkTarget) => {
+      try {
+        await openAboutLink(target);
+      } catch (error: unknown) {
+        const reason = error instanceof Error ? error.message : String(error);
+        showToast(reason || "打开链接失败");
+      }
+    },
+    [showToast]
+  );
+
+  const runDownloadUpdate = useCallback(
+    async (target: AppUpdateCheckResult) => {
+      if (!target.downloadUrl || !target.assetName) {
+        await handleOpenLink("releases");
+        return;
+      }
+      if (inFlightDownloadRef.current) {
+        return;
+      }
+      inFlightDownloadRef.current = true;
+      setDownloading(true);
+      setDownloadError(null);
+      setDownloadProgress({
+        version: target.latestVersion,
+        assetName: target.assetName,
+        downloadedBytes: 0,
+        totalBytes: target.assetSize ?? null,
+        status: "downloading",
+        filePath: null,
+        error: null,
+      });
+
+      try {
+        const res = await downloadAppUpdate(
+          {
+            version: target.latestVersion,
+            downloadUrl: target.downloadUrl,
+            assetName: target.assetName,
+            expectedSize: target.assetSize ?? null,
+          },
+          (progress) => {
+            if (mountedRef.current) {
+              setDownloadProgress(progress);
+            }
+          }
+        );
+        if (!mountedRef.current) {
+          return;
+        }
+        setDownloadedPath(res.filePath);
+        setDownloadedAssetName(res.assetName);
+        setDownloadError(null);
+        setDownloadProgress({
+          version: res.version,
+          assetName: res.assetName,
+          downloadedBytes: res.sizeBytes,
+          totalBytes: res.sizeBytes,
+          status: "completed",
+          filePath: res.filePath,
+          error: null,
+        });
+        showToast(res.alreadyExisted ? "新版本安装包已就绪" : "新版本安装包下载完成");
+      } catch (error: unknown) {
+        if (!mountedRef.current) {
+          return;
+        }
+        const reason = error instanceof Error ? error.message : String(error);
+        setDownloadError(reason || "下载更新失败，请重试或前往 Releases 下载");
+      } finally {
+        inFlightDownloadRef.current = false;
+        if (mountedRef.current) {
+          setDownloading(false);
+        }
+      }
+    },
+    [handleOpenLink, showToast]
+  );
+
+  const runUpdateCheck = useCallback(
+    async (options?: { silent?: boolean }) => {
+      const silent = Boolean(options?.silent);
+      if (inFlightCheckRef.current) {
+        return;
+      }
+      inFlightCheckRef.current = true;
+      setChecking(true);
+      if (!silent) {
         setCheckError(null);
       }
-    } catch (error: unknown) {
-      if (!mountedRef.current || silent) {
-        return;
+      try {
+        const result = await checkAppUpdate();
+        if (!mountedRef.current) {
+          return;
+        }
+        if (!silent || result.hasUpdate) {
+          setUpdateResult(result);
+          setCheckError(null);
+          setDownloadError(null);
+          setDownloadProgress(null);
+          if (result.hasUpdate && result.downloadedPath && result.assetName) {
+            setDownloadedPath(result.downloadedPath);
+            setDownloadedAssetName(result.assetName);
+          } else {
+            setDownloadedPath(null);
+            setDownloadedAssetName(null);
+          }
+        }
+        if (
+          result.hasUpdate &&
+          autoDownloadEnabledRef.current &&
+          !result.downloadedPath &&
+          result.downloadUrl &&
+          result.assetName
+        ) {
+          void runDownloadUpdate(result);
+        }
+      } catch (error: unknown) {
+        if (!mountedRef.current || silent) {
+          return;
+        }
+        const reason = error instanceof Error ? error.message : String(error);
+        setUpdateResult(null);
+        setCheckError(reason || "检查更新失败，请稍后重试或前往 Releases 查看");
+      } finally {
+        inFlightCheckRef.current = false;
+        if (mountedRef.current) {
+          setChecking(false);
+        }
       }
-      const reason = error instanceof Error ? error.message : String(error);
-      setUpdateResult(null);
-      setCheckError(reason || "检查更新失败，请稍后重试或前往 Releases 查看");
-    } finally {
-      inFlightCheckRef.current = false;
-      if (mountedRef.current) {
-        setChecking(false);
-      }
-    }
-  }, []);
+    },
+    [runDownloadUpdate]
+  );
 
   useEffect(() => {
     if (
       !initialized ||
       isPreviewMode ||
-      !settings.autoCheckUpdates ||
+      !settings.autoDownloadUpdates ||
       hasAutoCheckedUpdatesThisSession
     ) {
       return;
     }
     hasAutoCheckedUpdatesThisSession = true;
     void runUpdateCheck({ silent: true });
-  }, [initialized, isPreviewMode, settings.autoCheckUpdates, runUpdateCheck]);
+  }, [initialized, isPreviewMode, settings.autoDownloadUpdates, runUpdateCheck]);
 
   useEffect(() => {
     if (!changelogOpen) {
@@ -317,12 +476,15 @@ export function AboutPanel({ highlightedSettingId = null }: AboutPanelProps) {
     };
   }, [changelogOpen]);
 
-  const handleOpenLink = async (target: AboutLinkTarget) => {
+  const handleLaunchDownloaded = async (revealOnly: boolean) => {
+    if (!downloadedAssetName) {
+      return;
+    }
     try {
-      await openAboutLink(target);
+      await launchDownloadedUpdate(downloadedAssetName, revealOnly);
     } catch (error: unknown) {
       const reason = error instanceof Error ? error.message : String(error);
-      showToast(reason || "打开链接失败");
+      showToast(reason || "启动更新程序失败");
     }
   };
 
@@ -334,9 +496,22 @@ export function AboutPanel({ highlightedSettingId = null }: AboutPanelProps) {
   const formattedReleaseDate = updateResult
     ? formatReleaseDate(updateResult.publishedAt)
     : null;
+  const formattedAssetSize = updateResult ? formatAssetSize(updateResult.assetSize) : null;
 
   const isPreviewNotice = Boolean(
     updateResult && !updateResult.hasUpdate && (updateResult.previewMode || isPreviewMode)
+  );
+  const downloadPercent =
+    downloadProgress &&
+    downloadProgress.totalBytes &&
+    downloadProgress.totalBytes > 0
+      ? Math.min(
+          100,
+          Math.round((downloadProgress.downloadedBytes / downloadProgress.totalBytes) * 100)
+        )
+      : null;
+  const isDownloadedZip = Boolean(
+    downloadedAssetName && downloadedAssetName.toLowerCase().endsWith(".zip")
   );
 
   return (
@@ -393,16 +568,20 @@ export function AboutPanel({ highlightedSettingId = null }: AboutPanelProps) {
 
           {checkError !== null ? (
             <div className="about-update-notice is-error" role="status" aria-live="polite">
-              <span className="about-update-notice-main">{checkError}</span>
-              <button
-                type="button"
-                className="settings-btn settings-btn-compact"
-                onClick={() => {
-                  void handleOpenLink("releases");
-                }}
-              >
-                查看 Releases
-              </button>
+              <div className="about-update-notice-top">
+                <span className="about-update-notice-main">{checkError}</span>
+                <div className="about-update-actions">
+                  <button
+                    type="button"
+                    className="settings-btn settings-btn-compact"
+                    onClick={() => {
+                      void handleOpenLink("releases");
+                    }}
+                  >
+                    查看 Releases
+                  </button>
+                </div>
+              </div>
             </div>
           ) : updateResult !== null ? (
             <div
@@ -416,73 +595,210 @@ export function AboutPanel({ highlightedSettingId = null }: AboutPanelProps) {
               role="status"
               aria-live="polite"
             >
-              <span className="about-update-notice-main">
-                {updateResult.hasUpdate ? (
-                  <>
-                    <span>发现新版本 {formatVersionLabel(updateResult.latestVersion)}</span>
-                    {formattedReleaseDate && (
-                      <span
-                        className="about-update-date"
-                        title={`发布于 ${formattedReleaseDate}`}
-                      >
-                        发布于 {formattedReleaseDate}
-                      </span>
-                    )}
-                  </>
-                ) : isPreviewNotice ? (
-                  <span>当前为浏览器预览模式（v{appVersion}）</span>
-                ) : (
-                  <span>当前已是最新版本</span>
-                )}
-              </span>
+              <div className="about-update-notice-top">
+                <span className="about-update-notice-main">
+                  {updateResult.hasUpdate ? (
+                    <>
+                      <span>发现新版本 {formatVersionLabel(updateResult.latestVersion)}</span>
+                      {formattedReleaseDate && (
+                        <span
+                          className="about-update-date"
+                          title={`发布于 ${formattedReleaseDate}`}
+                        >
+                          发布于 {formattedReleaseDate}
+                        </span>
+                      )}
+                      {formattedAssetSize && (
+                        <span className="about-update-size" title={`安装包大小 ${formattedAssetSize}`}>
+                          {formattedAssetSize}
+                        </span>
+                      )}
+                    </>
+                  ) : isPreviewNotice ? (
+                    <span>当前为浏览器预览模式（v{appVersion}）</span>
+                  ) : (
+                    <span>当前已是最新版本</span>
+                  )}
+                </span>
 
-              {updateResult.hasUpdate && (
-                <button
-                  type="button"
-                  className="settings-btn settings-btn-primary settings-btn-compact"
-                  onClick={() => {
-                    void handleOpenLink("releases");
-                  }}
-                >
-                  前往下载
-                </button>
+                {updateResult.hasUpdate && (
+                  <div className="about-update-actions">
+                    {downloadedPath && downloadedAssetName ? (
+                      <>
+                        {isDownloadedZip ? (
+                          <button
+                            type="button"
+                            className="settings-btn settings-btn-primary settings-btn-compact"
+                            data-setting-id="about-install-update"
+                            onClick={() => {
+                              void handleLaunchDownloaded(true);
+                            }}
+                          >
+                            打开所在目录
+                          </button>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              className="settings-btn settings-btn-primary settings-btn-compact"
+                              data-setting-id="about-install-update"
+                              onClick={() => {
+                                void handleLaunchDownloaded(false);
+                              }}
+                            >
+                              立即安装
+                            </button>
+                            <button
+                              type="button"
+                              className="settings-btn settings-btn-compact"
+                              onClick={() => {
+                                void handleLaunchDownloaded(true);
+                              }}
+                            >
+                              打开目录
+                            </button>
+                          </>
+                        )}
+                      </>
+                    ) : downloading ? (
+                      <button
+                        type="button"
+                        className="settings-btn settings-btn-primary settings-btn-compact"
+                        data-setting-id="about-download-update"
+                        disabled
+                      >
+                        {downloadPercent !== null ? `下载中 ${downloadPercent}%` : "下载中…"}
+                      </button>
+                    ) : updateResult.downloadUrl && updateResult.assetName ? (
+                      <>
+                        <button
+                          type="button"
+                          className="settings-btn settings-btn-primary settings-btn-compact"
+                          data-setting-id="about-download-update"
+                          onClick={() => {
+                            void runDownloadUpdate(updateResult);
+                          }}
+                        >
+                          <svg
+                            className="about-btn-icon"
+                            viewBox="0 0 16 16"
+                            fill="none"
+                            aria-hidden="true"
+                          >
+                            <path
+                              d="M8 2.25v7.5m0 0 2.75-2.75M8 9.75 5.25 7M3 11.75v1a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-1"
+                              stroke="currentColor"
+                              strokeWidth="1.5"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            />
+                          </svg>
+                          <span>{downloadError ? "重试下载" : "下载更新"}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="settings-btn settings-btn-compact"
+                          onClick={() => {
+                            void handleOpenLink("releases");
+                          }}
+                        >
+                          Releases
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        className="settings-btn settings-btn-primary settings-btn-compact"
+                        data-setting-id="about-download-update"
+                        onClick={() => {
+                          void handleOpenLink("releases");
+                        }}
+                      >
+                        前往下载
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {updateResult.hasUpdate && downloading && (
+                <div className="about-download-progress">
+                  <div className="about-download-progress-track" aria-hidden="true">
+                    <div
+                      className={`about-download-progress-fill ${
+                        downloadPercent === null ? "is-indeterminate" : ""
+                      }`}
+                      style={downloadPercent !== null ? { width: `${downloadPercent}%` } : undefined}
+                    />
+                  </div>
+                  <div className="about-download-progress-meta">
+                    <span>{updateResult.assetName}</span>
+                    <span>
+                      {downloadPercent !== null
+                        ? `${downloadPercent}% · ${formatAssetSize(downloadProgress?.downloadedBytes) ?? "0 KB"} / ${formatAssetSize(downloadProgress?.totalBytes) ?? ""}`
+                        : formatAssetSize(downloadProgress?.downloadedBytes) ?? "正在连接…"}
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {updateResult.hasUpdate && !downloading && downloadedPath && downloadedAssetName && (
+                <div className="about-download-done" title={downloadedPath}>
+                  已下载完成：{downloadedAssetName}
+                </div>
+              )}
+
+              {updateResult.hasUpdate && !downloading && downloadError && (
+                <div className="about-download-error">{downloadError}</div>
               )}
             </div>
           ) : null}
         </div>
 
-        {/* Band 2：自动检查更新开关 */}
+        {/* Band 2：自动下载更新开关 */}
         <div
           className="about-update-row"
-          data-setting-id="about-auto-check-updates"
+          data-setting-id="about-auto-download-updates"
           data-setting-highlight={
-            highlightedSettingId === "about-auto-check-updates" ? "true" : undefined
+            highlightedSettingId === "about-auto-download-updates" ? "true" : undefined
           }
         >
           <div className="about-update-label-wrap">
-            <span className="about-update-label" title="自动检查更新">
-              自动检查更新
+            <span className="about-update-label" title="自动下载更新">
+              自动下载更新
             </span>
             <span className="about-help-wrap">
               <button
                 type="button"
                 className="about-help-tip"
-                aria-label="自动检查更新说明"
+                aria-label="自动下载更新说明"
                 aria-describedby={helpTooltipId}
-                title={AUTO_CHECK_HELP_TEXT}
+                title={AUTO_DOWNLOAD_HELP_TEXT}
               >
                 ?
               </button>
               <span id={helpTooltipId} role="tooltip" className="about-help-tooltip">
-                {AUTO_CHECK_HELP_TEXT}
+                {AUTO_DOWNLOAD_HELP_TEXT}
               </span>
             </span>
           </div>
 
           <SettingSwitch
-            label="自动检查更新"
-            checked={settings.autoCheckUpdates}
-            onChange={(next) => updateSettings({ autoCheckUpdates: next })}
+            label="自动下载更新"
+            checked={settings.autoDownloadUpdates}
+            onChange={(next) => {
+              updateSettings({ autoDownloadUpdates: next });
+              if (
+                next &&
+                updateResult?.hasUpdate &&
+                !downloadedPath &&
+                !downloading &&
+                updateResult.downloadUrl &&
+                updateResult.assetName
+              ) {
+                void runDownloadUpdate(updateResult);
+              }
+            }}
           />
         </div>
 
