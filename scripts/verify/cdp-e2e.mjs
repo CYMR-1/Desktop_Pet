@@ -364,6 +364,60 @@ async function scenarioSettingsPreview(cdp, sessionId) {
     JSON.stringify(lightThemeState)
   );
 
+  // 浅色主题下悬停「退出程序」(.settings-btn-danger-solid) 仍保持红底白字高对比度
+  await clickSettingsNavBySection(cdp, sessionId, "general");
+  const dangerCenter = await waitFor(
+    cdp,
+    sessionId,
+    `(() => {
+      const btn = document.querySelector('[data-setting-id="exit-app"] .settings-btn-danger-solid');
+      if (!btn) return null;
+      btn.scrollIntoView({ block: 'center' });
+      const rect = btn.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return null;
+      return { x: Math.round(rect.left + rect.width / 2), y: Math.round(rect.top + rect.height / 2) };
+    })()`,
+    5_000,
+    "定位退出程序危险实心按钮"
+  );
+  await cdp.send(
+    "Input.dispatchMouseEvent",
+    { type: "mouseMoved", x: dangerCenter.x, y: dangerCenter.y },
+    sessionId
+  );
+  await new Promise((r) => setTimeout(r, 250));
+  const dangerHoverStyle = await evaluate(
+    cdp,
+    sessionId,
+    `(() => {
+      const btn = document.querySelector('[data-setting-id="exit-app"] .settings-btn-danger-solid');
+      if (!btn) return null;
+      const cs = getComputedStyle(btn);
+      const match = cs.backgroundColor.match(/rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)/);
+      return {
+        hovered: btn.matches(':hover'),
+        backgroundColor: cs.backgroundColor,
+        color: cs.color,
+        rgb: match ? [Number(match[1]), Number(match[2]), Number(match[3])] : null,
+      };
+    })()`
+  );
+  await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 0, y: 0 }, sessionId);
+  check(
+    "浅色主题下悬停实心危险按钮保持红底白字高对比度",
+    Boolean(
+      dangerHoverStyle &&
+        dangerHoverStyle.hovered &&
+        dangerHoverStyle.rgb &&
+        dangerHoverStyle.rgb[0] > 150 &&
+        dangerHoverStyle.rgb[1] < 80 &&
+        dangerHoverStyle.rgb[2] < 80 &&
+        dangerHoverStyle.color === "rgb(255, 255, 255)"
+    ),
+    JSON.stringify(dangerHoverStyle)
+  );
+  await clickSettingsNavBySection(cdp, sessionId, "appearance");
+
   await evaluate(
     cdp,
     sessionId,

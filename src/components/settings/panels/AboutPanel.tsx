@@ -739,10 +739,10 @@ export function AboutPanel({ highlightedSettingId = null }: AboutPanelProps) {
                 type="button"
                 className="settings-btn settings-btn-compact"
                 onClick={() => {
-                  void handleOpenLink("changelog");
+                  void handleOpenLink("releases");
                 }}
               >
-                在 GitHub 查看完整日志
+                在 GitHub 查看全部发布
               </button>
             </div>
           </div>

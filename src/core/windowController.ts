@@ -670,13 +670,15 @@ export async function setAutoWalkEnabled(enabled: boolean): Promise<void> {
 /** 项目 GitHub 开源仓库地址 */
 export const PROJECT_REPOSITORY_URL = "https://github.com/CYMR-1/Desktop_Pet";
 
+const PREVIEW_APP_VERSION = "0.18.0";
+
 /** 关于页允许打开的固定外部链接地址映射 */
 export const ABOUT_LINK_URLS: Record<AboutLinkTarget, string> = {
   homepage: PROJECT_REPOSITORY_URL,
   repository: PROJECT_REPOSITORY_URL,
   star: PROJECT_REPOSITORY_URL,
   releases: `${PROJECT_REPOSITORY_URL}/releases`,
-  changelog: `${PROJECT_REPOSITORY_URL}/blob/main/CHANGELOG.md`,
+  changelog: `${PROJECT_REPOSITORY_URL}/releases/tag/v${PREVIEW_APP_VERSION}`,
   guide: `${PROJECT_REPOSITORY_URL}#readme`,
   issues: `${PROJECT_REPOSITORY_URL}/issues`,
 };
@@ -710,8 +712,6 @@ export async function openAboutLink(target: AboutLinkTarget): Promise<void> {
   }
   await invoke("open_about_link", { target });
 }
-
-const PREVIEW_APP_VERSION = "0.18.0";
 
 /** 检查 GitHub Releases 最新正式版本（浏览器预览模式返回模拟无更新结果） */
 export async function checkAppUpdate(): Promise<AppUpdateCheckResult> {

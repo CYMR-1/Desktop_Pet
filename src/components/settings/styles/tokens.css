@@ -32,6 +32,7 @@ html[data-window="settings"] {
   --switch-thumb-unchecked: #dce2ee;
 
   --danger: #e5636d;
+  --danger-hover: #d44d58;
   --danger-soft: rgba(229, 99, 109, 0.14);
   --danger-border: rgba(229, 99, 109, 0.44);
   --danger-text: #ff9ba3;
@@ -158,6 +159,7 @@ html[data-window="settings"][data-theme="light"] {
   --switch-thumb-unchecked: #ffffff;
 
   --danger: #cf3441;
+  --danger-hover: #b82834;
   --danger-soft: rgba(207, 52, 65, 0.1);
   --danger-border: rgba(207, 52, 65, 0.34);
   --danger-text: #b42330;

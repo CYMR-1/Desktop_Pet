@@ -479,6 +479,7 @@ html[data-window="settings"] {
       &:hover:not(:disabled) {
         background: var(--accent-hover);
         border-color: var(--accent-hover);
+        color: var(--accent-contrast);
       }
     }
 
@@ -502,17 +503,20 @@ html[data-window="settings"] {
       &:hover:not(:disabled) {
         background: color-mix(in srgb, var(--danger) 22%, transparent);
         border-color: var(--danger);
+        color: var(--danger-text);
       }
     }
 
     &.settings-btn-danger-solid {
       background: var(--danger);
       border-color: var(--danger);
-      color: #ffffff;
+      color: var(--danger-contrast);
       font-weight: 600;
 
       &:hover:not(:disabled) {
-        filter: brightness(1.08);
+        background: var(--danger-hover);
+        border-color: var(--danger-hover);
+        color: var(--danger-contrast);
       }
     }
 

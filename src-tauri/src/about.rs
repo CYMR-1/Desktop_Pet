@@ -9,32 +9,45 @@ const GITHUB_LATEST_RELEASE_API_URL: &str =
 const MAX_RELEASE_RESPONSE_BYTES: usize = 256 * 1024;
 
 const PROJECT_RELEASES_URL: &str = "https://github.com/CYMR-1/Desktop_Pet/releases";
-const PROJECT_CHANGELOG_URL: &str = "https://github.com/CYMR-1/Desktop_Pet/blob/main/CHANGELOG.md";
 const PROJECT_GUIDE_URL: &str = "https://github.com/CYMR-1/Desktop_Pet#readme";
 const PROJECT_ISSUES_URL: &str = "https://github.com/CYMR-1/Desktop_Pet/issues";
 const ALLOWED_RELEASE_URL_PREFIX: &str = "https://github.com/CYMR-1/Desktop_Pet/";
 
 /// 关于页允许打开的固定白名单外部链接映射
-pub(crate) fn resolve_about_link_url(target: &str) -> Result<&'static str, String> {
+pub(crate) fn resolve_about_link_url(target: &str, current_version: &str) -> Result<String, String> {
     match target {
         "homepage" | "repository" | "star" => {
-            Ok(crate::window_lifecycle::PROJECT_REPOSITORY_URL)
+            Ok(crate::window_lifecycle::PROJECT_REPOSITORY_URL.to_string())
         }
-        "releases" => Ok(PROJECT_RELEASES_URL),
-        "changelog" => Ok(PROJECT_CHANGELOG_URL),
-        "guide" => Ok(PROJECT_GUIDE_URL),
-        "issues" => Ok(PROJECT_ISSUES_URL),
+        "releases" => Ok(PROJECT_RELEASES_URL.to_string()),
+        "changelog" => {
+            if parse_semver(current_version).is_some() {
+                Ok(format!(
+                    "{PROJECT_RELEASES_URL}/tag/v{}",
+                    strip_version_prefix(current_version)
+                ))
+            } else {
+                Ok(PROJECT_RELEASES_URL.to_string())
+            }
+        }
+        "guide" => Ok(PROJECT_GUIDE_URL.to_string()),
+        "issues" => Ok(PROJECT_ISSUES_URL.to_string()),
         _ => Err(format!("不支持的外部链接目标: {target}")),
     }
 }
 
 /// 在系统默认浏览器中安全打开关于页白名单外部链接（仅允许 `settings` 窗口调用）
 #[tauri::command]
-pub(crate) fn open_about_link(target: String, window: WebviewWindow) -> Result<(), String> {
+pub(crate) fn open_about_link(
+    target: String,
+    window: WebviewWindow,
+    app: AppHandle,
+) -> Result<(), String> {
     crate::ensure_window_label(&window, &["settings"])?;
-    let url = resolve_about_link_url(target.trim())?;
+    let current_version = app.package_info().version.to_string();
+    let url = resolve_about_link_url(target.trim(), &current_version)?;
     std::process::Command::new("explorer")
-        .arg(url)
+        .arg(&url)
         .spawn()
         .map_err(|err| format!("打开外部链接失败: {err}"))?;
     Ok(())
@@ -347,40 +360,55 @@ mod tests {
     #[test]
     fn resolve_about_link_url_enforces_closed_allowlist() {
         assert_eq!(
-            resolve_about_link_url("homepage"),
-            Ok(PROJECT_REPOSITORY_URL)
+            resolve_about_link_url("homepage", "0.18.0"),
+            Ok(PROJECT_REPOSITORY_URL.to_string())
         );
         assert_eq!(
-            resolve_about_link_url("repository"),
-            Ok(PROJECT_REPOSITORY_URL)
-        );
-        assert_eq!(resolve_about_link_url("star"), Ok(PROJECT_REPOSITORY_URL));
-        assert_eq!(
-            resolve_about_link_url("releases"),
-            Ok("https://github.com/CYMR-1/Desktop_Pet/releases")
+            resolve_about_link_url("repository", "0.18.0"),
+            Ok(PROJECT_REPOSITORY_URL.to_string())
         );
         assert_eq!(
-            resolve_about_link_url("changelog"),
-            Ok("https://github.com/CYMR-1/Desktop_Pet/blob/main/CHANGELOG.md")
+            resolve_about_link_url("star", "0.18.0"),
+            Ok(PROJECT_REPOSITORY_URL.to_string())
         );
         assert_eq!(
-            resolve_about_link_url("guide"),
-            Ok("https://github.com/CYMR-1/Desktop_Pet#readme")
+            resolve_about_link_url("releases", "0.18.0"),
+            Ok("https://github.com/CYMR-1/Desktop_Pet/releases".to_string())
         );
         assert_eq!(
-            resolve_about_link_url("issues"),
-            Ok("https://github.com/CYMR-1/Desktop_Pet/issues")
+            resolve_about_link_url("changelog", "0.17.1"),
+            Ok("https://github.com/CYMR-1/Desktop_Pet/releases/tag/v0.17.1".to_string())
+        );
+        assert_eq!(
+            resolve_about_link_url("changelog", "v0.18.0"),
+            Ok("https://github.com/CYMR-1/Desktop_Pet/releases/tag/v0.18.0".to_string())
+        );
+        assert_eq!(
+            resolve_about_link_url("changelog", ""),
+            Ok(PROJECT_RELEASES_URL.to_string())
+        );
+        assert_eq!(
+            resolve_about_link_url("changelog", "invalid"),
+            Ok(PROJECT_RELEASES_URL.to_string())
+        );
+        assert_eq!(
+            resolve_about_link_url("guide", "0.18.0"),
+            Ok("https://github.com/CYMR-1/Desktop_Pet#readme".to_string())
+        );
+        assert_eq!(
+            resolve_about_link_url("issues", "0.18.0"),
+            Ok("https://github.com/CYMR-1/Desktop_Pet/issues".to_string())
         );
 
         for target in ["homepage", "repository", "star", "releases", "changelog", "guide", "issues"] {
-            let resolved = resolve_about_link_url(target).expect("白名单目标应成功解析");
+            let resolved = resolve_about_link_url(target, "0.18.0").expect("白名单目标应成功解析");
             assert!(resolved.starts_with(PROJECT_REPOSITORY_URL));
         }
 
-        assert!(resolve_about_link_url("").is_err());
-        assert!(resolve_about_link_url("unknown").is_err());
-        assert!(resolve_about_link_url("https://evil.example.com").is_err());
-        assert!(resolve_about_link_url("releases ").is_err());
+        assert!(resolve_about_link_url("", "0.18.0").is_err());
+        assert!(resolve_about_link_url("unknown", "0.18.0").is_err());
+        assert!(resolve_about_link_url("https://evil.example.com", "0.18.0").is_err());
+        assert!(resolve_about_link_url("releases ", "0.18.0").is_err());
     }
 
     #[test]
