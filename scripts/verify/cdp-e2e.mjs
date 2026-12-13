@@ -1039,8 +1039,8 @@ async function scenarioSettingsPreview(cdp, sessionId) {
     JSON.stringify(updateNotice)
   );
 
-  // 模拟检查出新版本 v0.19.0：展示「下载更新」按钮，点击完成模拟下载并展示「立即安装」与「打开目录」
-  await evaluate(cdp, sessionId, `localStorage.setItem('desktop-pet.preview-mock-update', '0.19.0')`);
+  // 模拟检查出新版本 v9.9.9：展示「下载更新」按钮，点击完成模拟下载并展示「立即安装」与「打开目录」
+  await evaluate(cdp, sessionId, `localStorage.setItem('desktop-pet.preview-mock-update', '9.9.9')`);
   await evaluate(cdp, sessionId, `document.querySelector('[data-setting-id="about-check-update"]')?.click()`);
   const mockHasUpdate = await waitFor(
     cdp,
@@ -1051,7 +1051,7 @@ async function scenarioSettingsPreview(cdp, sessionId) {
       if (!notice || !dlBtn) return null;
       const text = (notice.textContent || '').trim();
       const dlText = (dlBtn.textContent || '').trim();
-      return text.includes('发现新版本 v0.19.0') && dlText.includes('下载更新')
+      return text.includes('发现新版本 v9.9.9') && dlText.includes('下载更新')
         ? { text, dlText }
         : null;
     })()`,
@@ -1090,7 +1090,7 @@ async function scenarioSettingsPreview(cdp, sessionId) {
       mockDownloadDone &&
         mockDownloadDone.installText.includes("立即安装") &&
         mockDownloadDone.actionsText.includes("打开目录") &&
-        mockDownloadDone.doneText.includes("DesktopPet_0.19.0_x64-setup.exe")
+        mockDownloadDone.doneText.includes("DesktopPet_9.9.9_x64-setup.exe")
     ),
     JSON.stringify(mockDownloadDone)
   );

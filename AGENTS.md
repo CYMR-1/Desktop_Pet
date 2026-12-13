@@ -130,7 +130,7 @@ node scripts/verify/cdp-e2e.mjs --scenario feature-isolation --reset --url "http
 ### 7.2 需要同步更新版本号的文件
 所有版本声明必须保持一致，且与目标标签去掉 `v` 前缀后完全相同（CI 会强制校验 `package.json` 的 `version` 与目标标签一致，不一致直接失败）：
 - **配置文件与锁文件**：`package.json`、`package-lock.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`。
-- **代码中的默认/回退版本常量**：`src/core/windowController.ts`（`getSettings` 浏览器预览降级 `appVersion`）、`src/components/settings/store/settingsSaveEngine.ts`（`defaultAppVersion` 默认值）及对应单测 `src/components/settings/store/settingsSaveEngine.test.ts`。
+- **代码中的默认/回退版本常量与单测**：`src/core/windowController.ts`（`PREVIEW_APP_VERSION` / 浏览器预览降级 `appVersion`）、`src/components/settings/store/settingsSaveEngine.ts`（`defaultAppVersion` 默认值）及对应单测 `src/components/settings/store/settingsSaveEngine.test.ts`、`src/core/aboutChangelog.test.ts`。
 - **变更日志**：`CHANGELOG.md`（在顶部补充 `## [vX.Y.Z] - YYYY-MM-DD` 章节，按 `Added`（新增）/ `Changed`（变更）/ `Fixed`（修复）分类记录本次更新；`.github/scripts/extract-release-notes.mjs <tag> [output-file]` 会精准提取该章节并追加与上一 `v*` 标签的 compare 链接，缺失对应章节时回退读取 git 非合并提交日志）。
 
 ### 7.3 标准发布步骤

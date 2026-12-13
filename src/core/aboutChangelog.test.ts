@@ -125,8 +125,8 @@ describe("aboutChangelog", () => {
 
   it("从仓库 CHANGELOG.md 解析 RECENT_CHANGELOG_RELEASES 且不包含 Unreleased", () => {
     expect(RECENT_CHANGELOG_RELEASES).toHaveLength(6);
-    expect(RECENT_CHANGELOG_RELEASES[0].version).toBe("v0.18.0");
-    expect(RECENT_CHANGELOG_RELEASES[0].date).toBe("2026-12-11");
+    expect(RECENT_CHANGELOG_RELEASES[0].version).toBe("v0.19.0");
+    expect(RECENT_CHANGELOG_RELEASES[0].date).toBe("2026-12-14");
 
     for (const release of RECENT_CHANGELOG_RELEASES) {
       expect(release.version.toLowerCase()).not.toBe("unreleased");
