@@ -113,6 +113,7 @@ where
         shortcuts_changed,
         pet_changed,
         game_compat_changed,
+        auto_download_changed,
         public_settings,
     ) = {
         let write_guard = match state.write_lock.lock() {
@@ -146,6 +147,8 @@ where
         let pet_changed = sanitized.pet_id != prev_settings.pet_id;
         let game_compat_changed = sanitized.game_compat_mode != prev_settings.game_compat_mode
             || sanitized.game_compat_behavior != prev_settings.game_compat_behavior;
+        let auto_download_changed =
+            prev_settings.auto_download_updates != sanitized.auto_download_updates;
         let scale_changed = (prev_settings.scale - sanitized.scale).abs() > f64::EPSILON;
 
         let (committed_commit_seq, committed_revision, public_settings) = {
@@ -178,6 +181,7 @@ where
             shortcuts_changed,
             pet_changed,
             game_compat_changed,
+            auto_download_changed,
             public_settings,
         )
     };
@@ -257,6 +261,15 @@ where
     let (cur_commit_seq, cur_rev, _, _, _) = state.snapshot_commit_state();
     if is_latest_commit(committed_commit_seq, cur_commit_seq) && cur_rev == committed_revision {
         let _ = app.emit("pet:settings-changed", &public_settings);
+    }
+
+    // 仅当本次提交仍为最新提交时触发或中止后台自动下载，防止并发旧提交反向覆盖开关动作
+    if is_latest && auto_download_changed {
+        if sanitized.auto_download_updates {
+            crate::about::trigger_background_update_now(app.clone());
+        } else {
+            crate::about::cancel_background_download(app);
+        }
     }
     Ok(public_settings)
 }

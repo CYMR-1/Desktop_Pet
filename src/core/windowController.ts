@@ -14,6 +14,7 @@ import {
   type AppUpdateDownloadProgress,
   type AppUpdateDownloadRequest,
   type AppUpdateDownloadResult,
+  type AppUpdateStateSnapshot,
   type ChatBubbleStreamEvent,
   type ChatDeltaEvent,
   type ChatHistoryAppendResult,
@@ -718,9 +719,140 @@ export async function openAboutLink(target: AboutLinkTarget): Promise<void> {
 
 const PREVIEW_MOCK_UPDATE_KEY = "desktop-pet.preview-mock-update";
 
+/** 构造初始应用更新状态快照（浏览器预览模式初始值） */
+function createEmptyAppUpdateState(): AppUpdateStateSnapshot {
+  return {
+    checking: false,
+    checkResult: null,
+    checkError: null,
+    downloading: false,
+    downloadProgress: null,
+    downloadedPath: null,
+    downloadedAssetName: null,
+    downloadError: null,
+    trigger: null,
+  };
+}
+
+/** 复制更新状态快照，避免外部读取或监听回调意外修改预览内存状态 */
+function cloneAppUpdateState(state: AppUpdateStateSnapshot): AppUpdateStateSnapshot {
+  return {
+    ...state,
+    checkResult: state.checkResult ? { ...state.checkResult } : null,
+    downloadProgress: state.downloadProgress ? { ...state.downloadProgress } : null,
+  };
+}
+
+let previewUpdateState: AppUpdateStateSnapshot = createEmptyAppUpdateState();
+let previewUpdateStateEpoch = 0;
+const previewUpdateStateListeners = new Set<(state: AppUpdateStateSnapshot) => void>();
+
+/** 更新预览模式内存更新状态并广播给所有订阅者 */
+function setPreviewAppUpdateState(nextState: AppUpdateStateSnapshot): void {
+  previewUpdateState = cloneAppUpdateState(nextState);
+  for (const listener of [...previewUpdateStateListeners]) {
+    listener(cloneAppUpdateState(previewUpdateState));
+  }
+}
+
+/** 重置浏览器预览模式下的内存更新状态与监听集合（供 Vitest 单测隔离用例使用） */
+export function resetPreviewAppUpdateState(): void {
+  previewUpdateStateEpoch += 1;
+  previewUpdateState = createEmptyAppUpdateState();
+  previewUpdateStateListeners.clear();
+}
+
+/** 获取当前应用更新全生命周期状态快照（用于设置页挂载水合） */
+export async function getAppUpdateState(): Promise<AppUpdateStateSnapshot> {
+  if (!isTauriRuntime()) {
+    return cloneAppUpdateState(previewUpdateState);
+  }
+  return invoke<AppUpdateStateSnapshot>("get_app_update_state");
+}
+
+/**
+ * 合并初始水合快照与挂载期间提前到达的下载进度事件
+ *
+ * 打开设置页时，节流推送的 `about:update-download-progress` 可能先于 `get_app_update_state`
+ * 的异步回包到达；此处确保水合 `updateResult` / `downloading` / `trigger` 的同时，
+ * 不会把已收到的更大下载进度或终态向旧快照回退。
+ */
+export function mergeUpdateSnapshotWithLiveProgress(
+  snapshot: AppUpdateStateSnapshot,
+  liveProgress: AppUpdateDownloadProgress | null
+): AppUpdateStateSnapshot {
+  if (!liveProgress || !snapshot.downloading) {
+    return snapshot;
+  }
+  const snapAssetName =
+    snapshot.downloadProgress?.assetName ?? snapshot.checkResult?.assetName ?? null;
+  const snapVersion =
+    snapshot.downloadProgress?.version ?? snapshot.checkResult?.latestVersion ?? null;
+  const sameAsset =
+    snapAssetName === liveProgress.assetName &&
+    (snapVersion === null || snapVersion === liveProgress.version);
+  if (!sameAsset) {
+    return snapshot;
+  }
+  if (liveProgress.status === "completed" && liveProgress.filePath) {
+    return {
+      ...snapshot,
+      checkResult: snapshot.checkResult
+        ? { ...snapshot.checkResult, downloadedPath: liveProgress.filePath }
+        : null,
+      downloading: false,
+      downloadProgress: liveProgress,
+      downloadedPath: liveProgress.filePath,
+      downloadedAssetName: liveProgress.assetName,
+      downloadError: null,
+    };
+  }
+  if (liveProgress.status === "error" && liveProgress.error) {
+    return {
+      ...snapshot,
+      downloading: false,
+      downloadProgress: liveProgress,
+      downloadError: liveProgress.error,
+    };
+  }
+  if (
+    liveProgress.status === "downloading" &&
+    liveProgress.downloadedBytes > (snapshot.downloadProgress?.downloadedBytes ?? 0)
+  ) {
+    return {
+      ...snapshot,
+      downloadProgress: liveProgress,
+    };
+  }
+  return snapshot;
+}
+
+/** 订阅后端推送的应用更新状态快照变更事件 */
+export async function listenAppUpdateState(
+  handler: (state: AppUpdateStateSnapshot) => void
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    previewUpdateStateListeners.add(handler);
+    return () => {
+      previewUpdateStateListeners.delete(handler);
+    };
+  }
+  return safeListen<AppUpdateStateSnapshot>("about:update-state-changed", (event) => {
+    handler(event.payload);
+  });
+}
+
 /** 检查 GitHub Releases 最新正式版本（浏览器预览模式默认返回无更新，或读取调试模拟版本） */
 export async function checkAppUpdate(): Promise<AppUpdateCheckResult> {
   if (!isTauriRuntime()) {
+    const epoch = previewUpdateStateEpoch;
+    setPreviewAppUpdateState({
+      ...previewUpdateState,
+      checking: true,
+      checkError: null,
+      trigger: "manual",
+    });
+
     let mockVersion: string | null = null;
     if (typeof window !== "undefined") {
       try {
@@ -732,35 +864,51 @@ export async function checkAppUpdate(): Promise<AppUpdateCheckResult> {
         mockVersion = null;
       }
     }
-    if (mockVersion) {
-      const assetName = `DesktopPet_${mockVersion}_x64-setup.exe`;
-      return {
-        currentVersion: PREVIEW_APP_VERSION,
-        latestVersion: mockVersion,
-        hasUpdate: true,
-        releaseUrl: `${ABOUT_LINK_URLS.releases}/tag/v${mockVersion}`,
-        publishedAt: "2026-12-13T10:00:00Z",
-        releaseName: `Desktop Pet v${mockVersion}`,
-        downloadUrl: `${ABOUT_LINK_URLS.releases}/download/v${mockVersion}/${assetName}`,
-        assetName,
-        assetSize: 33_554_432,
+    const result: AppUpdateCheckResult = mockVersion
+      ? (() => {
+          const assetName = `DesktopPet_${mockVersion}_x64-setup.exe`;
+          return {
+            currentVersion: PREVIEW_APP_VERSION,
+            latestVersion: mockVersion,
+            hasUpdate: true,
+            releaseUrl: `${ABOUT_LINK_URLS.releases}/tag/v${mockVersion}`,
+            publishedAt: "2026-12-13T10:00:00Z",
+            releaseName: `Desktop Pet v${mockVersion}`,
+            downloadUrl: `${ABOUT_LINK_URLS.releases}/download/v${mockVersion}/${assetName}`,
+            assetName,
+            assetSize: 33_554_432,
+            downloadedPath: null,
+            previewMode: true,
+          };
+        })()
+      : {
+          currentVersion: PREVIEW_APP_VERSION,
+          latestVersion: PREVIEW_APP_VERSION,
+          hasUpdate: false,
+          releaseUrl: ABOUT_LINK_URLS.releases,
+          publishedAt: null,
+          releaseName: null,
+          downloadUrl: null,
+          assetName: null,
+          assetSize: null,
+          downloadedPath: null,
+          previewMode: true,
+        };
+
+    if (epoch === previewUpdateStateEpoch) {
+      setPreviewAppUpdateState({
+        checking: false,
+        checkResult: result,
+        checkError: null,
+        downloading: false,
+        downloadProgress: null,
         downloadedPath: null,
-        previewMode: true,
-      };
+        downloadedAssetName: null,
+        downloadError: null,
+        trigger: "manual",
+      });
     }
-    return {
-      currentVersion: PREVIEW_APP_VERSION,
-      latestVersion: PREVIEW_APP_VERSION,
-      hasUpdate: false,
-      releaseUrl: ABOUT_LINK_URLS.releases,
-      publishedAt: null,
-      releaseName: null,
-      downloadUrl: null,
-      assetName: null,
-      assetSize: null,
-      downloadedPath: null,
-      previewMode: true,
-    };
+    return result;
   }
   return invoke<AppUpdateCheckResult>("check_app_update");
 }
@@ -772,33 +920,84 @@ export async function listenUpdateDownloadProgress(
   if (!isTauriRuntime()) {
     return () => {};
   }
-  return listen<AppUpdateDownloadProgress>("about:update-download-progress", (event) => {
+  return safeListen<AppUpdateDownloadProgress>("about:update-download-progress", (event) => {
     handler(event.payload);
   });
 }
 
-/** 下载更新安装包至本地更新目录（浏览器预览模式模拟平滑下载进度） */
+/** 下载更新安装包至本地更新目录（浏览器预览模式模拟平滑下载进度并同步预览更新状态） */
 export async function downloadAppUpdate(
   request: AppUpdateDownloadRequest,
   onPreviewProgress?: (progress: AppUpdateDownloadProgress) => void
 ): Promise<AppUpdateDownloadResult> {
   if (!isTauriRuntime()) {
-    const totalBytes = request.expectedSize && request.expectedSize > 0
-      ? request.expectedSize
-      : 33_554_432;
+    const epoch = previewUpdateStateEpoch;
+    const totalBytes =
+      request.expectedSize && request.expectedSize > 0
+        ? request.expectedSize
+        : 33_554_432;
     const mockPath = `C:\\Users\\Preview\\AppData\\Roaming\\com.cymr.desktop-pet\\updates\\${request.assetName}`;
+    const initialProgress: AppUpdateDownloadProgress = {
+      version: request.version,
+      assetName: request.assetName,
+      downloadedBytes: 0,
+      totalBytes,
+      status: "downloading",
+      filePath: null,
+      error: null,
+    };
+
+    if (epoch === previewUpdateStateEpoch) {
+      setPreviewAppUpdateState({
+        ...previewUpdateState,
+        downloading: true,
+        downloadProgress: initialProgress,
+        downloadError: null,
+        trigger: "manual",
+      });
+    }
+
     for (const ratio of [0.25, 0.7, 1]) {
       await new Promise((resolve) => setTimeout(resolve, 120));
       const downloadedBytes = Math.round(totalBytes * ratio);
-      onPreviewProgress?.({
+      const completed = ratio >= 1;
+      const progress: AppUpdateDownloadProgress = {
         version: request.version,
         assetName: request.assetName,
         downloadedBytes,
         totalBytes,
-        status: ratio >= 1 ? "completed" : "downloading",
-        filePath: ratio >= 1 ? mockPath : null,
+        status: completed ? "completed" : "downloading",
+        filePath: completed ? mockPath : null,
         error: null,
-      });
+      };
+      onPreviewProgress?.(progress);
+      if (epoch === previewUpdateStateEpoch) {
+        if (completed) {
+          setPreviewAppUpdateState({
+            ...previewUpdateState,
+            checkResult: previewUpdateState.checkResult
+              ? {
+                  ...previewUpdateState.checkResult,
+                  downloadedPath: mockPath,
+                }
+              : null,
+            downloading: false,
+            downloadProgress: progress,
+            downloadedPath: mockPath,
+            downloadedAssetName: request.assetName,
+            downloadError: null,
+            trigger: "manual",
+          });
+        } else {
+          setPreviewAppUpdateState({
+            ...previewUpdateState,
+            downloading: true,
+            downloadProgress: progress,
+            downloadError: null,
+            trigger: "manual",
+          });
+        }
+      }
     }
     return {
       version: request.version,

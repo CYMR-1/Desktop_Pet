@@ -221,6 +221,13 @@ html[data-window="settings"] {
     }
   }
 
+  & .about-download-background-hint {
+    font-size: 11.5px;
+    line-height: 1.4;
+    color: var(--text-secondary);
+    word-break: break-word;
+  }
+
   & .about-download-done {
     font-size: 11.5px;
     color: var(--success-text);
@@ -235,7 +242,7 @@ html[data-window="settings"] {
     word-break: break-word;
   }
 
-  /* Band 2：自动检查更新开关行 */
+  /* Band 2：自动下载更新开关行 */
   & .about-update-row {
     display: flex;
     align-items: center;
@@ -759,6 +766,15 @@ html[data-window="settings"] {
 
     & .about-update-row {
       padding: 14px 16px;
+    }
+
+    & .about-download-progress-meta {
+      flex-wrap: wrap;
+      gap: 4px 10px;
+    }
+
+    & .about-download-background-hint {
+      font-size: 11px;
     }
 
     & .about-help-tooltip {

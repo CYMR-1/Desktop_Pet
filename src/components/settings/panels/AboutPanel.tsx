@@ -4,12 +4,17 @@ import type {
   AboutLinkTarget,
   AppUpdateCheckResult,
   AppUpdateDownloadProgress,
+  AppUpdateStateSnapshot,
+  AppUpdateTrigger,
 } from "../../../core/types";
 import {
   checkAppUpdate,
   downloadAppUpdate,
+  getAppUpdateState,
   launchDownloadedUpdate,
+  listenAppUpdateState,
   listenUpdateDownloadProgress,
+  mergeUpdateSnapshotWithLiveProgress,
   openAboutLink,
 } from "../../../core/windowController";
 import { SettingSwitch } from "../primitives";
@@ -17,9 +22,7 @@ import { useSettingsActions, useSettingsState } from "../store/SettingsContext";
 
 const STAR_BANNER_DISMISSED_KEY = "desktop-pet.about.star-banner-dismissed";
 const AUTO_DOWNLOAD_HELP_TEXT =
-  "打开关于页发现新版本时自动下载安装包到本地（不自动强制安装）";
-
-let hasAutoCheckedUpdatesThisSession = false;
+  "启动程序时在后台静默检查并在发现新版本时自动下载安装包到本地（不自动强制安装）";
 
 export interface AboutPanelProps {
   highlightedSettingId?: string | null;
@@ -237,7 +240,7 @@ function AppBrandIcon() {
 
 /** 「关于」工作区面板（品牌信息、更新检查、快捷链接、Star 提示与应用内近期更新弹窗） */
 export function AboutPanel({ highlightedSettingId = null }: AboutPanelProps) {
-  const { settings, appVersion, isPreviewMode, initialized } = useSettingsState();
+  const { settings, appVersion, isPreviewMode } = useSettingsState();
   const { updateSettings, showToast } = useSettingsActions();
 
   const [checking, setChecking] = useState(false);
@@ -248,14 +251,23 @@ export function AboutPanel({ highlightedSettingId = null }: AboutPanelProps) {
   const [downloadedPath, setDownloadedPath] = useState<string | null>(null);
   const [downloadedAssetName, setDownloadedAssetName] = useState<string | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
+  const [updateTrigger, setUpdateTrigger] = useState<AppUpdateTrigger | null>(null);
   const [starDismissed, setStarDismissed] = useState<boolean>(() =>
     readStarBannerDismissed()
   );
   const [changelogOpen, setChangelogOpen] = useState(false);
 
   const mountedRef = useRef(true);
+  const checkingRef = useRef(checking);
+  checkingRef.current = checking;
+  const downloadingRef = useRef(downloading);
+  downloadingRef.current = downloading;
   const inFlightCheckRef = useRef(false);
   const inFlightDownloadRef = useRef(false);
+  // 标记是否已收到权威状态快照或人工触发操作，防止挂载时的初始快照回包倒灌覆盖新状态
+  const hasSyncedInitialStateRef = useRef(false);
+  // 记录挂载期间早于初始快照回包到达的实时下载进度，避免水合时字节数向旧快照回退
+  const latestLiveProgressRef = useRef<AppUpdateDownloadProgress | null>(null);
   const autoDownloadEnabledRef = useRef(settings.autoDownloadUpdates);
   autoDownloadEnabledRef.current = settings.autoDownloadUpdates;
   const recentBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -272,20 +284,41 @@ export function AboutPanel({ highlightedSettingId = null }: AboutPanelProps) {
     };
   }, []);
 
+  /** 将后端（或预览模式）下发的完整更新状态快照同步到面板局部状态 */
+  const applyUpdateStateSnapshot = useCallback((snapshot: AppUpdateStateSnapshot) => {
+    checkingRef.current = snapshot.checking;
+    downloadingRef.current = snapshot.downloading;
+    setChecking(snapshot.checking);
+    setUpdateResult(snapshot.checkResult);
+    setCheckError(snapshot.checkError);
+    setDownloading(snapshot.downloading);
+    setDownloadProgress(snapshot.downloadProgress);
+    setDownloadedPath(snapshot.downloadedPath);
+    setDownloadedAssetName(snapshot.downloadedAssetName);
+    setDownloadError(snapshot.downloadError);
+    setUpdateTrigger(snapshot.trigger);
+  }, []);
+
   useEffect(() => {
     let active = true;
-    let unlisten: (() => void) | null = null;
+    let unlistenProgress: (() => void) | null = null;
+    let unlistenState: (() => void) | null = null;
+
     void listenUpdateDownloadProgress((progress) => {
       if (!active || !mountedRef.current) {
         return;
       }
+      // 注意：节流进度事件不含 checkResult / trigger，不能阻塞后续 getAppUpdateState 初始水合
+      latestLiveProgressRef.current = progress;
       setDownloadProgress(progress);
       if (progress.status === "completed" && progress.filePath) {
+        downloadingRef.current = false;
         setDownloading(false);
         setDownloadedPath(progress.filePath);
         setDownloadedAssetName(progress.assetName);
         setDownloadError(null);
       } else if (progress.status === "error" && progress.error) {
+        downloadingRef.current = false;
         setDownloading(false);
         setDownloadError(progress.error);
       }
@@ -294,13 +327,48 @@ export function AboutPanel({ highlightedSettingId = null }: AboutPanelProps) {
         fn();
         return;
       }
-      unlisten = fn;
+      unlistenProgress = fn;
     });
+
+    void listenAppUpdateState((snapshot) => {
+      if (!active || !mountedRef.current) {
+        return;
+      }
+      hasSyncedInitialStateRef.current = true;
+      latestLiveProgressRef.current = snapshot.downloadProgress;
+      applyUpdateStateSnapshot(snapshot);
+    }).then((fn) => {
+      if (!active) {
+        fn();
+        return;
+      }
+      unlistenState = fn;
+    });
+
+    // 挂载或切换回关于页时主动水合一次状态，立即展示后台检查/下载进度或已就绪安装包
+    void getAppUpdateState()
+      .then((snapshot) => {
+        if (!active || !mountedRef.current || hasSyncedInitialStateRef.current) {
+          return;
+        }
+        hasSyncedInitialStateRef.current = true;
+        const merged = mergeUpdateSnapshotWithLiveProgress(
+          snapshot,
+          latestLiveProgressRef.current
+        );
+        latestLiveProgressRef.current = merged.downloadProgress;
+        applyUpdateStateSnapshot(merged);
+      })
+      .catch(() => {
+        // 状态读取异常时保持默认空白态，不影响用户手动触发检查更新
+      });
+
     return () => {
       active = false;
-      unlisten?.();
+      unlistenProgress?.();
+      unlistenState?.();
     };
-  }, []);
+  }, [applyUpdateStateSnapshot]);
 
   const handleOpenLink = useCallback(
     async (target: AboutLinkTarget) => {
@@ -320,10 +388,13 @@ export function AboutPanel({ highlightedSettingId = null }: AboutPanelProps) {
         await handleOpenLink("releases");
         return;
       }
-      if (inFlightDownloadRef.current) {
+      if (inFlightDownloadRef.current || downloadingRef.current) {
         return;
       }
       inFlightDownloadRef.current = true;
+      downloadingRef.current = true;
+      hasSyncedInitialStateRef.current = true;
+      setUpdateTrigger("manual");
       setDownloading(true);
       setDownloadError(null);
       setDownloadProgress({
@@ -374,6 +445,7 @@ export function AboutPanel({ highlightedSettingId = null }: AboutPanelProps) {
         setDownloadError(reason || "下载更新失败，请重试或前往 Releases 下载");
       } finally {
         inFlightDownloadRef.current = false;
+        downloadingRef.current = false;
         if (mountedRef.current) {
           setDownloading(false);
         }
@@ -382,73 +454,60 @@ export function AboutPanel({ highlightedSettingId = null }: AboutPanelProps) {
     [handleOpenLink, showToast]
   );
 
-  const runUpdateCheck = useCallback(
-    async (options?: { silent?: boolean }) => {
-      const silent = Boolean(options?.silent);
-      if (inFlightCheckRef.current) {
-        return;
-      }
-      inFlightCheckRef.current = true;
-      setChecking(true);
-      if (!silent) {
-        setCheckError(null);
-      }
-      try {
-        const result = await checkAppUpdate();
-        if (!mountedRef.current) {
-          return;
-        }
-        if (!silent || result.hasUpdate) {
-          setUpdateResult(result);
-          setCheckError(null);
-          setDownloadError(null);
-          setDownloadProgress(null);
-          if (result.hasUpdate && result.downloadedPath && result.assetName) {
-            setDownloadedPath(result.downloadedPath);
-            setDownloadedAssetName(result.assetName);
-          } else {
-            setDownloadedPath(null);
-            setDownloadedAssetName(null);
-          }
-        }
-        if (
-          result.hasUpdate &&
-          autoDownloadEnabledRef.current &&
-          !result.downloadedPath &&
-          result.downloadUrl &&
-          result.assetName
-        ) {
-          void runDownloadUpdate(result);
-        }
-      } catch (error: unknown) {
-        if (!mountedRef.current || silent) {
-          return;
-        }
-        const reason = error instanceof Error ? error.message : String(error);
-        setUpdateResult(null);
-        setCheckError(reason || "检查更新失败，请稍后重试或前往 Releases 查看");
-      } finally {
-        inFlightCheckRef.current = false;
-        if (mountedRef.current) {
-          setChecking(false);
-        }
-      }
-    },
-    [runDownloadUpdate]
-  );
-
-  useEffect(() => {
-    if (
-      !initialized ||
-      isPreviewMode ||
-      !settings.autoDownloadUpdates ||
-      hasAutoCheckedUpdatesThisSession
-    ) {
+  const runUpdateCheck = useCallback(async () => {
+    if (inFlightCheckRef.current || checkingRef.current) {
       return;
     }
-    hasAutoCheckedUpdatesThisSession = true;
-    void runUpdateCheck({ silent: true });
-  }, [initialized, isPreviewMode, settings.autoDownloadUpdates, runUpdateCheck]);
+    inFlightCheckRef.current = true;
+    hasSyncedInitialStateRef.current = true;
+    setChecking(true);
+    setCheckError(null);
+    try {
+      const result = await checkAppUpdate();
+      if (!mountedRef.current) {
+        return;
+      }
+      setUpdateResult(result);
+      setCheckError(null);
+      // 仅在没有进行中的下载时刷新下载态，避免冲掉正在执行的后台/手动下载进度
+      if (!inFlightDownloadRef.current && !downloadingRef.current) {
+        setDownloadError(null);
+        setDownloadProgress(null);
+        if (result.hasUpdate && result.downloadedPath && result.assetName) {
+          setDownloadedPath(result.downloadedPath);
+          setDownloadedAssetName(result.assetName);
+        } else {
+          setDownloadedPath(null);
+          setDownloadedAssetName(null);
+          setUpdateTrigger("manual");
+        }
+      }
+      if (
+        result.hasUpdate &&
+        autoDownloadEnabledRef.current &&
+        !result.downloadedPath &&
+        !downloadingRef.current &&
+        result.downloadUrl &&
+        result.assetName
+      ) {
+        void runDownloadUpdate(result);
+      }
+    } catch (error: unknown) {
+      if (!mountedRef.current) {
+        return;
+      }
+      const reason = error instanceof Error ? error.message : String(error);
+      if (!inFlightDownloadRef.current && !downloadingRef.current) {
+        setUpdateResult(null);
+      }
+      setCheckError(reason || "检查更新失败，请稍后重试或前往 Releases 查看");
+    } finally {
+      inFlightCheckRef.current = false;
+      if (mountedRef.current) {
+        setChecking(false);
+      }
+    }
+  }, [runDownloadUpdate]);
 
   useEffect(() => {
     if (!changelogOpen) {
@@ -667,7 +726,13 @@ export function AboutPanel({ highlightedSettingId = null }: AboutPanelProps) {
                         data-setting-id="about-download-update"
                         disabled
                       >
-                        {downloadPercent !== null ? `下载中 ${downloadPercent}%` : "下载中…"}
+                        {updateTrigger === "background"
+                          ? downloadPercent !== null
+                            ? `后台下载中 ${downloadPercent}%`
+                            : "后台下载中…"
+                          : downloadPercent !== null
+                            ? `下载中 ${downloadPercent}%`
+                            : "下载中…"}
                       </button>
                     ) : updateResult.downloadUrl && updateResult.assetName ? (
                       <>
@@ -732,19 +797,26 @@ export function AboutPanel({ highlightedSettingId = null }: AboutPanelProps) {
                     />
                   </div>
                   <div className="about-download-progress-meta">
-                    <span>{updateResult.assetName}</span>
+                    <span>{downloadProgress?.assetName || updateResult.assetName}</span>
                     <span>
                       {downloadPercent !== null
                         ? `${downloadPercent}% · ${formatAssetSize(downloadProgress?.downloadedBytes) ?? "0 KB"} / ${formatAssetSize(downloadProgress?.totalBytes) ?? ""}`
                         : formatAssetSize(downloadProgress?.downloadedBytes) ?? "正在连接…"}
                     </span>
                   </div>
+                  {updateTrigger === "background" && (
+                    <div className="about-download-background-hint">
+                      可关闭设置窗口，将在后台继续下载
+                    </div>
+                  )}
                 </div>
               )}
 
               {updateResult.hasUpdate && !downloading && downloadedPath && downloadedAssetName && (
                 <div className="about-download-done" title={downloadedPath}>
-                  已下载完成：{downloadedAssetName}
+                  {updateTrigger === "background"
+                    ? `后台已下载完成：${downloadedAssetName}`
+                    : `已下载完成：${downloadedAssetName}`}
                 </div>
               )}
 
@@ -788,7 +860,9 @@ export function AboutPanel({ highlightedSettingId = null }: AboutPanelProps) {
             checked={settings.autoDownloadUpdates}
             onChange={(next) => {
               updateSettings({ autoDownloadUpdates: next });
+              // Tauri 桌面端由后端 settings_commit 联动触发或取消后台更新，避免与前端重复发起下载竞态
               if (
+                isPreviewMode &&
                 next &&
                 updateResult?.hasUpdate &&
                 !downloadedPath &&

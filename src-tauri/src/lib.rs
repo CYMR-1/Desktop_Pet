@@ -567,6 +567,7 @@ pub fn run() {
         .manage(llm::LlmChatState::default())
         .manage(shortcuts::ShortcutRuntimeState::default())
         .manage(chat_history::ChatHistoryState::default())
+        .manage(about::AppUpdateState::default())
         .setup(|app| {
             // 优先初始化外置宠物目录，确保后续默认配置与人设读取使用外置目录数据
             catalog::init_catalog_from_app(app.handle());
@@ -670,6 +671,10 @@ pub fn run() {
             }
 
             start_cursor_hit_test_loop(app.handle().clone());
+            // 开启「自动下载更新」时，应用启动后延时在后台静默检查并自动下载安装包
+            if initial_settings.auto_download_updates {
+                about::schedule_background_update_on_startup(app.handle().clone());
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -688,6 +693,7 @@ pub fn run() {
             window_lifecycle::open_config_dir,
             window_lifecycle::open_project_repository,
             about::open_about_link,
+            about::get_app_update_state,
             about::check_app_update,
             about::download_app_update,
             about::launch_downloaded_update,

@@ -97,6 +97,22 @@ export interface AppUpdateDownloadResult {
   alreadyExisted: boolean;
 }
 
+/** 更新检查与下载触发来源（后台静默或用户手动） */
+export type AppUpdateTrigger = "background" | "manual";
+
+/** 应用更新全生命周期状态快照（供设置页挂载水合与实时状态同步） */
+export interface AppUpdateStateSnapshot {
+  checking: boolean;
+  checkResult: AppUpdateCheckResult | null;
+  checkError: string | null;
+  downloading: boolean;
+  downloadProgress: AppUpdateDownloadProgress | null;
+  downloadedPath: string | null;
+  downloadedAssetName: string | null;
+  downloadError: string | null;
+  trigger: AppUpdateTrigger | null;
+}
+
 /** 全屏/无边框游戏兼容模式触发策略 */
 export type GameCompatBehavior = "overlay" | "passthrough" | "hide";
 

@@ -444,7 +444,7 @@ export const PET_ASSET_BUNDLES: Record<string, PetAssetBundle> = {
 
 | 模块文件 | 核心职责 | 关键导出符号 |
 | --- | --- | --- |
-| `src-tauri/src/about.rs` | 关于页白名单外部链接跳转与 GitHub 最新版本检查（SemVer 比较、Release URL 清洗与响应大小上限防护） | `resolve_about_link_url`、`open_about_link`、`is_newer_version`、`sanitize_release_url`、`AppUpdateCheckResult`、`check_app_update` |
+| `src-tauri/src/about.rs` | 关于页白名单外部链接跳转、GitHub 最新版本检查、启动后台静默自动下载与安装包本地落盘/拉起（SemVer 比较、Release URL/重定向白名单、256 MB 体积上限与单飞行状态机） | `resolve_about_link_url`、`open_about_link`、`is_newer_version`、`sanitize_release_url`、`AppUpdateCheckResult`、`AppUpdateState`、`AppUpdateStateSnapshot`、`get_app_update_state`、`check_app_update`、`download_app_update`、`launch_downloaded_update` |
 | `src-tauri/src/assets.rs` | `petasset` 协议处理、URI 解码、路径防穿越与外置文件读取 | `decode_uri_path`、`sanitize_relative_asset_path`、`mime_type_for_path`、`resolve_external_file`、`handle_petasset_protocol` |
 | `src-tauri/src/catalog.rs` | 运行期优先读取外置 `resources/petCatalog.json`（内置 JSON 兜底）并缓存；解析角色声明的专属功能归属 | `PetCatalog`、`PetCatalogEntry`、`PetCategoryEntry`、`PetThemeCatalog`、`init_catalog_from_app`、`pet_catalog`、`default_pet_id`、`is_valid_pet_id`、`resolve_pet_id`、`find_pet`、`pet_declares_feature`、`pet_feature_ids`、`default_system_prompt_for_pet`、`tray_tooltip_for_pet`、`pets_grouped_by_category` |
 | `src-tauri/src/pet_features.rs` | 角色专属功能的静态注册表：功能标识、设置分区、字段类型与取值范围、默认值、补丁校验与合并策略 | `FieldKind`、`FeatureFieldSpec`、`PetFeatureSpec`、`PET_FEATURE_SPECS`、`find_feature`、`feature_ids`、`validate_patch`、`sanitize_values`、`merge_patch`、`default_values`、`resolved_values`、`resolved_for_pet` |
