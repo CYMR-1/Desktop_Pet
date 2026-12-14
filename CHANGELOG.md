@@ -6,6 +6,15 @@
 
 （暂无）
 
+## [v0.19.2] - 2026-12-14
+
+### Added
+- **启动时后台自动下载更新**：升级「自动下载更新」（`autoDownloadUpdates`）能力，开启后应用启动延时 3 秒即在 Rust 后端静默检查 GitHub Releases 最新正式版本并流式后台下载安装包至配置目录 `updates/`（严格沿用仓库 HTTPS 与重定向白名单、256 MB 体积上限及 `.part` 原子落盘校验，不自动强制安装）。
+- **跨开关与跨窗口更新状态同步**：新增受管状态 `AppUpdateState`、`get_app_update_state`（限 `settings` 窗口）与 `about:update-state-changed` 事件；在设置页开启开关立即触发后台检查/下载，关闭开关安全中止后台下载并清理 `.part`（不影响用户手动下载），重新打开或切换回「关于」页即时水合并展示后台下载进度或就绪安装按钮。
+
+### Changed
+- **关于页文案、搜索索引与自动化测试同步**：更新「自动下载更新」提示说明与 `Ctrl+K` 检索关键词（新增「后台下载 / 后台更新 / background」），补充 Rust 后台更新状态机单测、前端 `aboutUpdateState.test.ts` 与 `docs/EXTENDING.md` 模块文档。
+
 ## [v0.19.1] - 2026-12-14
 
 ### Added
