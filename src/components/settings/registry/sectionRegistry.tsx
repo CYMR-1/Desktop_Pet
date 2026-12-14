@@ -35,7 +35,7 @@ export const SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     settingId: "pet-selection",
     label: "切换桌面角色",
     description: "浏览、筛选并切换桌面陪伴角色",
-    keywords: ["pet", "character", "switch", "gallery", "宠物", "角色", "切换", "标签", "隐藏标签", "分类", "排序", "正序", "倒序", "爱弥斯", "绯雪", "胡桃", "奥黛塔"],
+    keywords: ["pet", "character", "switch", "gallery", "宠物", "角色", "切换", "标签", "隐藏角色", "收起分类", "分类", "排序", "正序", "倒序", "爱弥斯", "绯雪", "胡桃", "奥黛塔"],
   },
   {
     id: "feature-pixel-autoTransform",

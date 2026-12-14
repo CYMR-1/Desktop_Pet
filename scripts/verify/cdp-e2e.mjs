@@ -610,6 +610,12 @@ async function scenarioSettingsPreview(cdp, sessionId) {
     JSON.stringify(searchExpandedInfo)
   );
 
+  // 移除隐藏标签按钮后 960px 下筛选栏余量增大，收窄至 820×620 稳定触发溢出右箭头
+  await cdp.send(
+    "Emulation.setDeviceMetricsOverride",
+    { width: 820, height: 620, deviceScaleFactor: 1, mobile: false },
+    sessionId
+  );
   // 搜索框展开后分类栏发生溢出：验证右箭头可见，点击后能向右滑动并出现左箭头
   const filterOverflowReady = await waitFor(
     cdp,
@@ -792,71 +798,773 @@ async function scenarioSettingsPreview(cdp, sessionId) {
     "恢复分类首字母正序"
   );
 
-  // 隐藏/显示角色标签切换与卡片紧凑高度
-  await evaluate(cdp, sessionId, `document.querySelector('.pet-gallery-tags-toggle')?.click()`);
-  const hiddenTagsState = await waitFor(
+  // 已移除「隐藏标签」按钮与功能
+  const tagsToggleRemoved = await evaluate(
     cdp,
     sessionId,
-    `(() => {
-      const root = document.querySelector('.pet-gallery');
-      if (!root || !root.classList.contains('is-tags-hidden')) return null;
-      const tagContainers = document.querySelectorAll('.pet-gallery-card-tags').length;
-      const cards = Array.from(document.querySelectorAll('.pet-gallery-card')).map((card) => {
-        const rect = card.getBoundingClientRect();
-        return { w: Math.round(rect.width), h: Math.round(rect.height) };
-      });
-      return {
-        tagContainers,
-        cards,
-        stored: localStorage.getItem('desktop-pet.pet-gallery.hide-tags'),
-      };
-    })()`,
-    5_000,
-    "隐藏角色标签生效"
+    `({
+      hasTagsToggle: !!document.querySelector('.pet-gallery-tags-toggle'),
+      hasTagsHiddenClass: !!document.querySelector('.pet-gallery.is-tags-hidden'),
+    })`
   );
   check(
-    "点击隐藏标签后卡片与横幅标签消失、卡片高度紧凑为 196×222 且持久化 localStorage",
-    Boolean(
-      hiddenTagsState &&
-        hiddenTagsState.tagContainers === 0 &&
-        hiddenTagsState.cards.length > 0 &&
-        hiddenTagsState.cards.every((s) => s.w === 196 && s.h === 222) &&
-        hiddenTagsState.stored === "1"
-    ),
-    JSON.stringify(hiddenTagsState)
+    "角色库工具栏已移除「隐藏标签」按钮与隐藏态样式",
+    Boolean(tagsToggleRemoved && !tagsToggleRemoved.hasTagsToggle && !tagsToggleRemoved.hasTagsHiddenClass),
+    JSON.stringify(tagsToggleRemoved)
   );
 
-  await evaluate(cdp, sessionId, `document.querySelector('.pet-gallery-tags-toggle')?.click()`);
-  const restoredTagsState = await waitFor(
+  // 分组视图按作品分类独立折叠/展开与 localStorage 持久化校验
+  const groupsInitial = await evaluate(
     cdp,
     sessionId,
     `(() => {
-      const root = document.querySelector('.pet-gallery');
-      if (!root || root.classList.contains('is-tags-hidden')) return null;
-      const tagContainers = document.querySelectorAll('.pet-gallery-card-tags').length;
-      const cards = Array.from(document.querySelectorAll('.pet-gallery-card')).map((card) => {
-        const rect = card.getBoundingClientRect();
-        return { w: Math.round(rect.width), h: Math.round(rect.height) };
-      });
+      const wuwaGroup = document.querySelector('[data-category-id="wuwa"]');
+      const genshinGroup = document.querySelector('[data-category-id="genshin"]');
+      const wuwaToggle = wuwaGroup?.querySelector('.pet-gallery-group-toggle');
+      const genshinToggle = genshinGroup?.querySelector('.pet-gallery-group-toggle');
       return {
-        tagContainers,
-        cards,
-        stored: localStorage.getItem('desktop-pet.pet-gallery.hide-tags'),
+        hasWuwa: !!wuwaGroup,
+        hasGenshin: !!genshinGroup,
+        wuwaCards: wuwaGroup?.querySelectorAll('.pet-gallery-grid .pet-gallery-card').length ?? 0,
+        genshinCards: genshinGroup?.querySelectorAll('.pet-gallery-grid .pet-gallery-card').length ?? 0,
+        wuwaExpanded: wuwaToggle?.getAttribute('aria-expanded') ?? null,
+        wuwaText: (wuwaToggle?.textContent || '').trim(),
+        genshinExpanded: genshinToggle?.getAttribute('aria-expanded') ?? null,
+        genshinText: (genshinToggle?.textContent || '').trim(),
+      };
+    })()`
+  );
+  check(
+    "分组视图默认展开「鸣潮」与「原神」分类并展示「隐藏」按钮",
+    Boolean(
+      groupsInitial &&
+        groupsInitial.hasWuwa &&
+        groupsInitial.hasGenshin &&
+        groupsInitial.wuwaCards > 0 &&
+        groupsInitial.genshinCards > 0 &&
+        groupsInitial.wuwaExpanded === "true" &&
+        groupsInitial.wuwaText.includes("隐藏") &&
+        groupsInitial.genshinExpanded === "true" &&
+        groupsInitial.genshinText.includes("隐藏")
+    ),
+    JSON.stringify(groupsInitial)
+  );
+
+  // 折叠「鸣潮」分类：仅鸣潮网格收起，原神保持展开，持久化为 ["wuwa"]
+  await evaluate(
+    cdp,
+    sessionId,
+    `document.querySelector('[data-category-id="wuwa"] .pet-gallery-group-toggle')?.click()`
+  );
+  const wuwaCollapsedState = await waitFor(
+    cdp,
+    sessionId,
+    `(() => {
+      const wuwaGroup = document.querySelector('[data-category-id="wuwa"]');
+      const genshinGroup = document.querySelector('[data-category-id="genshin"]');
+      const wuwaToggle = wuwaGroup?.querySelector('.pet-gallery-group-toggle');
+      if (!wuwaGroup || !wuwaGroup.classList.contains('is-collapsed')) return null;
+      const raw = localStorage.getItem('desktop-pet.pet-gallery.collapsed-categories');
+      let parsed = null;
+      try { parsed = raw ? JSON.parse(raw) : null; } catch {}
+      return {
+        wuwaIsGroup: wuwaGroup.classList.contains('pet-gallery-group'),
+        wuwaHasCollapsed: wuwaGroup.classList.contains('is-collapsed'),
+        wuwaHasGrid: !!wuwaGroup.querySelector('.pet-gallery-grid'),
+        wuwaAriaExpanded: wuwaToggle?.getAttribute('aria-expanded') ?? null,
+        wuwaToggleText: (wuwaToggle?.textContent || '').trim(),
+        genshinHasCollapsed: Boolean(genshinGroup?.classList.contains('is-collapsed')),
+        genshinCards: genshinGroup?.querySelectorAll('.pet-gallery-grid .pet-gallery-card').length ?? 0,
+        stored: parsed,
       };
     })()`,
     5_000,
-    "恢复显示角色标签"
+    "鸣潮分类折叠生效"
   );
   check(
-    "再次点击恢复显示角色标签且卡片恢复 196×252",
+    "点击「鸣潮」隐藏按钮后仅鸣潮网格消失并持久化 collapsed-categories=[\"wuwa\"]，原神保持展开",
     Boolean(
-      restoredTagsState &&
-        restoredTagsState.tagContainers > 0 &&
-        restoredTagsState.cards.length > 0 &&
-        restoredTagsState.cards.every((s) => s.w === 196 && s.h === 252) &&
-        restoredTagsState.stored === "0"
+      wuwaCollapsedState &&
+        wuwaCollapsedState.wuwaIsGroup &&
+        wuwaCollapsedState.wuwaHasCollapsed &&
+        !wuwaCollapsedState.wuwaHasGrid &&
+        wuwaCollapsedState.wuwaAriaExpanded === "false" &&
+        wuwaCollapsedState.wuwaToggleText.includes("展开") &&
+        !wuwaCollapsedState.genshinHasCollapsed &&
+        wuwaCollapsedState.genshinCards > 0 &&
+        Array.isArray(wuwaCollapsedState.stored) &&
+        wuwaCollapsedState.stored.length === 1 &&
+        wuwaCollapsedState.stored[0] === "wuwa"
     ),
-    JSON.stringify(restoredTagsState)
+    JSON.stringify(wuwaCollapsedState)
+  );
+
+  // 再次点击「鸣潮」恢复展开：网格恢复，collapsed-categories 清空为 []
+  await evaluate(
+    cdp,
+    sessionId,
+    `document.querySelector('[data-category-id="wuwa"] .pet-gallery-group-toggle')?.click()`
+  );
+  const wuwaRestoredState = await waitFor(
+    cdp,
+    sessionId,
+    `(() => {
+      const wuwaGroup = document.querySelector('[data-category-id="wuwa"]');
+      const wuwaToggle = wuwaGroup?.querySelector('.pet-gallery-group-toggle');
+      const cards = wuwaGroup?.querySelectorAll('.pet-gallery-grid .pet-gallery-card').length ?? 0;
+      if (!wuwaGroup || wuwaGroup.classList.contains('is-collapsed') || cards === 0) return null;
+      const raw = localStorage.getItem('desktop-pet.pet-gallery.collapsed-categories');
+      let parsed = null;
+      try { parsed = raw ? JSON.parse(raw) : null; } catch {}
+      return {
+        wuwaHasCollapsed: wuwaGroup.classList.contains('is-collapsed'),
+        wuwaCards: cards,
+        wuwaAriaExpanded: wuwaToggle?.getAttribute('aria-expanded') ?? null,
+        wuwaToggleText: (wuwaToggle?.textContent || '').trim(),
+        stored: parsed,
+      };
+    })()`,
+    5_000,
+    "鸣潮分类恢复展开"
+  );
+  check(
+    "再次点击「鸣潮」展开按钮后网格恢复且 collapsed-categories 清空为 []",
+    Boolean(
+      wuwaRestoredState &&
+        !wuwaRestoredState.wuwaHasCollapsed &&
+        wuwaRestoredState.wuwaCards > 0 &&
+        wuwaRestoredState.wuwaAriaExpanded === "true" &&
+        wuwaRestoredState.wuwaToggleText.includes("隐藏") &&
+        Array.isArray(wuwaRestoredState.stored) &&
+        wuwaRestoredState.stored.length === 0
+    ),
+    JSON.stringify(wuwaRestoredState)
+  );
+
+  // 折叠「原神」再联动折叠「鸣潮」，验证多分类独立折叠与全部恢复
+  await evaluate(
+    cdp,
+    sessionId,
+    `document.querySelector('[data-category-id="genshin"] .pet-gallery-group-toggle')?.click()`
+  );
+  const genshinCollapsedState = await waitFor(
+    cdp,
+    sessionId,
+    `(() => {
+      const genshinGroup = document.querySelector('[data-category-id="genshin"]');
+      const wuwaGroup = document.querySelector('[data-category-id="wuwa"]');
+      const genshinToggle = genshinGroup?.querySelector('.pet-gallery-group-toggle');
+      if (!genshinGroup || !genshinGroup.classList.contains('is-collapsed')) return null;
+      const raw = localStorage.getItem('desktop-pet.pet-gallery.collapsed-categories');
+      let parsed = null;
+      try { parsed = raw ? JSON.parse(raw) : null; } catch {}
+      return {
+        genshinHasCollapsed: genshinGroup.classList.contains('is-collapsed'),
+        genshinHasGrid: !!genshinGroup.querySelector('.pet-gallery-grid'),
+        genshinAriaExpanded: genshinToggle?.getAttribute('aria-expanded') ?? null,
+        genshinToggleText: (genshinToggle?.textContent || '').trim(),
+        wuwaCards: wuwaGroup?.querySelectorAll('.pet-gallery-grid .pet-gallery-card').length ?? 0,
+        stored: parsed,
+      };
+    })()`,
+    5_000,
+    "原神分类折叠生效"
+  );
+  check(
+    "点击「原神」隐藏按钮后原神收起、鸣潮保持展开且持久化 collapsed-categories=[\"genshin\"]",
+    Boolean(
+      genshinCollapsedState &&
+        genshinCollapsedState.genshinHasCollapsed &&
+        !genshinCollapsedState.genshinHasGrid &&
+        genshinCollapsedState.genshinAriaExpanded === "false" &&
+        genshinCollapsedState.genshinToggleText.includes("展开") &&
+        genshinCollapsedState.wuwaCards > 0 &&
+        Array.isArray(genshinCollapsedState.stored) &&
+        genshinCollapsedState.stored.length === 1 &&
+        genshinCollapsedState.stored[0] === "genshin"
+    ),
+    JSON.stringify(genshinCollapsedState)
+  );
+
+  await evaluate(
+    cdp,
+    sessionId,
+    `document.querySelector('[data-category-id="wuwa"] .pet-gallery-group-toggle')?.click()`
+  );
+  const bothCollapsedState = await waitFor(
+    cdp,
+    sessionId,
+    `(() => {
+      const wuwaGroup = document.querySelector('[data-category-id="wuwa"]');
+      const genshinGroup = document.querySelector('[data-category-id="genshin"]');
+      if (!wuwaGroup?.classList.contains('is-collapsed') || !genshinGroup?.classList.contains('is-collapsed')) {
+        return null;
+      }
+      const raw = localStorage.getItem('desktop-pet.pet-gallery.collapsed-categories');
+      let parsed = null;
+      try { parsed = raw ? JSON.parse(raw) : null; } catch {}
+      return {
+        wuwaHasGrid: !!wuwaGroup.querySelector('.pet-gallery-grid'),
+        genshinHasGrid: !!genshinGroup.querySelector('.pet-gallery-grid'),
+        stored: parsed,
+      };
+    })()`,
+    5_000,
+    "多分类同时折叠生效"
+  );
+  check(
+    "多个分类可同时保持折叠并共同持久化到 collapsed-categories",
+    Boolean(
+      bothCollapsedState &&
+        !bothCollapsedState.wuwaHasGrid &&
+        !bothCollapsedState.genshinHasGrid &&
+        Array.isArray(bothCollapsedState.stored) &&
+        bothCollapsedState.stored.length === 2 &&
+        bothCollapsedState.stored.includes("genshin") &&
+        bothCollapsedState.stored.includes("wuwa")
+    ),
+    JSON.stringify(bothCollapsedState)
+  );
+
+  await evaluate(
+    cdp,
+    sessionId,
+    `document.querySelector('[data-category-id="wuwa"] .pet-gallery-group-toggle')?.click()`
+  );
+  await evaluate(
+    cdp,
+    sessionId,
+    `document.querySelector('[data-category-id="genshin"] .pet-gallery-group-toggle')?.click()`
+  );
+  const bothRestoredState = await waitFor(
+    cdp,
+    sessionId,
+    `(() => {
+      const wuwaGroup = document.querySelector('[data-category-id="wuwa"]');
+      const genshinGroup = document.querySelector('[data-category-id="genshin"]');
+      const wuwaCards = wuwaGroup?.querySelectorAll('.pet-gallery-grid .pet-gallery-card').length ?? 0;
+      const genshinCards = genshinGroup?.querySelectorAll('.pet-gallery-grid .pet-gallery-card').length ?? 0;
+      if (
+        !wuwaGroup ||
+        !genshinGroup ||
+        wuwaGroup.classList.contains('is-collapsed') ||
+        genshinGroup.classList.contains('is-collapsed') ||
+        wuwaCards === 0 ||
+        genshinCards === 0
+      ) {
+        return null;
+      }
+      const raw = localStorage.getItem('desktop-pet.pet-gallery.collapsed-categories');
+      let parsed = null;
+      try { parsed = raw ? JSON.parse(raw) : null; } catch {}
+      return { wuwaCards, genshinCards, stored: parsed };
+    })()`,
+    5_000,
+    "多分类恢复展开"
+  );
+  check(
+    "逐一恢复各分类展开后全部角色网格恢复且 collapsed-categories 为 []",
+    Boolean(
+      bothRestoredState &&
+        bothRestoredState.wuwaCards > 0 &&
+        bothRestoredState.genshinCards > 0 &&
+        Array.isArray(bothRestoredState.stored) &&
+        bothRestoredState.stored.length === 0
+    ),
+    JSON.stringify(bothRestoredState)
+  );
+
+  // 卡片尺寸、简介到标签紧凑间距、标签栏横向溢出与滑动防误选校验
+  const cardTagMetrics = await evaluate(
+    cdp,
+    sessionId,
+    `(() => {
+      const cards = Array.from(document.querySelectorAll('.pet-gallery-card'));
+      if (cards.length === 0) return null;
+      const items = cards.map((card) => {
+        const name = (card.querySelector('.pet-gallery-card-name')?.textContent || '').trim();
+        const rect = card.getBoundingClientRect();
+        const tagline = card.querySelector('.pet-gallery-card-tagline');
+        const tags = card.querySelector('.pet-gallery-card-tags');
+        const taglineRect = tagline?.getBoundingClientRect() ?? null;
+        const tagsRect = tags?.getBoundingClientRect() ?? null;
+        const gap =
+          taglineRect && tagsRect ? Number((tagsRect.top - taglineRect.bottom).toFixed(2)) : null;
+        return {
+          name,
+          selected: card.classList.contains('is-selected'),
+          w: Math.round(rect.width),
+          h: Math.round(rect.height),
+          hasTags: !!tags,
+          overflowX: tags ? getComputedStyle(tags).overflowX : null,
+          scrollWidth: tags ? tags.scrollWidth : 0,
+          clientWidth: tags ? tags.clientWidth : 0,
+          gap,
+        };
+      });
+      return {
+        cardCount: items.length,
+        allFixedSize: items.every((item) => item.w === 196 && item.h === 252),
+        allHaveTags: items.every((item) => item.hasTags),
+        allOverflowAuto: items.every((item) => item.overflowX === 'auto'),
+        allTightGap: items.every((item) => item.gap !== null && item.gap >= 0 && item.gap <= 14),
+        overflowingNames: items
+          .filter((item) => item.scrollWidth > item.clientWidth)
+          .map((item) => item.name),
+        items,
+      };
+    })()`
+  );
+  check(
+    "所有角色卡片保持 196×252、简介到标签间距紧凑（0~14px）且标签栏 overflowX=auto 支持溢出滚动",
+    Boolean(
+      cardTagMetrics &&
+        cardTagMetrics.cardCount > 0 &&
+        cardTagMetrics.allFixedSize &&
+        cardTagMetrics.allHaveTags &&
+        cardTagMetrics.allOverflowAuto &&
+        cardTagMetrics.allTightGap &&
+        cardTagMetrics.overflowingNames.includes("爱弥斯") &&
+        cardTagMetrics.overflowingNames.includes("胡桃")
+    ),
+    JSON.stringify(cardTagMetrics)
+  );
+
+  // 对首个溢出标签栏派发滚轮事件横向滚动并校验 scrollLeft > 0
+  await evaluate(
+    cdp,
+    sessionId,
+    `(() => {
+      const firstCard = Array.from(document.querySelectorAll('.pet-gallery-card'))
+        .find((card) => {
+          const tags = card.querySelector('.pet-gallery-card-tags');
+          return tags && tags.scrollWidth > tags.clientWidth;
+        });
+      firstCard?.scrollIntoView({ block: 'center' });
+      return !!firstCard;
+    })()`
+  );
+  await new Promise((r) => setTimeout(r, 120));
+  const firstOverflowPoint = await evaluate(
+    cdp,
+    sessionId,
+    `(() => {
+      const tags = Array.from(document.querySelectorAll('.pet-gallery-card .pet-gallery-card-tags'))
+        .find((el) => el.scrollWidth > el.clientWidth);
+      if (!tags) return null;
+      const rect = tags.getBoundingClientRect();
+      return {
+        x: Math.round(rect.left + rect.width / 2),
+        y: Math.round(rect.top + Math.min(8, rect.height / 2)),
+      };
+    })()`
+  );
+  if (firstOverflowPoint) {
+    await cdp.send(
+      "Input.dispatchMouseEvent",
+      {
+        type: "mouseWheel",
+        x: firstOverflowPoint.x,
+        y: firstOverflowPoint.y,
+        deltaX: 0,
+        deltaY: 60,
+      },
+      sessionId
+    );
+  }
+  const firstTagsScrolled = await waitFor(
+    cdp,
+    sessionId,
+    `(() => {
+      const tags = Array.from(document.querySelectorAll('.pet-gallery-card .pet-gallery-card-tags'))
+        .find((el) => el.scrollWidth > el.clientWidth);
+      if (!tags || tags.scrollLeft <= 0) return null;
+      const wrap = tags.closest('.pet-gallery-card-tags-wrap');
+      return {
+        scrollLeft: Math.round(tags.scrollLeft),
+        hasOverflowLeft: Boolean(wrap?.classList.contains('has-overflow-left')),
+      };
+    })()`,
+    3_000,
+    "首个溢出卡片标签栏横向滚动"
+  );
+  check(
+    "首个溢出卡片标签栏可通过滚轮横向滚动（scrollLeft > 0）",
+    Boolean(firstTagsScrolled && firstTagsScrolled.scrollLeft > 0),
+    JSON.stringify(firstTagsScrolled)
+  );
+
+  // 在未选中卡片的标签栏内拖拽与点击轨道均不误触切换角色；仅点击卡片本体才会切换
+  await evaluate(
+    cdp,
+    sessionId,
+    `(() => {
+      const targetCard = Array.from(document.querySelectorAll('.pet-gallery-card:not(.is-selected)'))
+        .find((card) => {
+          const tags = card.querySelector('.pet-gallery-card-tags');
+          return tags && tags.scrollWidth > tags.clientWidth;
+        });
+      targetCard?.scrollIntoView({ block: 'center' });
+      return !!targetCard;
+    })()`
+  );
+  await new Promise((r) => setTimeout(r, 120));
+  const tagInteractionSetup = await evaluate(
+    cdp,
+    sessionId,
+    `(() => {
+      const selectedName = (document.querySelector('.pet-gallery-card.is-selected .pet-gallery-card-name')?.textContent || '').trim();
+      const targetCard = Array.from(document.querySelectorAll('.pet-gallery-card:not(.is-selected)'))
+        .find((card) => {
+          const tags = card.querySelector('.pet-gallery-card-tags');
+          return tags && tags.scrollWidth > tags.clientWidth;
+        });
+      if (!targetCard) return null;
+      const targetName = (targetCard.querySelector('.pet-gallery-card-name')?.textContent || '').trim();
+      const tags = targetCard.querySelector('.pet-gallery-card-tags');
+      const rect = tags.getBoundingClientRect();
+      return {
+        selectedName,
+        targetName,
+        startX: Math.round(rect.left + rect.width * 0.78),
+        endX: Math.round(rect.left + rect.width * 0.22),
+        dragY: Math.round(rect.top + Math.min(9, rect.height / 2)),
+      };
+    })()`
+  );
+
+  let tagDragResult = null;
+  let tagTrackPoint = null;
+  if (tagInteractionSetup) {
+    const midX = Math.round((tagInteractionSetup.startX + tagInteractionSetup.endX) / 2);
+    await cdp.send(
+      "Input.dispatchMouseEvent",
+      {
+        type: "mousePressed",
+        x: tagInteractionSetup.startX,
+        y: tagInteractionSetup.dragY,
+        button: "left",
+        clickCount: 1,
+      },
+      sessionId
+    );
+    await cdp.send(
+      "Input.dispatchMouseEvent",
+      { type: "mouseMoved", x: midX, y: tagInteractionSetup.dragY, button: "left" },
+      sessionId
+    );
+    await cdp.send(
+      "Input.dispatchMouseEvent",
+      {
+        type: "mouseMoved",
+        x: tagInteractionSetup.endX,
+        y: tagInteractionSetup.dragY,
+        button: "left",
+      },
+      sessionId
+    );
+    await cdp.send(
+      "Input.dispatchMouseEvent",
+      {
+        type: "mouseReleased",
+        x: tagInteractionSetup.endX,
+        y: tagInteractionSetup.dragY,
+        button: "left",
+        clickCount: 1,
+      },
+      sessionId
+    );
+    await new Promise((r) => setTimeout(r, 200));
+    tagDragResult = await evaluate(
+      cdp,
+      sessionId,
+      `(() => {
+        const selectedName = (document.querySelector('.pet-gallery-card.is-selected .pet-gallery-card-name')?.textContent || '').trim();
+        const targetCard = Array.from(document.querySelectorAll('.pet-gallery-card'))
+          .find((card) => (card.querySelector('.pet-gallery-card-name')?.textContent || '').trim() === ${JSON.stringify(tagInteractionSetup.targetName)});
+        const tags = targetCard?.querySelector('.pet-gallery-card-tags');
+        return {
+          selectedName,
+          targetSelected: Boolean(targetCard?.classList.contains('is-selected')),
+          scrollLeft: tags ? Math.round(tags.scrollLeft) : 0,
+        };
+      })()`
+    );
+
+    // 拖拽触发卡片 hover 上移 1px 后再重新测量标签轨道坐标，避免点击落到父卡片边界外
+    tagTrackPoint = await evaluate(
+      cdp,
+      sessionId,
+      `(() => {
+        const targetCard = Array.from(document.querySelectorAll('.pet-gallery-card'))
+          .find((card) => (card.querySelector('.pet-gallery-card-name')?.textContent || '').trim() === ${JSON.stringify(tagInteractionSetup.targetName)});
+        const tags = targetCard?.querySelector('.pet-gallery-card-tags');
+        if (!tags) return null;
+        const rect = tags.getBoundingClientRect();
+        const trackClickX = Math.round(rect.left + rect.width / 2);
+        let trackClickY = null;
+        for (let y = Math.floor(rect.bottom - 2); y >= Math.ceil(rect.top + 1); y -= 1) {
+          if (document.elementFromPoint(trackClickX, y) === tags) {
+            trackClickY = y;
+            break;
+          }
+        }
+        return { trackClickX, trackClickY };
+      })()`
+    );
+
+    if (tagTrackPoint && tagTrackPoint.trackClickY !== null) {
+      await cdp.send(
+        "Input.dispatchMouseEvent",
+        {
+          type: "mousePressed",
+          x: tagTrackPoint.trackClickX,
+          y: tagTrackPoint.trackClickY,
+          button: "left",
+          clickCount: 1,
+        },
+        sessionId
+      );
+      await cdp.send(
+        "Input.dispatchMouseEvent",
+        {
+          type: "mouseReleased",
+          x: tagTrackPoint.trackClickX,
+          y: tagTrackPoint.trackClickY,
+          button: "left",
+          clickCount: 1,
+        },
+        sessionId
+      );
+    } else {
+      await evaluate(
+        cdp,
+        sessionId,
+        `(() => {
+          const targetCard = Array.from(document.querySelectorAll('.pet-gallery-card'))
+            .find((card) => (card.querySelector('.pet-gallery-card-name')?.textContent || '').trim() === ${JSON.stringify(tagInteractionSetup.targetName)});
+          targetCard?.querySelector('.pet-gallery-card-tags')?.click();
+        })()`
+      );
+    }
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  const tagTrackClickResult = await evaluate(
+    cdp,
+    sessionId,
+    `(() => ({
+      selectedName: (document.querySelector('.pet-gallery-card.is-selected .pet-gallery-card-name')?.textContent || '').trim(),
+      hasTrackHit: ${JSON.stringify(Boolean(tagTrackPoint && tagTrackPoint.trackClickY !== null))},
+      trackPoint: ${JSON.stringify(tagTrackPoint)},
+    }))()`
+  );
+  check(
+    "在标签栏内横向拖拽滚动与点击标签轨道均不会误切换当前角色",
+    Boolean(
+      tagInteractionSetup &&
+        tagDragResult &&
+        tagDragResult.scrollLeft > 0 &&
+        !tagDragResult.targetSelected &&
+        tagDragResult.selectedName === tagInteractionSetup.selectedName &&
+        tagTrackClickResult.selectedName === tagInteractionSetup.selectedName
+    ),
+    JSON.stringify({ tagInteractionSetup, tagDragResult, tagTrackClickResult })
+  );
+
+  // 点击卡片本体（非标签区）正常切换角色，随后切回默认角色（爱弥斯）以保持后续测试前置条件
+  if (tagInteractionSetup) {
+    await evaluate(
+      cdp,
+      sessionId,
+      `(() => {
+        const targetCard = Array.from(document.querySelectorAll('.pet-gallery-card'))
+          .find((card) => (card.querySelector('.pet-gallery-card-name')?.textContent || '').trim() === ${JSON.stringify(tagInteractionSetup.targetName)});
+        targetCard?.querySelector('.pet-gallery-card-name')?.click();
+      })()`
+    );
+    const switchedToTarget = await waitFor(
+      cdp,
+      sessionId,
+      `(() => {
+        const currentName = (document.querySelector('.pet-gallery-current-name')?.textContent || '').trim();
+        const targetCard = Array.from(document.querySelectorAll('.pet-gallery-card'))
+          .find((card) => (card.querySelector('.pet-gallery-card-name')?.textContent || '').trim() === ${JSON.stringify(tagInteractionSetup.targetName)});
+        return currentName === ${JSON.stringify(tagInteractionSetup.targetName)} && targetCard?.classList.contains('is-selected')
+          ? { currentName }
+          : null;
+      })()`,
+      5_000,
+      "点击角色卡片切换选中"
+    );
+    check(
+      "点击卡片本体（div[role=button]）可正常切换选中角色",
+      Boolean(switchedToTarget && switchedToTarget.currentName === tagInteractionSetup.targetName),
+      JSON.stringify(switchedToTarget)
+    );
+
+    await evaluate(
+      cdp,
+      sessionId,
+      `(() => {
+        const originCard = Array.from(document.querySelectorAll('.pet-gallery-card'))
+          .find((card) => (card.querySelector('.pet-gallery-card-name')?.textContent || '').trim() === ${JSON.stringify(tagInteractionSetup.selectedName)});
+        originCard?.click();
+      })()`
+    );
+    await waitFor(
+      cdp,
+      sessionId,
+      `(() => {
+        const currentName = (document.querySelector('.pet-gallery-current-name')?.textContent || '').trim();
+        const hasPixelNav = !!document.querySelector('.settings-nav-item[data-section="feature:pixel-form"]');
+        return currentName === ${JSON.stringify(tagInteractionSetup.selectedName)} && hasPixelNav;
+      })()`,
+      5_000,
+      "恢复默认选中角色"
+    );
+  }
+
+  // 悬停角色卡片显示完整简介自定义浮层（无原生 title 冲突、边界不裁切、移出后收起）
+  await evaluate(
+    cdp,
+    sessionId,
+    `(() => {
+      const hutaoCard = Array.from(document.querySelectorAll('.pet-gallery-card'))
+        .find((card) => (card.querySelector('.pet-gallery-card-name')?.textContent || '').trim() === '胡桃');
+      hutaoCard?.scrollIntoView({ block: 'center' });
+      return !!hutaoCard;
+    })()`
+  );
+  await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 0, y: 0 }, sessionId);
+  await new Promise((r) => setTimeout(r, 200));
+
+  const hutaoTooltipInitial = await evaluate(
+    cdp,
+    sessionId,
+    `(() => {
+      const card = Array.from(document.querySelectorAll('.pet-gallery-card'))
+        .find((el) => (el.querySelector('.pet-gallery-card-name')?.textContent || '').trim() === '胡桃');
+      const slot = card?.closest('.pet-gallery-card-slot');
+      const tooltip = slot?.querySelector('.pet-gallery-card-tooltip');
+      const tagline = card?.querySelector('.pet-gallery-card-tagline');
+      if (!card || !slot || !tooltip || !tagline) return null;
+      const rect = card.getBoundingClientRect();
+      const cs = getComputedStyle(tooltip);
+      return {
+        hasTitleAttr: tagline.hasAttribute('title'),
+        ariaDescribedBy: card.getAttribute('aria-describedby'),
+        visibility: cs.visibility,
+        opacity: Number(cs.opacity),
+        centerX: Math.round(rect.left + rect.width / 2),
+        centerY: Math.round(rect.top + rect.height / 2),
+      };
+    })()`
+  );
+  check(
+    "胡桃卡片移除原生 title 提示、绑定 aria-describedby 且悬停前简介浮层处于隐藏态",
+    Boolean(
+      hutaoTooltipInitial &&
+        !hutaoTooltipInitial.hasTitleAttr &&
+        hutaoTooltipInitial.ariaDescribedBy === "pet-card-intro-hutao" &&
+        (hutaoTooltipInitial.visibility === "hidden" || hutaoTooltipInitial.opacity === 0)
+    ),
+    JSON.stringify(hutaoTooltipInitial)
+  );
+
+  if (hutaoTooltipInitial) {
+    await cdp.send(
+      "Input.dispatchMouseEvent",
+      {
+        type: "mouseMoved",
+        x: hutaoTooltipInitial.centerX,
+        y: hutaoTooltipInitial.centerY,
+      },
+      sessionId
+    );
+  }
+  const hutaoTooltipShown = await waitFor(
+    cdp,
+    sessionId,
+    `(() => {
+      const card = Array.from(document.querySelectorAll('.pet-gallery-card'))
+        .find((el) => (el.querySelector('.pet-gallery-card-name')?.textContent || '').trim() === '胡桃');
+      const slot = card?.closest('.pet-gallery-card-slot');
+      const tooltip = slot?.querySelector('.pet-gallery-card-tooltip');
+      if (!tooltip) return null;
+      const cs = getComputedStyle(tooltip);
+      if (cs.visibility !== 'visible' || Number(cs.opacity) < 0.99) return null;
+      const container = document.querySelector('.settings-content');
+      const taglineEl = tooltip.querySelector('.pet-gallery-card-tooltip-tagline');
+      const tRect = tooltip.getBoundingClientRect();
+      const cRect = container ? container.getBoundingClientRect() : null;
+      return {
+        visibility: cs.visibility,
+        opacity: Number(cs.opacity),
+        pointerEvents: cs.pointerEvents,
+        text: (tooltip.textContent || '').trim(),
+        taglineWhiteSpace: taglineEl ? getComputedStyle(taglineEl).whiteSpace : null,
+        insideContainer: Boolean(
+          cRect &&
+            tRect.left >= cRect.left - 2 &&
+            tRect.right <= cRect.right + 2 &&
+            tRect.top >= cRect.top - 2 &&
+            tRect.bottom <= cRect.bottom + 2
+        ),
+        tooltipRect: {
+          left: Math.round(tRect.left),
+          right: Math.round(tRect.right),
+          top: Math.round(tRect.top),
+          bottom: Math.round(tRect.bottom),
+        },
+        containerRect: cRect
+          ? {
+              left: Math.round(cRect.left),
+              right: Math.round(cRect.right),
+              top: Math.round(cRect.top),
+              bottom: Math.round(cRect.bottom),
+            }
+          : null,
+      };
+    })()`,
+    3_000,
+    "悬停胡桃卡片显示完整简介浮层"
+  );
+  check(
+    "悬停胡桃卡片展示完整无截断简介、pointerEvents=none 且浮层完整落在设置内容容器内",
+    Boolean(
+      hutaoTooltipShown &&
+        hutaoTooltipShown.text.includes("往生堂第七十七代堂主 · 暗黑打油诗人") &&
+        hutaoTooltipShown.taglineWhiteSpace === "normal" &&
+        hutaoTooltipShown.pointerEvents === "none" &&
+        hutaoTooltipShown.insideContainer
+    ),
+    JSON.stringify(hutaoTooltipShown)
+  );
+
+  await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 0, y: 0 }, sessionId);
+  const hutaoTooltipDismissed = await waitFor(
+    cdp,
+    sessionId,
+    `(() => {
+      const card = Array.from(document.querySelectorAll('.pet-gallery-card'))
+        .find((el) => (el.querySelector('.pet-gallery-card-name')?.textContent || '').trim() === '胡桃');
+      const tooltip = card?.closest('.pet-gallery-card-slot')?.querySelector('.pet-gallery-card-tooltip');
+      if (!tooltip) return null;
+      const cs = getComputedStyle(tooltip);
+      const opacity = Number(cs.opacity);
+      if (cs.visibility !== 'hidden' && opacity !== 0) return null;
+      return { visibility: cs.visibility, opacity };
+    })()`,
+    3_000,
+    "鼠标移出胡桃卡片后简介浮层收起"
+  );
+  check(
+    "鼠标移出胡桃卡片后简介浮层正常收起隐藏",
+    Boolean(
+      hutaoTooltipDismissed &&
+        (hutaoTooltipDismissed.visibility === "hidden" || hutaoTooltipDismissed.opacity === 0)
+    ),
+    JSON.stringify(hutaoTooltipDismissed)
   );
 
   // 2) 自定义快捷键可正常进入录制态 + 像素形态专属快捷键

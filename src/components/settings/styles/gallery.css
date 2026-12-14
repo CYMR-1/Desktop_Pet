@@ -1,6 +1,12 @@
 /* 角色库（PetGallery）样式 */
 
 html[data-window="settings"] {
+  --card-tooltip-bg: var(--bg-elevated);
+
+  &[data-theme="light"] {
+    --card-tooltip-bg: var(--bg-surface);
+  }
+
   & .pet-gallery {
     display: flex;
     flex-direction: column;
@@ -485,9 +491,77 @@ html[data-window="settings"] {
 
   & .pet-gallery-group-header {
     display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-width: 0;
+
+    /* 即将入驻系列等未包一层 header-main 的分组头维持纵向排布 */
+    &:not(:has(> .pet-gallery-group-header-main)) {
+      flex-direction: column;
+      align-items: stretch;
+      gap: 2px;
+    }
+  }
+
+  & .pet-gallery-group-header-main {
+    flex: 1;
+    min-width: 0;
+    display: flex;
     flex-direction: column;
     gap: 2px;
-    min-width: 0;
+  }
+
+  /* 分类隐藏/展开切换胶囊按钮 */
+  & .pet-gallery-group-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+    height: 26px;
+    padding: 0 9px;
+    border-radius: 999px;
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-surface);
+    color: var(--text-secondary);
+    font-family: inherit;
+    font-size: 11.5px;
+    font-weight: 500;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+
+    & svg {
+      width: 13px;
+      height: 13px;
+      flex-shrink: 0;
+      transition: transform 150ms ease;
+    }
+
+    &.is-collapsed {
+      background: var(--bg-chip);
+      color: var(--text-primary);
+
+      & svg {
+        transform: rotate(-90deg);
+      }
+    }
+
+    &:hover {
+      background: var(--bg-elevated);
+      border-color: var(--border-hover);
+      color: var(--text-primary);
+    }
+  }
+
+  /* 单分类折叠后的轻提示容器 */
+  & .pet-gallery-collapsed-hint {
+    padding: 12px 14px;
+    border-radius: var(--radius-md);
+    border: 1px dashed var(--border-subtle);
+    background: var(--bg-subtle);
+    color: var(--text-secondary);
+    font-size: 12px;
   }
 
   & .pet-gallery-group-title-wrap {
@@ -534,6 +608,17 @@ html[data-window="settings"] {
     gap: 12px;
   }
 
+  /* 角色卡片外层槽位：承载卡片与悬浮介绍浮层，避免被卡片 overflow: hidden 裁剪 */
+  & .pet-gallery-card-slot {
+    position: relative;
+    width: 196px;
+
+    &:hover,
+    &:has(.pet-gallery-card:focus-visible) {
+      z-index: 20;
+    }
+  }
+
   & .pet-gallery-card {
     width: 196px;
     height: 252px;
@@ -550,12 +635,19 @@ html[data-window="settings"] {
     font-family: inherit;
     text-align: left;
     cursor: pointer;
+    user-select: none;
+    -webkit-user-select: none;
     transition: border-color 150ms ease, background-color 150ms ease, transform 150ms ease;
 
     &:hover {
       background: var(--bg-elevated);
       border-color: var(--card-accent-border, var(--border-strong));
       transform: translateY(-1px);
+    }
+
+    &:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
     }
 
     &.is-selected {
@@ -565,12 +657,9 @@ html[data-window="settings"] {
     }
   }
 
-  & .pet-gallery.is-tags-hidden .pet-gallery-card {
-    height: 222px;
-  }
-
   & .pet-gallery-card-figure {
-    height: 92px;
+    box-sizing: border-box;
+    height: 120px;
     flex-shrink: 0;
     border-radius: var(--radius-sm);
     background: var(--bg-figure);
@@ -659,6 +748,7 @@ html[data-window="settings"] {
   }
 
   & .pet-gallery-card-tagline {
+    flex-shrink: 0;
     margin: 0;
     font-size: 12px;
     line-height: 1.45;
@@ -669,18 +759,225 @@ html[data-window="settings"] {
     text-overflow: ellipsis;
   }
 
+  /* 角色完整介绍悬浮/聚焦浮层（仅响应 hover 与键盘 focus-visible，避免鼠标点击后残留） */
+  & .pet-gallery-card-tooltip {
+    position: absolute;
+    z-index: 20;
+    width: 224px;
+    max-width: min(240px, calc(100vw - 48px));
+    box-sizing: border-box;
+    padding: 10px 12px;
+    border-radius: var(--radius-md);
+    background: var(--card-tooltip-bg);
+    border: 1px solid var(--card-accent-border, var(--border-strong));
+    box-shadow: var(--shadow-float);
+    pointer-events: none;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    opacity: 0;
+    visibility: hidden;
+    transform: translate3d(var(--tooltip-x, 0px), var(--tooltip-y-hidden, 4px), 0);
+    transition:
+      opacity 120ms ease 0ms,
+      transform 120ms ease 0ms,
+      visibility 0ms linear 120ms;
+
+    &::after {
+      content: "";
+      position: absolute;
+      width: 8px;
+      height: 8px;
+      pointer-events: none;
+      background: var(--card-tooltip-bg);
+      transform: translateX(var(--tooltip-caret-x, 0px)) rotate(45deg);
+    }
+
+    &.is-align-center {
+      left: 50%;
+      --tooltip-x: -50%;
+      --tooltip-caret-x: -50%;
+
+      &::after {
+        left: 50%;
+      }
+    }
+
+    &.is-align-left {
+      left: 0;
+      --tooltip-x: 0px;
+      --tooltip-caret-x: 0px;
+
+      &::after {
+        left: 24px;
+      }
+    }
+
+    &.is-align-right {
+      right: 0;
+      --tooltip-x: 0px;
+      --tooltip-caret-x: 0px;
+
+      &::after {
+        right: 24px;
+      }
+    }
+
+    &.is-placement-top {
+      bottom: calc(100% + 10px);
+      --tooltip-y-hidden: 4px;
+
+      &::after {
+        bottom: -5px;
+        border-right: 1px solid var(--card-accent-border, var(--border-strong));
+        border-bottom: 1px solid var(--card-accent-border, var(--border-strong));
+      }
+    }
+
+    &.is-placement-bottom {
+      top: calc(100% + 10px);
+      --tooltip-y-hidden: -4px;
+
+      &::after {
+        top: -5px;
+        border-left: 1px solid var(--card-accent-border, var(--border-strong));
+        border-top: 1px solid var(--card-accent-border, var(--border-strong));
+      }
+    }
+  }
+
+  & .pet-gallery-card-slot:hover .pet-gallery-card-tooltip,
+  & .pet-gallery-card-slot:has(.pet-gallery-card:focus-visible) .pet-gallery-card-tooltip {
+    opacity: 1;
+    visibility: visible;
+    transform: translate3d(var(--tooltip-x, 0px), 0, 0);
+    transition:
+      opacity 150ms ease 120ms,
+      transform 150ms ease 120ms,
+      visibility 0ms linear 120ms;
+  }
+
+  & .pet-gallery-card-tooltip-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 0;
+
+    & .pet-gallery-category-badge {
+      flex-shrink: 0;
+    }
+  }
+
+  & .pet-gallery-card-tooltip-name {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-primary);
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  & .pet-gallery-card-tooltip-tagline {
+    margin: 0;
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--text-secondary);
+    white-space: normal;
+    word-break: break-word;
+  }
+
+  /* 卡片标签外层：承载左右溢出渐隐遮罩，并紧贴副标题下方 */
+  & .pet-gallery-card-tags-wrap {
+    position: relative;
+    min-width: 0;
+    margin-top: 2px;
+    flex-shrink: 0;
+    --card-tag-fade-bg: var(--bg-surface);
+
+    &::before,
+    &::after {
+      content: "";
+      position: absolute;
+      top: 0;
+      bottom: 5px;
+      width: 14px;
+      pointer-events: none;
+      z-index: 1;
+      opacity: 0;
+      transition: opacity 150ms ease;
+    }
+
+    &::before {
+      left: 0;
+      background: linear-gradient(90deg, var(--card-tag-fade-bg) 0%, transparent 100%);
+    }
+
+    &::after {
+      right: 0;
+      background: linear-gradient(270deg, var(--card-tag-fade-bg) 0%, transparent 100%);
+    }
+
+    &.has-overflow-left::before {
+      opacity: 1;
+    }
+
+    &.has-overflow-right::after {
+      opacity: 1;
+    }
+  }
+
+  & .pet-gallery-card:hover:not(.is-selected) .pet-gallery-card-tags-wrap {
+    --card-tag-fade-bg: var(--bg-elevated);
+  }
+
   & .pet-gallery-card-tags {
     display: flex;
     align-items: center;
     gap: 4px;
     flex-wrap: nowrap;
-    overflow: hidden;
-    margin-top: auto;
+    overflow-x: auto;
+    overflow-y: hidden;
+    padding-bottom: 5px;
+    margin-top: 0;
     flex-shrink: 0;
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) transparent;
+
+    &.is-scrollable {
+      cursor: grab;
+    }
+
+    &.is-dragging {
+      cursor: grabbing;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    &::-webkit-scrollbar {
+      height: 4px;
+    }
+
+    &::-webkit-scrollbar-track {
+      background: var(--scrollbar-track);
+      border-radius: 999px;
+    }
+
+    &::-webkit-scrollbar-thumb {
+      background: var(--scrollbar-thumb);
+      border-radius: 999px;
+    }
+
+    &::-webkit-scrollbar-thumb:hover {
+      background: var(--scrollbar-thumb-hover);
+    }
   }
 
   & .pet-gallery-current-banner .pet-gallery-card-tags {
     flex-wrap: wrap;
+    overflow: visible;
+    padding-bottom: 0;
     margin-top: 2px;
   }
 
