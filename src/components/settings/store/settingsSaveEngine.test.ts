@@ -70,7 +70,7 @@ function createMockEnv(initial: AppSettings = makeSettings()) {
   const transport: SettingsSaveEngineTransport = {
     fetchInitial: vi.fn(async () => ({
       settings: serverState,
-      appVersion: "0.19.2",
+      appVersion: "0.19.3",
       configPath: "C:\\mock\\settings.json",
       loadWarning: null,
     })),

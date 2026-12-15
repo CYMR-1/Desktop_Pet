@@ -6,6 +6,31 @@
 
 （暂无）
 
+## [v0.19.3] - 2026-12-15
+
+### Added
+- **Windows 低完整性自愈预检**：新增 `scripts/ensure-win-integrity.mjs`，在 `npm run tauri` 与 `npm run build:win` 执行前检测仓库根目录、`src-tauri/target/{debug,release}` 及桌面端可执行文件是否被写入 `Low Mandatory Level`（常见于 Codex Windows 沙箱），命中后自动恢复为 Medium 完整性级别，避免 `.exe` 被降权后 WebView2 初始化报 `HRESULT(0x800700AA)`。
+- **发版版本号全同步点校验**：新增 `.github/scripts/verify-release-version.mjs` 并接入 `release.yml`，在打包前逐项校验 `package.json`、`package-lock.json`（根与 `packages[""]`）、`tauri.conf.json`、`Cargo.toml`、`Cargo.lock`、`windowController.ts` 与 `settingsSaveEngine.ts` 共 8 处版本号，杜绝发版版本漂移。
+
+### Changed
+- **README 全量重写**：按 `v0.19.2` 实现重写使用指南、角色与专属能力、快捷键速查、AI 对话与授权看屏、安全边界、目录结构与开发命令，并将 `docs/EXTENDING.md` 的过时模块、快捷键与符号描述同步至当前代码。
+
+### Fixed
+- **重复右键导致菜单布局停在 `null`**：为右键菜单引入单调递增 `requestSeq` 并纳入布局生命周期依赖，菜单展开态下连续右键仍会重新测量布局并同步扩窗。
+- **游戏兼容 `hide` 未同步关闭气泡 UI**：后端在收缩气泡时无条件广播 `pet:bubble-chat-closed`，前端新增订阅与状态兜底，及时中断在途请求并关闭气泡。
+- **气泡镜像丢失新一轮首字前报错**：`bubbleMirror` 维护已关闭请求队列，仅拦截已作废请求，使上一轮完成后的新一轮首字前报错可以正常展示。
+- **气泡生成期间清空对话残留旧内容**：新增 `resolveBubbleHistorySyncAction` 与 `clearBubbleMirror`，清空代次递增时立即取消并作废镜像请求，正常与异常收尾均按基准代次清理残留文本、错误与重试提示。
+- **镜像流式期间「停止生成」失效**：气泡停止回调改为在无本地在途请求且正在镜像时，按镜像 `requestId` 调用 `cancelLlmChat`，点击外部仍只中断本地请求。
+- **`ScaleFactorChanged` 与多屏拖拽冲突**：不再提前作废内容并集，拖拽中或已有内容并集时跳过整窗夹紧；`motion.rs` 统一优先使用窗口自身缩放因子。
+- **爱弥斯像素形态朝左起降横向跳位**：媒体盒新增 `flipped` 参数并按区域宽度对称翻转显示盒横坐标。
+- **启动期目录/配置告警被覆盖**：拆出独立 `startupWarning` 状态并支持气泡高亮展示，不再随切角或打开聊天气泡被清空。
+- **对话历史同步竞态**：`clear_chat_history` 返回 `revision` 与 `clearGeneration` 供前端立即推进游标；`loadChatHistory` 增加请求代次与忙碌/修订守卫，防止慢回包覆盖实时会话；`A -> B -> A` 快速切角时 `catch` 严格按 `requestId` 校验。
+- **非致命提示遮挡正文**：对话错误、采集降级、落盘失败与截断通知统一转入轻提示槽位，不再遮挡回复正文或误挂「重试」按钮。
+- **关于页检查更新报错掩盖进度**：后端错误收尾补充下载路径判定，前端拆分 `checkError` 与 `updateResult` 渲染，进度条与「立即安装」不再被限流/断网提示覆盖。
+- **设置工作台细节**：快捷键页停留切角自动刷新徽章；冷启动深链 `feature:<id>` 延迟至初始化就绪后解析；预览模式补齐绯雪专属快捷键（共 10 项）。
+- **更新目录遗留临时文件与托盘写盘失败**：启动与下载前自动清理 `.part` 残留；托盘设置操作仅在落盘成功后广播，失败时回滚勾选态与提示文本。
+- **E2E 与完整性脚本健壮性**：`cdp-e2e.mjs` 改为动态读取 `petCatalog.json` 的目录版本；`ensure-win-integrity.mjs` 兼容 CP936 输出并修正手动修复命令引号。
+
 ## [v0.19.2] - 2026-12-14
 
 ### Added

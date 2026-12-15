@@ -675,7 +675,7 @@ export async function setAutoWalkEnabled(enabled: boolean): Promise<void> {
 /** 项目 GitHub 开源仓库地址 */
 export const PROJECT_REPOSITORY_URL = "https://github.com/CYMR-1/Desktop_Pet";
 
-const PREVIEW_APP_VERSION = "0.19.2";
+const PREVIEW_APP_VERSION = "0.19.3";
 
 /** 关于页允许打开的固定外部链接地址映射 */
 export const ABOUT_LINK_URLS: Record<AboutLinkTarget, string> = {
