@@ -8,8 +8,8 @@
     "build": "tsc --noEmit && vite build",
     "test": "vitest run",
     "preview": "vite preview",
-    "tauri": "tauri",
-    "build:win": "tauri build --bundles nsis",
+    "tauri": "node scripts/ensure-win-integrity.mjs && tauri",
+    "build:win": "node scripts/ensure-win-integrity.mjs && tauri build --bundles nsis",
     "build:portable": "node scripts/assemble-portable.mjs"
   },
   "dependencies": {
