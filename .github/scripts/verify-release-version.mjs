@@ -17,14 +17,31 @@ function readRepoText(relPath) {
   return fs.readFileSync(path.join(REPO_ROOT, relPath), "utf8");
 }
 
-/** 提取 Cargo.toml 中 [package] 段的 version 字段 */
+/** 提取 Cargo.toml 中 [package] 段的 version 字段（逐行扫描避免依赖非标准正则锚点） */
 function readCargoPackageVersion(tomlText) {
-  const pkgMatch = /^\[package\]([\s\S]*?)(?=^\[|\Z)/m.exec(tomlText);
-  if (!pkgMatch) {
-    return null;
+  let inPackageSection = false;
+  for (const rawLine of tomlText.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) {
+      continue;
+    }
+    if (line.startsWith("[")) {
+      if (inPackageSection) {
+        break;
+      }
+      if (line === "[package]") {
+        inPackageSection = true;
+      }
+      continue;
+    }
+    if (inPackageSection) {
+      const verMatch = /^version\s*=\s*"([^"]+)"/.exec(line);
+      if (verMatch) {
+        return verMatch[1];
+      }
+    }
   }
-  const verMatch = /^version\s*=\s*"([^"]+)"/m.exec(pkgMatch[1]);
-  return verMatch ? verMatch[1] : null;
+  return null;
 }
 
 /** 提取 Cargo.lock 中 name = "desktop-pet" 对应包的 version 字段 */
