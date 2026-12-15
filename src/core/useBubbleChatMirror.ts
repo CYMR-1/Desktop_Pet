@@ -1,7 +1,12 @@
 import { useEffect, useRef, type RefObject } from "react";
 
 import { extractLatestTurnPreview } from "./overlayLayout";
-import { reduceBubbleMirror, type BubbleMirrorState } from "./bubbleMirror";
+import {
+  clearBubbleMirror,
+  reduceBubbleMirror,
+  resolveBubbleHistorySyncAction,
+  type BubbleMirrorState,
+} from "./bubbleMirror";
 import type { PetId } from "./types";
 import { subscribeChatHistory } from "./chatHistory";
 import { subscribeChatBubbleStream } from "./windowController";
@@ -57,6 +62,8 @@ export interface BubbleChatMirrorOptions {
   cancelBubbleDeltaFlush: () => void;
   /** 历史落盘后把预览文本写回气泡并复位流式态 */
   onApplyHistory: (preview: BubbleHistoryPreview) => void;
+  /** 另一窗口递增清空代次时，立即中断当前角色正在进行的本窗口气泡请求 */
+  onClearActiveRequest?: () => void;
   /** 镜像状态变化后同步气泡展示态 */
   onApplyMirror: (view: BubbleMirrorView) => void;
 }
@@ -72,11 +79,14 @@ export function useBubbleChatMirror({
   bubbleStreamingTextRef,
   cancelBubbleDeltaFlush,
   onApplyHistory,
+  onClearActiveRequest,
   onApplyMirror,
 }: BubbleChatMirrorOptions): void {
   // 回调放进 ref：订阅只建立一次，避免每次渲染都重订阅（与原实现的生命周期保持一致）
   const applyHistoryRef = useRef(onApplyHistory);
   applyHistoryRef.current = onApplyHistory;
+  const clearActiveRequestRef = useRef(onClearActiveRequest);
+  clearActiveRequestRef.current = onClearActiveRequest;
   const applyMirrorRef = useRef(onApplyMirror);
   applyMirrorRef.current = onApplyMirror;
 
@@ -98,12 +108,22 @@ export function useBubbleChatMirror({
       const prevRevision = bubbleHistoryRevisionRef.current.get(event.petId) ?? 0;
       const prevClearGen = bubbleClearGenerationRef?.current?.get(event.petId) ?? 0;
       const eventClearGen = event.clearGeneration ?? prevClearGen;
+      const hasActiveLocalRequestForPet =
+        activeBubbleReqRef.current !== null &&
+        activeBubbleReqRef.current.petId === currentPetIdRef.current;
 
-      // 清空代次回退，或同代次下修订号回退：属于乱序/过期广播，直接丢弃
-      if (eventClearGen < prevClearGen) {
-        return;
-      }
-      if (eventClearGen === prevClearGen && event.revision > 0 && event.revision < prevRevision) {
+      const action = resolveBubbleHistorySyncAction({
+        eventPetId: event.petId,
+        currentPetId: currentPetIdRef.current,
+        eventRevision: event.revision,
+        prevRevision,
+        eventClearGen,
+        prevClearGen,
+        hasActiveLocalRequestForPet,
+        mirrorStreamActive: mirrorStreamActiveRef.current,
+      });
+
+      if (action === "ignore_stale") {
         return;
       }
       if (event.clearGeneration !== undefined) {
@@ -119,23 +139,19 @@ export function useBubbleChatMirror({
         );
       }
 
-      if (event.petId !== currentPetIdRef.current) {
+      if (action === "cursor_only" || action === "skip_busy") {
         return;
       }
-      // 仅当本窗口自己还有未完成的同角色流式请求时才跳过；否则一律以历史为准。
-      // 对话窗口的会话属于「外部更新」，若此时仍残留气泡流式态（如请求被中断后未复位），
-      // 必须解除流式态，否则气泡会一直停留在「正在思考」而看不到任何回复。
-      if (
-        activeBubbleReqRef.current !== null &&
-        activeBubbleReqRef.current.petId === currentPetIdRef.current
-      ) {
-        return;
+
+      if (action === "clear_and_apply") {
+        // 另一窗口触发「清空对话」：先中断当前角色正在进行的本窗口请求并作废镜像流，再清空展示
+        if (hasActiveLocalRequestForPet) {
+          clearActiveRequestRef.current?.();
+        }
+        bubbleMirrorRef.current = clearBubbleMirror(bubbleMirrorRef.current);
+        mirrorStreamActiveRef.current = false;
       }
-      // 对话窗口的实时镜像正在进行时，历史落盘事件可能先于最后一段增量到达，
-      // 此时保留实时文本，交由镜像的 done 事件收尾，避免内容回退。
-      if (mirrorStreamActiveRef.current) {
-        return;
-      }
+
       const preview = extractLatestTurnPreview(event.messages);
       applyHistoryRef.current(preview);
       cancelBubbleDeltaFlush();

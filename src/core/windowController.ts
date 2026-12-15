@@ -1433,6 +1433,16 @@ export async function subscribeWindowBlurred(onBlur: () => void): Promise<Unlist
   });
 }
 
+/** 订阅后端主动收起气泡聊天通知（例如游戏兼容隐藏触发气泡收缩时同步通知前端） */
+export async function subscribeBubbleChatClosed(onClosed: () => void): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  return safeListen("pet:bubble-chat-closed", () => {
+    onClosed();
+  });
+}
+
 /** 订阅主窗口尺寸调整完成事件（用于缩扩后按新视口重算交互热区） */
 export async function subscribeMainWindowResized(onResized: () => void): Promise<UnlistenFn> {
   if (!isTauriRuntime()) {

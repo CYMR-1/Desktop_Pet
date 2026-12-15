@@ -16,6 +16,18 @@
  *   node scripts/verify/cdp-e2e.mjs --scenario real-runtime     --port 9333 --url "" 
  */
 
+import { readFileSync } from "node:fs";
+import { dirname, resolve as resolvePath } from "node:path";
+import { fileURLToPath } from "node:url";
+
+// 从单一目录源动态读取预期版本号，避免目录升级后验证脚本因硬编码失配
+const EXPECTED_CATALOG_VERSION = JSON.parse(
+  readFileSync(
+    resolvePath(dirname(fileURLToPath(import.meta.url)), "../../src/core/petCatalog.json"),
+    "utf8"
+  )
+).catalogVersion;
+
 const args = process.argv.slice(2);
 function arg(name, fallback = null) {
   const i = args.indexOf(`--${name}`);
@@ -2615,7 +2627,11 @@ async function scenarioRealRuntime(browser, sessionId, port) {
   );
 
   const version = await invokeOn(sessionId, "get_pet_catalog_version");
-  check("目录版本命令返回与内置目录一致（1）", version.ok && version.value === 1, JSON.stringify(version));
+  check(
+    `目录版本命令返回与内置目录一致（${EXPECTED_CATALOG_VERSION}）`,
+    version.ok && version.value === EXPECTED_CATALOG_VERSION,
+    JSON.stringify(version)
+  );
 
   // 屏幕采集：按真实开关状态自适应断言
   const screenViewEnabled = Boolean(current?.llm?.screenViewEnabled);

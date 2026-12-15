@@ -507,8 +507,12 @@ pub(crate) fn reconcile_game_compat_state(
     } else {
         false
     };
-    if do_shrink_bubble && !menu_collapsed {
-        apply_main_window_scale(window, scale, false);
+    if do_shrink_bubble {
+        // 无论是否由 collapse_menu_panel 一并收回尺寸，都必须通知主窗口同步关闭气泡 UI 与中断在途请求
+        let _ = app.emit_to("main", "pet:bubble-chat-closed", ());
+        if !menu_collapsed {
+            apply_main_window_scale(window, scale, false);
+        }
     }
     if let Some(aot) = do_set_always_on_top {
         let _ = window.set_always_on_top(aot);

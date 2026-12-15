@@ -113,6 +113,7 @@ import {
   stepPetMove,
   stepPetWalk,
   dockPetToEdge,
+  subscribeBubbleChatClosed,
   subscribeChatDelta,
   subscribeChatReplyBubble,
   subscribeGameCompatChanged,
@@ -226,10 +227,16 @@ export function App() {
   const [bubbleStreaming, setBubbleStreaming] = useState<boolean>(false);
   const [bubbleErrorText, setBubbleErrorText] = useState<string | null>(null);
   const [walkDirection, setWalkDirection] = useState<-1 | 1 | null>(null);
-  const [menuState, setMenuState] = useState<{ open: boolean; x: number; y: number }>({
+  const [menuState, setMenuState] = useState<{
+    open: boolean;
+    x: number;
+    y: number;
+    requestSeq: number;
+  }>({
     open: false,
     x: 0,
     y: 0,
+    requestSeq: 0,
   });
   /**
    * 右键菜单展开布局（后端按屏幕空间决定菜单放在角色哪一侧）
@@ -723,6 +730,22 @@ export function App() {
     // 截屏缓存（单张全屏 PNG 数 MB）随本轮对话结束一起释放，不长期驻留
     screenFrameCacheRef.current = null;
   }, [cancelBubbleDeltaFlush]);
+
+  /** 气泡「停止生成」按钮：优先中断本窗口请求，镜像独立对话窗口流式输出时则中断远端请求 */
+  const handleStopBubbleStreaming = useCallback(() => {
+    if (activeBubbleReqRef.current) {
+      cancelActiveBubbleRequest();
+      return;
+    }
+    const mirroredRequestId = mirrorStreamActiveRef.current
+      ? bubbleMirrorRef.current.requestId
+      : null;
+    if (mirroredRequestId) {
+      void cancelLlmChat(mirroredRequestId).catch(() => {
+        // 远端请求可能已在同毫秒内收尾，忽略取消失败即可
+      });
+    }
+  }, [cancelActiveBubbleRequest]);
 
   const syncBubblePreviewFromHistory = useCallback(async (targetPetId: PetId) => {
     // 读盘失败不能让气泡静默空着，也不能抛出未处理拒绝：只提示、不阻断输入
@@ -1218,6 +1241,7 @@ export function App() {
     let unlistenResetPosition: () => void = () => {};
     let unlistenChatReply: () => void = () => {};
     let unlistenChatDelta: () => void = () => {};
+    let unlistenBubbleChatClosed: () => void = () => {};
     let unlistenGameCompat: () => void = () => {};
     let unlistenMainResized: () => void = () => {};
     let unlistenPixelFormCmd: () => void = () => {};
@@ -1364,16 +1388,36 @@ export function App() {
       }
     });
 
-    // 订阅游戏兼容模式状态事件，激活期间暂停桌面自主漫步
+    // 订阅游戏兼容模式状态事件，激活期间暂停桌面自主漫步；hide 行为触发时兜底同步收起气泡
     void subscribeGameCompatChanged((event) => {
       if (!disposed) {
         setGameCompatActive(event.active);
+        if (event.active && event.behavior === "hide" && bubbleChatOpenRef.current) {
+          cancelActiveBubbleRequest();
+          bubbleReplyReceivedRef.current = false;
+          setBubbleChatOpen(false);
+        }
       }
     }).then((unlisten) => {
       if (disposed) {
         unlisten();
       } else {
         unlistenGameCompat = unlisten;
+      }
+    });
+
+    // 订阅后端主动收起气泡聊天通知（例如游戏兼容隐藏触发气泡收缩时同步关闭前端 UI）
+    void subscribeBubbleChatClosed(() => {
+      if (!disposed && bubbleChatOpenRef.current) {
+        cancelActiveBubbleRequest();
+        bubbleReplyReceivedRef.current = false;
+        setBubbleChatOpen(false);
+      }
+    }).then((unlisten) => {
+      if (disposed) {
+        unlisten();
+      } else {
+        unlistenBubbleChatClosed = unlisten;
       }
     });
 
@@ -1437,6 +1481,7 @@ export function App() {
       unlistenResetPosition();
       unlistenChatReply();
       unlistenChatDelta();
+      unlistenBubbleChatClosed();
       unlistenGameCompat();
       unlistenMainResized();
       unlistenPixelFormCmd();
@@ -1496,6 +1541,11 @@ export function App() {
       setBubbleReplyText(preview.replyText);
       setBubbleStreaming(false);
       setBubbleErrorText(null);
+    },
+    onClearActiveRequest: () => {
+      cancelActiveBubbleRequest();
+      activeBubbleReqRef.current = null;
+      bubbleReplyReceivedRef.current = false;
     },
     onApplyMirror: (view) => {
       setBubbleReplyText(view.text);
@@ -2491,7 +2541,7 @@ export function App() {
       window.removeEventListener("blur", handleWindowBlur);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
-  }, [applyMenuPanelToStage, closeMenu, menuState.open]);
+  }, [applyMenuPanelToStage, closeMenu, menuState.open, menuState.requestSeq]);
 
   /** 取消尚未结算的双击（开始拖拽、打开菜单或聊天时优先响应更明确的交互） */
   const cancelPendingDoubleClick = () => {
@@ -2761,11 +2811,12 @@ export function App() {
     // 记录最新意图与会话号：后续异步收尾（扩窗 / 清内边距）都要以它为准
     menuSessionRef.current += 1;
     menuOpenDesiredRef.current = true;
-    setMenuState({
+    setMenuState((prev) => ({
       open: true,
       x: event.clientX,
       y: event.clientY,
-    });
+      requestSeq: prev.requestSeq + 1,
+    }));
   };
 
   const handleSwitchPet = useCallback(
@@ -2920,6 +2971,8 @@ export function App() {
         screenFrameCacheRef.current = null;
       }
 
+      const baseClearGen = requestClearGeneration ?? 0;
+
       try {
         const fullReply = await sendLlmChat({
           requestId,
@@ -2939,12 +2992,14 @@ export function App() {
         bubbleStreamingTextRef.current = "";
 
         if (resolvedContent) {
-          const latestClearGen = bubbleClearGenerationRef.current.get(targetPetId);
-          if (
-            latestClearGen !== undefined &&
-            requestClearGeneration !== undefined &&
-            latestClearGen > requestClearGeneration
-          ) {
+          const latestClearGen = bubbleClearGenerationRef.current.get(targetPetId) ?? 0;
+          if (latestClearGen > baseClearGen) {
+            if (currentPetIdRef.current === targetPetId) {
+              setBubbleReplyText("");
+              setBubbleLastUserText("");
+              setBubbleErrorText(null);
+              bubbleReplyReceivedRef.current = false;
+            }
             return;
           }
           // 先回显已收到的完整回复，再落盘：落盘失败（磁盘满/权限）绝不能让用户看到空白
@@ -2987,12 +3042,14 @@ export function App() {
           setBubbleErrorText(requestContext.streamError);
         }
       } catch (error: unknown) {
-        // 成功分支已把 ref 置空，此时 ref 为空说明失败来自本请求自身（落盘等后续步骤），
-        // 只有被更新的请求接管或已切角时才需要静默返回。
+        const latestClearGen = bubbleClearGenerationRef.current.get(targetPetId) ?? 0;
+        // 成功分支已把 ref 置空，此时 ref 为空说明失败来自本请求自身（落盘等后续步骤）；
+        // 若已被「清空对话」提前接管并置空（latestClearGen > baseClearGen），或被更新请求接管/已切角，则静默返回。
         if (
           currentPetIdRef.current !== targetPetId ||
           (activeBubbleReqRef.current !== null &&
-            activeBubbleReqRef.current.requestId !== requestId)
+            activeBubbleReqRef.current.requestId !== requestId) ||
+          (activeBubbleReqRef.current === null && latestClearGen > baseClearGen)
         ) {
           return;
         }
@@ -3004,16 +3061,16 @@ export function App() {
         bubbleStreamingTextRef.current = "";
         setBubbleStreaming(false);
 
+        if (latestClearGen > baseClearGen) {
+          setBubbleReplyText("");
+          setBubbleLastUserText("");
+          setBubbleErrorText(null);
+          bubbleReplyReceivedRef.current = false;
+          return;
+        }
+
         if (wasCancelled) {
           if (partialContent) {
-            const latestClearGen = bubbleClearGenerationRef.current.get(targetPetId);
-            if (
-              latestClearGen !== undefined &&
-              requestClearGeneration !== undefined &&
-              latestClearGen > requestClearGeneration
-            ) {
-              return;
-            }
             if (currentPetIdRef.current === targetPetId) {
               setBubbleReplyText(partialContent);
               bubbleReplyReceivedRef.current = true;
@@ -3325,7 +3382,7 @@ export function App() {
           onSend={() => {
             void handleBubbleSend();
           }}
-          onCancel={cancelActiveBubbleRequest}
+          onCancel={handleStopBubbleStreaming}
           onRetry={() => {
             void handleBubbleRetry();
           }}

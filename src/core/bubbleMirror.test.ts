@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 
 import {
   EMPTY_BUBBLE_MIRROR,
+  clearBubbleMirror,
   reduceBubbleMirror,
+  resolveBubbleHistorySyncAction,
   type BubbleMirrorEvent,
   type BubbleMirrorState,
 } from "./bubbleMirror";
@@ -119,5 +121,143 @@ describe("reduceBubbleMirror 流式镜像收尾", () => {
     expect(state.text).toBe("新回复");
     expect(state.streaming).toBe(false);
     expect(state.active).toBe(false);
+  });
+
+  it("第二轮在首字前直接报错时必须切换到新请求并展示错误", () => {
+    const state = applyAll([
+      event({ requestId: "r1", delta: "第一轮回复", done: true }),
+      event({ requestId: "r2", delta: "", done: true, error: "接口鉴权失败（HTTP 401）" }),
+    ]);
+    expect(state.requestId).toBe("r2");
+    expect(state.text).toBe("");
+    expect(state.streaming).toBe(false);
+    expect(state.active).toBe(false);
+    expect(state.error).toBe("接口鉴权失败（HTTP 401）");
+  });
+
+  it("连续多轮首字前报错及后续恢复正常流时，错误正确切换与清零", () => {
+    const state = applyAll([
+      event({ requestId: "r1", delta: "上一轮完成", done: true }),
+      event({ requestId: "r2", delta: "", done: true, error: "接口超时" }),
+      event({ requestId: "r3", delta: "", done: true, error: "余额不足" }),
+      event({ requestId: "r4", delta: "恢复正常", done: true }),
+    ]);
+    expect(state.requestId).toBe("r4");
+    expect(state.text).toBe("恢复正常");
+    expect(state.streaming).toBe(false);
+    expect(state.active).toBe(false);
+    expect(state.error).toBeNull();
+  });
+
+  it("已被取代的旧流在新流完成后才迟到发送带 error 的 done，仍必须拦截不得覆盖新回复", () => {
+    const state = applyAll([
+      event({ requestId: "old-req", delta: "旧流文本" }),
+      event({ requestId: "new-req", delta: "新流完整回复", done: true }),
+      event({ requestId: "old-req", delta: "", done: true, error: "旧流超时中断" }),
+    ]);
+    expect(state.requestId).toBe("new-req");
+    expect(state.text).toBe("新流完整回复");
+    expect(state.streaming).toBe(false);
+    expect(state.active).toBe(false);
+    expect(state.error).toBeNull();
+  });
+
+  it("上一轮完成后，新请求在首字前无错取消（纯 done）不得抹掉上一轮回复", () => {
+    const state = applyAll([
+      event({ requestId: "r1", delta: "上一轮完整回复", done: true }),
+      event({ requestId: "r2", delta: "", done: true, error: null }),
+    ]);
+    expect(state.requestId).toBe("r1");
+    expect(state.text).toBe("上一轮完整回复");
+    expect(state.streaming).toBe(false);
+    expect(state.active).toBe(false);
+    expect(state.error).toBeNull();
+  });
+
+  it("clearBubbleMirror 后拦截被清空请求的迟到尾包，同时放行后续全新请求", () => {
+    const mid = applyAll([event({ requestId: "cleared-req", delta: "被清空前内容" })]);
+    const cleared = clearBubbleMirror(mid);
+    expect(cleared.requestId).toBeNull();
+    expect(cleared.text).toBe("");
+    expect(cleared.streaming).toBe(false);
+    expect(cleared.active).toBe(false);
+
+    // 被清空请求的迟到增量与错误尾包均应被拦截
+    const afterLateDelta = reduceBubbleMirror(
+      cleared,
+      event({ requestId: "cleared-req", delta: "迟到增量" })
+    );
+    expect(afterLateDelta).toBe(cleared);
+    const afterLateErr = reduceBubbleMirror(
+      cleared,
+      event({ requestId: "cleared-req", done: true, error: "迟到错误" })
+    );
+    expect(afterLateErr).toBe(cleared);
+
+    // 全新请求的增量与首字前报错均正常响应
+    const freshErr = reduceBubbleMirror(
+      cleared,
+      event({ requestId: "fresh-err", done: true, error: "新请求报错" })
+    );
+    expect(freshErr.requestId).toBe("fresh-err");
+    expect(freshErr.error).toBe("新请求报错");
+
+    const freshStream = reduceBubbleMirror(
+      freshErr,
+      event({ requestId: "fresh-ok", delta: "新会话回复", done: true })
+    );
+    expect(freshStream.requestId).toBe("fresh-ok");
+    expect(freshStream.text).toBe("新会话回复");
+    expect(freshStream.error).toBeNull();
+  });
+});
+
+describe("resolveBubbleHistorySyncAction 历史同步裁决", () => {
+  const baseInput = {
+    eventPetId: "aemeath",
+    currentPetId: "aemeath",
+    eventRevision: 5,
+    prevRevision: 4,
+    eventClearGen: 1,
+    prevClearGen: 1,
+    hasActiveLocalRequestForPet: false,
+    mirrorStreamActive: false,
+  };
+
+  it("拦截清空代次回退与同代次修订号回退的乱序事件", () => {
+    expect(
+      resolveBubbleHistorySyncAction({ ...baseInput, eventClearGen: 0, prevClearGen: 1 })
+    ).toBe("ignore_stale");
+    expect(
+      resolveBubbleHistorySyncAction({ ...baseInput, eventRevision: 3, prevRevision: 4 })
+    ).toBe("ignore_stale");
+  });
+
+  it("非当前角色仅更新同步游标，不刷新气泡展示", () => {
+    expect(
+      resolveBubbleHistorySyncAction({ ...baseInput, eventPetId: "feixue" })
+    ).toBe("cursor_only");
+  });
+
+  it("同代次下本地请求或镜像正在进行时跳过覆盖，空闲时直接应用", () => {
+    expect(
+      resolveBubbleHistorySyncAction({ ...baseInput, hasActiveLocalRequestForPet: true })
+    ).toBe("skip_busy");
+    expect(
+      resolveBubbleHistorySyncAction({ ...baseInput, mirrorStreamActive: true })
+    ).toBe("skip_busy");
+    expect(resolveBubbleHistorySyncAction(baseInput)).toBe("apply");
+  });
+
+  it("清空代次递增时，即使本地请求或镜像正在进行也必须返回 clear_and_apply", () => {
+    expect(
+      resolveBubbleHistorySyncAction({
+        ...baseInput,
+        eventClearGen: 2,
+        prevClearGen: 1,
+        hasActiveLocalRequestForPet: true,
+        mirrorStreamActive: true,
+      })
+    ).toBe("clear_and_apply");
   });
 });
