@@ -10,6 +10,12 @@ interface SpeechBubbleProps {
   replyText: string;
   streaming: boolean;
   errorText: string | null;
+  /** 非致命提示文本（例如看屏回退纯文本、超长截断或历史落盘告警），独立展示且不遮挡回复 */
+  noticeText?: string | null;
+  onDismissNotice?: () => void;
+  /** 启动期目录版本不一致或配置读取失败告警，独立于普通台词气泡，防止切角后被覆盖 */
+  startupWarning?: string | null;
+  onDismissStartupWarning?: () => void;
   inputValue: string;
   onInputChange: (value: string) => void;
   onOpenChatBubble: () => void;
@@ -34,6 +40,10 @@ export const SpeechBubble = forwardRef<HTMLDivElement, SpeechBubbleProps>(
       replyText,
       streaming,
       errorText,
+      noticeText,
+      onDismissNotice,
+      startupWarning,
+      onDismissStartupWarning,
       inputValue,
       onInputChange,
       onOpenChatBubble,
@@ -60,15 +70,43 @@ export const SpeechBubble = forwardRef<HTMLDivElement, SpeechBubbleProps>(
       return () => window.clearTimeout(timer);
     }, [chatOpen]);
 
-    // 流式输出或回复内容变化时自动滚动到底部
+    // 流式输出、回复内容或提示文本变化时自动滚动到底部
     useEffect(() => {
       if (!chatOpen || !replyScrollRef.current) {
         return;
       }
       replyScrollRef.current.scrollTop = replyScrollRef.current.scrollHeight;
-    }, [chatOpen, replyText, streaming, errorText]);
+    }, [chatOpen, replyText, streaming, errorText, noticeText, startupWarning]);
 
     if (!chatOpen) {
+      if (startupWarning) {
+        return (
+          <div
+            ref={ref}
+            className="speech-bubble is-warning"
+            role="alert"
+            title={onDismissStartupWarning ? "点击收起告警" : undefined}
+            onPointerDown={(event) => event.stopPropagation()}
+            onClick={onDismissStartupWarning}
+          >
+            <span className="speech-bubble-text">{startupWarning}</span>
+            <button
+              type="button"
+              className="speech-bubble-circle-btn speech-bubble-reply-trigger"
+              title="在气泡中发消息"
+              aria-label="在气泡中发消息"
+              onPointerDown={(event) => event.stopPropagation()}
+              onClick={(event) => {
+                event.stopPropagation();
+                onOpenChatBubble();
+              }}
+            >
+              💬
+            </button>
+          </div>
+        );
+      }
+
       if (!text) {
         return null;
       }
@@ -117,6 +155,14 @@ export const SpeechBubble = forwardRef<HTMLDivElement, SpeechBubbleProps>(
     };
 
     const canSend = llmConfigured && !streaming && inputValue.trim().length > 0;
+    const activeNotice = noticeText || startupWarning || null;
+    const handleDismissActiveNotice = () => {
+      if (noticeText) {
+        onDismissNotice?.();
+      } else if (startupWarning) {
+        onDismissStartupWarning?.();
+      }
+    };
 
     return (
       <div
@@ -167,6 +213,20 @@ export const SpeechBubble = forwardRef<HTMLDivElement, SpeechBubbleProps>(
             ) : (
               <div className="speech-bubble-reply-body is-muted">
                 对 {petName} 说点什么…
+              </div>
+            )}
+            {activeNotice && (
+              <div className="speech-bubble-notice" role="status">
+                <span className="speech-bubble-notice-text">{activeNotice}</span>
+                <button
+                  type="button"
+                  className="speech-bubble-notice-close"
+                  title="知道了"
+                  aria-label="收起提示"
+                  onClick={handleDismissActiveNotice}
+                >
+                  ×
+                </button>
               </div>
             )}
           </div>

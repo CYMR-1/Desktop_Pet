@@ -62,6 +62,14 @@ fn should_disable_ignore_cursor_events(
     !passthrough_locked && !game_passthrough_active
 }
 
+/// 判断窗口尺寸或 DPI 重整后是否应回退整窗工作区夹紧
+///
+/// 仅当此前尚未上报过可见内容并集 **且** 当前不在用户拖拽中时才执行整窗夹紧，
+/// 防止跨异构 DPI 屏幕拖拽时打断拖拽或把贴边角色强行往屏幕内拽。
+fn should_clamp_after_resize(had_content_bounds: bool, dragging: bool) -> bool {
+    !had_content_bounds && !dragging
+}
+
 pub(crate) fn apply_main_window_scale(window: &WebviewWindow, scale: f64, bubble_chat_open: bool) -> bool {
     let state = window.state::<PetWindowState>();
     let (menu_panel_side, menu_panel_width) = {
@@ -98,26 +106,27 @@ pub(crate) fn apply_main_window_scale(window: &WebviewWindow, scale: f64, bubble
         return false;
     }
 
-    // 尺寸变化后旧的轮廓 / 内容坐标已失效：先清空。
-    // 若此前存在可见内容并集，则不做整窗夹紧（否则会把贴边角色往屏幕内拽），
+    // 尺寸变化后旧的轮廓 / 内容坐标已失效：先记录是否有内容并集再清空。
+    // 若此前存在可见内容并集或正处于拖拽中，则不做整窗夹紧（避免打断跨屏拖拽或把贴边角色往屏幕内拽），
     // 交由前端按新布局重新上报后夹紧；否则回退整窗夹紧保证窗口不越界。
     let state = window.state::<PetWindowState>();
     let had_content_bounds = state.has_content_bounds();
     let passthrough_locked = state.invalidate_rects_on_resize();
-    if !had_content_bounds {
-        let _ = clamp_window_position_inner(window);
-    }
 
-    let (game_fullscreen_active, game_compat_behavior) = {
+    let (dragging, game_fullscreen_active, game_compat_behavior) = {
         let guard = match state.inner.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
         (
+            guard.dragging,
             guard.game_fullscreen_active,
             guard.settings.game_compat_behavior.clone(),
         )
     };
+    if should_clamp_after_resize(had_content_bounds, dragging) {
+        let _ = clamp_window_position_inner(window);
+    }
 
     if should_disable_ignore_cursor_events(
         passthrough_locked,
@@ -236,7 +245,7 @@ fn resize_window_atomically(
 
 #[cfg(test)]
 mod tests {
-    use super::should_disable_ignore_cursor_events;
+    use super::{should_clamp_after_resize, should_disable_ignore_cursor_events};
 
     #[test]
     fn game_fullscreen_passthrough_prevents_disabling_ignore_cursor_events() {
@@ -245,5 +254,13 @@ mod tests {
         assert!(!should_disable_ignore_cursor_events(true, false, "overlay"));
         assert!(should_disable_ignore_cursor_events(false, true, "hide"));
         assert!(should_disable_ignore_cursor_events(false, false, "overlay"));
+    }
+
+    #[test]
+    fn resize_clamp_skips_when_content_bounds_present_or_dragging() {
+        assert!(should_clamp_after_resize(false, false));
+        assert!(!should_clamp_after_resize(true, false));
+        assert!(!should_clamp_after_resize(false, true));
+        assert!(!should_clamp_after_resize(true, true));
     }
 }

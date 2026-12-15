@@ -224,11 +224,19 @@ export function SettingsProvider({ children, transport }: SettingsProviderProps)
     initialRoute.section
   );
   const [focusGroup, setFocusGroup] = useState<string | undefined>(initialRoute.focusGroup);
+  /** 记录冷启动 URL 初始请求的原始分区与尚未初始化完成时收到的定向跳转，避免初始化完成前按默认角色误裁掉 */
+  const initialRawSectionRef = useRef<string | null>(readInitialRawSectionFromUrl());
+  const pendingRawSectionRef = useRef<string | null>(null);
+  const userNavigatedRef = useRef<boolean>(false);
   const [petVisible, setPetVisible] = useState<boolean>(true);
   const [resetRevision, setResetRevision] = useState<number>(0);
 
   // 当目录一致性、后端 availableFeatures 或当前角色变化时自动收窄当前分区
+  // 初始化尚未完成前暂不收窄，避免按默认角色提前把冷启动专属深链裁回默认分区
   useEffect(() => {
+    if (!engineState.initialized) {
+      return;
+    }
     const resolved = resolveSettingsRoute(
       activeSection,
       currentPetProfile,
@@ -241,12 +249,14 @@ export function SettingsProvider({ children, transport }: SettingsProviderProps)
   }, [
     activeSection,
     currentPetProfile,
+    engineState.initialized,
     featureFilterOptions,
     catalogConsistency.consistent,
   ]);
 
   const setActiveSection = useCallback(
     (section: StudioSectionId, nextFocusGroup?: string) => {
+      userNavigatedRef.current = true;
       const resolved = resolveSettingsRoute(
         section,
         currentPetProfile,
@@ -260,6 +270,7 @@ export function SettingsProvider({ children, transport }: SettingsProviderProps)
 
   const navigateToRawSection = useCallback(
     (rawSection: string | null | undefined) => {
+      userNavigatedRef.current = true;
       const resolved = resolveSettingsRoute(
         rawSection,
         currentPetProfile,
@@ -359,32 +370,28 @@ export function SettingsProvider({ children, transport }: SettingsProviderProps)
     });
 
     void subscribeSettingsNavigate((section) => {
-      if (!disposed) {
-        const resolved = resolveSettingsRoute(
-          section,
-          getPetProfile(engine.getState().settings.petId),
-          featureFilterOptionsRef.current
-        );
-        setActiveSectionState(resolved.section);
-        setFocusGroup(resolved.focusGroup);
+      if (disposed) {
+        return;
       }
+      if (!engine.getState().initialized) {
+        // 初始配置尚未加载完成，先暂存跳转目标，待真实角色与 availableFeatures 就绪后再解析
+        pendingRawSectionRef.current = section;
+        return;
+      }
+      userNavigatedRef.current = true;
+      const resolved = resolveSettingsRoute(
+        section,
+        getPetProfile(engine.getState().settings.petId),
+        featureFilterOptionsRef.current
+      );
+      setActiveSectionState(resolved.section);
+      setFocusGroup(resolved.focusGroup);
     }).then((unlisten) => {
       if (disposed) {
         unlisten();
         return;
       }
       unlistenNavigate = unlisten;
-      void consumePendingSettingsSection().then((pendingSection) => {
-        if (!disposed && pendingSection) {
-          const resolved = resolveSettingsRoute(
-            pendingSection,
-            getPetProfile(engine.getState().settings.petId),
-            featureFilterOptionsRef.current
-          );
-          setActiveSectionState(resolved.section);
-          setFocusGroup(resolved.focusGroup);
-        }
-      });
     });
 
     window.addEventListener("focus", syncVisibility);
@@ -401,6 +408,40 @@ export function SettingsProvider({ children, transport }: SettingsProviderProps)
       }
     };
   }, [engine]);
+
+  // 初始化完成后再消费后端挂起分区与冷启动深链：此时真实 petId 与 availableFeatures 均已就绪
+  useEffect(() => {
+    if (!engineState.initialized) {
+      return;
+    }
+    let cancelled = false;
+    void consumePendingSettingsSection()
+      .catch(() => null)
+      .then((pendingSection) => {
+        if (cancelled) {
+          return;
+        }
+        const deferredNav = pendingRawSectionRef.current;
+        pendingRawSectionRef.current = null;
+        const targetRawSection =
+          pendingSection ??
+          deferredNav ??
+          (!userNavigatedRef.current ? initialRawSectionRef.current : null);
+        if (!targetRawSection) {
+          return;
+        }
+        const resolved = resolveSettingsRoute(
+          targetRawSection,
+          getPetProfile(engine.getState().settings.petId),
+          featureFilterOptionsRef.current
+        );
+        setActiveSectionState(resolved.section);
+        setFocusGroup(resolved.focusGroup);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [engine, engineState.initialized]);
 
   const visibleStudioNavItems = useMemo(
     () => getVisibleStudioNavItems(currentPetProfile, featureFilterOptions),

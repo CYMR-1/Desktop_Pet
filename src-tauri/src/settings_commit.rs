@@ -12,10 +12,9 @@
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 use tauri_plugin_autostart::ManagerExt;
 
-use crate::catalog;
 use crate::game_compat;
 use crate::settings::{save_settings_to_disk, AppSettings, PublicAppSettings};
-use crate::tray::TrayMenuState;
+use crate::tray::sync_tray_from_settings;
 use crate::{
     apply_main_window_scale, pos_trace, reconcile_game_compat_state, refresh_main_window_no_activate,
     shortcuts, PetWindowState,
@@ -193,28 +192,7 @@ where
     let is_latest = is_latest_commit(committed_commit_seq, latest_commit_seq);
 
     if is_latest {
-        if let Some(tray_state) = app.try_state::<TrayMenuState>() {
-            let _ = tray_state
-                .always_on_top_item
-                .set_checked(sanitized.always_on_top);
-            let _ = tray_state
-                .passthrough_item
-                .set_checked(sanitized.passthrough_locked);
-            let _ = tray_state
-                .lock_position_item
-                .set_checked(sanitized.lock_position);
-            let _ = tray_state
-                .auto_walk_item
-                .set_checked(sanitized.auto_walk_enabled);
-            for (id, item) in &tray_state.pet_items {
-                let _ = item.set_checked(id == &sanitized.pet_id);
-            }
-        }
-
-        if let Some(tray) = app.tray_by_id("main-tray") {
-            let tooltip = catalog::tray_tooltip_for_pet(&sanitized.pet_id);
-            let _ = tray.set_tooltip(Some(tooltip));
-        }
+        sync_tray_from_settings(app, &sanitized);
     }
 
     if let Some(window) = app.get_webview_window("main") {

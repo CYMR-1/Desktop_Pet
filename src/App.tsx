@@ -226,6 +226,10 @@ export function App() {
   const [bubbleReplyText, setBubbleReplyText] = useState<string>("");
   const [bubbleStreaming, setBubbleStreaming] = useState<boolean>(false);
   const [bubbleErrorText, setBubbleErrorText] = useState<string | null>(null);
+  /** 启动期目录版本不一致 / 配置读盘告警，独立于普通台词气泡，防止切角后被覆盖 */
+  const [startupWarning, setStartupWarning] = useState<string | null>(null);
+  /** 气泡内非致命轻提示（如看屏降级纯文本、回复截断或历史落盘失败），与阻断错误/重试分离 */
+  const [bubbleNoticeText, setBubbleNoticeText] = useState<string | null>(null);
   const [walkDirection, setWalkDirection] = useState<-1 | 1 | null>(null);
   const [menuState, setMenuState] = useState<{
     open: boolean;
@@ -442,6 +446,8 @@ export function App() {
   const bubbleHistoryRevisionRef = useRef<Map<string, number>>(new Map());
   /** 按角色记录的已应用清空代次：用于拦截清空前发起的迟到追加 */
   const bubbleClearGenerationRef = useRef<Map<string, number>>(new Map());
+  /** 气泡预览历史加载单调代次：丢弃落后于切角/清空/实时同步的慢回包 */
+  const bubbleHistoryLoadSeqRef = useRef<number>(0);
   /** 气泡发送/重试令牌：在 appendChatMessages 之前递增，关闭/切角/扩窗时立即失效 */
   const bubbleSendTokenRef = useRef<number>(0);
   /** 独立对话窗口的流式镜像是否正在进行（期间不允许历史同步覆盖实时文本） */
@@ -603,7 +609,7 @@ export function App() {
       if (cancelled || consistent || remoteVersion === null) {
         return;
       }
-      setBubbleErrorText(
+      setStartupWarning(
         `本机角色目录版本 v${remoteVersion} 与应用内置版本 v${localVersion} 不一致，` +
           "角色专属功能已停用；请重新安装应用或同步 resources/petCatalog.json"
       );
@@ -748,17 +754,32 @@ export function App() {
   }, [cancelActiveBubbleRequest]);
 
   const syncBubblePreviewFromHistory = useCallback(async (targetPetId: PetId) => {
+    const loadSeq = (bubbleHistoryLoadSeqRef.current += 1);
+    const startRevision = bubbleHistoryRevisionRef.current.get(targetPetId) ?? 0;
+    const startClearGen = bubbleClearGenerationRef.current.get(targetPetId) ?? 0;
     // 读盘失败不能让气泡静默空着，也不能抛出未处理拒绝：只提示、不阻断输入
     try {
       const history = await loadChatHistory(targetPetId);
-      if (currentPetIdRef.current !== targetPetId) {
+      if (
+        currentPetIdRef.current !== targetPetId ||
+        bubbleHistoryLoadSeqRef.current !== loadSeq ||
+        activeBubbleReqRef.current !== null ||
+        mirrorStreamActiveRef.current ||
+        (bubbleHistoryRevisionRef.current.get(targetPetId) ?? 0) > startRevision ||
+        (bubbleClearGenerationRef.current.get(targetPetId) ?? 0) > startClearGen
+      ) {
         return;
       }
       const preview = extractLatestTurnPreview(history);
       setBubbleLastUserText(preview.lastUserText);
       setBubbleReplyText(preview.replyText);
     } catch (error: unknown) {
-      if (currentPetIdRef.current === targetPetId) {
+      if (
+        currentPetIdRef.current === targetPetId &&
+        bubbleHistoryLoadSeqRef.current === loadSeq &&
+        activeBubbleReqRef.current === null &&
+        !mirrorStreamActiveRef.current
+      ) {
         setBubbleErrorText(
           `读取本地聊天记录失败：${normalizeChatErrorText(error)}`
         );
@@ -1065,6 +1086,8 @@ export function App() {
   }, [
     syncInteractiveRects,
     bubbleText,
+    startupWarning,
+    bubbleNoticeText,
     bubbleChatOpen,
     menuState.open,
     menuState.x,
@@ -1231,7 +1254,7 @@ export function App() {
       observer.disconnect();
       window.removeEventListener("resize", syncInteractiveRects);
     };
-  }, [syncInteractiveRects, bubbleText, bubbleChatOpen, menuState.open]);
+  }, [syncInteractiveRects, bubbleText, startupWarning, bubbleNoticeText, bubbleChatOpen, menuState.open]);
 
   useEffect(() => {
     let disposed = false;
@@ -1260,7 +1283,7 @@ export function App() {
         }
         // 读配置失败时界面会停在默认值（角色/缩放/AI 配置都不对），必须让用户看见
         setLlmConfigured(false);
-        setBubbleErrorText(
+        setStartupWarning(
           `读取本机配置失败，当前按默认设置运行：${normalizeChatErrorText(error)}`
         );
       });
@@ -1332,7 +1355,12 @@ export function App() {
         scheduleBubbleDeltaFlush();
       }
       if (event.error) {
-        active.streamError = event.error;
+        if (event.done) {
+          active.streamError = event.error;
+        } else {
+          // 未结束前收到的属于非致命过程提示（如看屏授权撤销），独立呈现在轻提示条
+          setBubbleNoticeText(event.error);
+        }
       }
     }).then((unlisten) => {
       if (disposed) {
@@ -1537,15 +1565,19 @@ export function App() {
     bubbleStreamingTextRef,
     cancelBubbleDeltaFlush,
     onApplyHistory: (preview) => {
+      bubbleHistoryLoadSeqRef.current += 1;
       setBubbleLastUserText(preview.lastUserText);
       setBubbleReplyText(preview.replyText);
       setBubbleStreaming(false);
       setBubbleErrorText(null);
+      setBubbleNoticeText(null);
     },
     onClearActiveRequest: () => {
+      bubbleHistoryLoadSeqRef.current += 1;
       cancelActiveBubbleRequest();
       activeBubbleReqRef.current = null;
       bubbleReplyReceivedRef.current = false;
+      setBubbleNoticeText(null);
     },
     onApplyMirror: (view) => {
       setBubbleReplyText(view.text);
@@ -1565,6 +1597,7 @@ export function App() {
     screenFrameCacheRef.current = null;
     bubbleReplyReceivedRef.current = false;
     setBubbleErrorText(null);
+    setBubbleNoticeText(null);
     setBubbleLastUserText("");
     setBubbleReplyText("");
     setBubbleInput(bubbleDraftByPetRef.current[petId] ?? "");
@@ -2921,6 +2954,7 @@ export function App() {
       bubbleMirrorRef.current = EMPTY_BUBBLE_MIRROR;
       setBubbleReplyText("");
       setBubbleErrorText(null);
+      setBubbleNoticeText(null);
       setBubbleStreaming(true);
 
       const requestMessages: ChatRequestMessage[] = history
@@ -2961,7 +2995,7 @@ export function App() {
         return;
       }
       if (screenOutcome.error) {
-        setBubbleErrorText(screenOutcome.error);
+        setBubbleNoticeText(screenOutcome.error);
       }
       // 兜底：功能已关闭时清空附件与缓存，避免任何路径把画面发出去
       if (!screenViewEnabledRef.current) {
@@ -2998,6 +3032,7 @@ export function App() {
               setBubbleReplyText("");
               setBubbleLastUserText("");
               setBubbleErrorText(null);
+              setBubbleNoticeText(null);
               bubbleReplyReceivedRef.current = false;
             }
             return;
@@ -3027,29 +3062,27 @@ export function App() {
               appended.clearGeneration
             );
           } catch (error: unknown) {
-            // 落盘失败只影响历史记录，不影响本轮回复展示
+            // 落盘失败只作为非致命轻提示，绝不遮挡已生成的完整回复或误挂「重试」按钮
             if (currentPetIdRef.current === targetPetId) {
-              setBubbleErrorText(
+              setBubbleNoticeText(
                 `回复已显示，但未能写入本地聊天记录：${normalizeChatErrorText(error)}`
               );
             }
           }
-          // 正文已完整但后端给出了提示（例如回复超长被截断），仍需让用户看到
+          // 正文已完整但后端给出了非致命提示（例如回复超长被截断），走轻提示条展示
           if (requestContext.streamError && currentPetIdRef.current === targetPetId) {
-            setBubbleErrorText(requestContext.streamError);
+            setBubbleNoticeText(requestContext.streamError);
           }
         } else if (!wasCancelled && requestContext.streamError && currentPetIdRef.current === targetPetId) {
           setBubbleErrorText(requestContext.streamError);
         }
       } catch (error: unknown) {
         const latestClearGen = bubbleClearGenerationRef.current.get(targetPetId) ?? 0;
-        // 成功分支已把 ref 置空，此时 ref 为空说明失败来自本请求自身（落盘等后续步骤）；
-        // 若已被「清空对话」提前接管并置空（latestClearGen > baseClearGen），或被更新请求接管/已切角，则静默返回。
+        // 严格要求当前仍处于原角色且活跃请求未变更：防止 A -> B -> A 快速切角后旧请求污染新会话，
+        // 同时天然拦住已被「清空对话」提前接管并置空的请求。
         if (
           currentPetIdRef.current !== targetPetId ||
-          (activeBubbleReqRef.current !== null &&
-            activeBubbleReqRef.current.requestId !== requestId) ||
-          (activeBubbleReqRef.current === null && latestClearGen > baseClearGen)
+          activeBubbleReqRef.current?.requestId !== requestId
         ) {
           return;
         }
@@ -3065,6 +3098,7 @@ export function App() {
           setBubbleReplyText("");
           setBubbleLastUserText("");
           setBubbleErrorText(null);
+          setBubbleNoticeText(null);
           bubbleReplyReceivedRef.current = false;
           return;
         }
@@ -3116,6 +3150,7 @@ export function App() {
     const targetPetId = currentPetIdRef.current;
     bubbleReplyReceivedRef.current = false;
     setBubbleErrorText(null);
+    setBubbleNoticeText(null);
     setBubbleInput(bubbleDraftByPetRef.current[targetPetId] ?? "");
     void syncBubblePreviewFromHistory(targetPetId);
     setBubbleChatOpen(true);
@@ -3373,6 +3408,10 @@ export function App() {
           replyText={bubbleReplyText}
           streaming={bubbleStreaming}
           errorText={bubbleErrorText}
+          noticeText={bubbleNoticeText}
+          onDismissNotice={() => setBubbleNoticeText(null)}
+          startupWarning={startupWarning}
+          onDismissStartupWarning={() => setStartupWarning(null)}
           inputValue={bubbleInput}
           onInputChange={handleBubbleInputChange}
           onOpenChatBubble={handleOpenBubbleChat}

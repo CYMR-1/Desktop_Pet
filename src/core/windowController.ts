@@ -19,6 +19,7 @@ import {
   type ChatDeltaEvent,
   type ChatHistoryAppendResult,
   type ChatHistoryChangedEvent,
+  type ChatHistoryClearResult,
   type ChatMessage,
   type ChatReplyBubbleEvent,
   type ChatRequestMessage,
@@ -1202,6 +1203,8 @@ function buildPreviewShortcutStatuses(settings: AppSettings): ShortcutStatusItem
     "openSettings",
     "togglePixelForm",
     "togglePixelFlight",
+    "ringFrostBell",
+    "toggleFrostFocus",
   ];
   return actions.map((action) => ({
     action,
@@ -1608,12 +1611,12 @@ export async function migrateChatHistoryRemote(
   });
 }
 
-/** 清空本机配置目录中指定角色的 AI 会话历史 */
-export async function clearChatHistoryRemote(petId: PetId): Promise<void> {
+/** 清空本机配置目录中指定角色的 AI 会话历史，并返回新的修订号与清空代次 */
+export async function clearChatHistoryRemote(petId: PetId): Promise<ChatHistoryClearResult> {
   if (!isTauriRuntime()) {
-    return;
+    return { revision: 0, clearGeneration: 0 };
   }
-  await invoke("clear_chat_history", { petId });
+  return invoke<ChatHistoryClearResult>("clear_chat_history", { petId });
 }
 
 /** 订阅跨窗口 AI 会话历史变更事件 */

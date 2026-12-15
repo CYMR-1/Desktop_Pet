@@ -21,6 +21,42 @@ import { fileURLToPath } from "node:url";
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(SCRIPT_DIR, "..");
 
+/** 将 Windows 控制台命令输出的字节流同时按 UTF-8 与 GB18030 解码，兼容英文与简体中文 CP936 环境 */
+function decodeConsoleOutput(output) {
+  if (output == null) {
+    return "";
+  }
+  if (typeof output === "string") {
+    return output;
+  }
+  const buf = Buffer.from(output);
+  const utf8Text = buf.toString("utf8");
+  try {
+    const gbText = new TextDecoder("gb18030").decode(buf);
+    return gbText === utf8Text ? utf8Text : `${utf8Text}\n${gbText}`;
+  } catch {
+    return utf8Text;
+  }
+}
+
+/** 提取异常中的可读文本（优先解码子进程 stderr / stdout 的 CP936/UTF-8 字节流） */
+function formatExecErrorDetail(error) {
+  if (error && typeof error === "object") {
+    const parts = [];
+    if ("stderr" in error && error.stderr) {
+      parts.push(decodeConsoleOutput(error.stderr).trim());
+    }
+    if ("stdout" in error && error.stdout) {
+      parts.push(decodeConsoleOutput(error.stdout).trim());
+    }
+    const streamText = parts.filter(Boolean).join(" | ");
+    if (streamText) {
+      return streamText;
+    }
+  }
+  return error instanceof Error ? error.message : String(error);
+}
+
 /** 检查 icacls 输出是否包含低完整性标签（兼容英文与中文系统输出） */
 function hasLowIntegrityLabel(aclOutput) {
   return /(?:Low Mandatory Level|低强制级别)/i.test(aclOutput);
@@ -28,10 +64,11 @@ function hasLowIntegrityLabel(aclOutput) {
 
 /** 读取目标路径当前的 NTFS ACL 与完整性标签文本 */
 function inspectAcl(targetPath) {
-  return execFileSync("icacls", [targetPath], {
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
-  });
+  return decodeConsoleOutput(
+    execFileSync("icacls", [targetPath], {
+      stdio: ["ignore", "pipe", "pipe"],
+    })
+  );
 }
 
 /**
@@ -48,7 +85,6 @@ function repairIntegrityIfNeeded(targetPath, isDirectory) {
   }
   const levelSpec = isDirectory ? "(OI)(CI)M" : "M";
   execFileSync("icacls", [targetPath, "/setintegritylevel", levelSpec], {
-    encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
   });
   return true;
@@ -89,10 +125,10 @@ function main() {
 try {
   main();
 } catch (error) {
-  const detail = error instanceof Error ? error.message : String(error);
+  const detail = formatExecErrorDetail(error);
   process.stderr.write(
     `[Desktop Pet] 检查或修复 Windows 完整性级别失败（${detail}）。若后续启动 WebView2 报 0x800700AA，请在普通终端执行：\n` +
-      `  cmd /c 'icacls "${REPO_ROOT}" /setintegritylevel (OI)(CI)M'\n`
+      `  icacls "${REPO_ROOT}" /setintegritylevel "(OI)(CI)M"\n`
   );
   // 不阻塞 CI 或无权限沙箱子命令的继续执行
   process.exit(0);

@@ -61,6 +61,14 @@ pub struct ChatHistoryAppendResult {
     pub discarded_stale: bool,
 }
 
+/// 清空聊天记录命令的返回值：本次递增后的修订号与清空代次
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatHistoryClearResult {
+    pub revision: u64,
+    pub clear_generation: u64,
+}
+
 /// 临界区内的可变状态：每个角色最近一次提交的修订号与清空代次
 #[derive(Default)]
 struct ChatHistoryInner {
@@ -638,7 +646,7 @@ pub async fn clear_chat_history(
     pet_id: String,
     window: WebviewWindow,
     app: AppHandle,
-) -> Result<(), String> {
+) -> Result<ChatHistoryClearResult, String> {
     ensure_window_label(&window, &["main", "chat", "settings"])?;
     let safe_id = sanitize_pet_id(&pet_id)?;
     let path = resolve_chat_history_path(&app, &safe_id)?;
@@ -661,7 +669,10 @@ pub async fn clear_chat_history(
             clear_generation,
         },
     );
-    Ok(())
+    Ok(ChatHistoryClearResult {
+        revision,
+        clear_generation,
+    })
 }
 
 #[cfg(test)]

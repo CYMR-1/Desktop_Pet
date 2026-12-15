@@ -2,6 +2,7 @@ import type { UnlistenFn } from "@tauri-apps/api/event";
 import type {
   ChatHistoryAppendResult,
   ChatHistoryChangedEvent,
+  ChatHistoryClearResult,
   ChatMessage,
   PetId,
 } from "./types";
@@ -171,13 +172,13 @@ export async function appendChatMessages(
   };
 }
 
-/** 清空指定角色的本地对话历史 */
-export async function clearChatHistory(petId: PetId): Promise<void> {
+/** 清空指定角色的本地对话历史（返回本次递增后的修订号与清空代次，供调用方同步游标） */
+export async function clearChatHistory(petId: PetId): Promise<ChatHistoryClearResult> {
   removeLegacyLocalStorageHistory(petId);
   if (!isTauriRuntime()) {
-    return;
+    return { revision: 0, clearGeneration: 0 };
   }
-  await clearChatHistoryRemote(petId);
+  return clearChatHistoryRemote(petId);
 }
 
 /** 订阅跨窗口 AI 会话历史变更（桌面端监听后端广播，浏览器预览监听 storage 事件） */

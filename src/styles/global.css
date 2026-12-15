@@ -70,6 +70,14 @@ html[data-window="pet"] .speech-bubble {
   animation: bubble-pop 160ms ease-out;
 }
 
+/* 启动期目录不一致 / 配置读盘告警气泡：深色半透明底配合微红边框高亮 */
+html[data-window="pet"] .speech-bubble.is-warning {
+  background: rgba(42, 22, 26, 0.94);
+  border-color: rgba(224, 93, 103, 0.56);
+  color: #ffd7db;
+  text-align: left;
+}
+
 html[data-window="pet"] .speech-bubble-text {
   display: block;
   min-width: 0;
@@ -240,6 +248,49 @@ html[data-window="pet"] .speech-bubble-pill-btn.is-danger {
 
 html[data-window="pet"] .speech-bubble-pill-btn.is-danger:hover {
   background: rgba(224, 93, 103, 0.34);
+  color: #ffffff;
+}
+
+/* 气泡内非致命轻提示条（与阻断式错误/重试分离，中性强调色展示且不覆盖回复） */
+html[data-window="pet"] .speech-bubble-notice {
+  margin-top: 6px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: var(--accent-soft, rgba(124, 138, 165, 0.18));
+  border: 1px solid var(--accent-border, rgba(124, 138, 165, 0.44));
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+html[data-window="pet"] .speech-bubble-notice-text {
+  font-size: 11px;
+  line-height: 1.38;
+  color: rgba(226, 230, 240, 0.9);
+  word-break: break-word;
+}
+
+html[data-window="pet"] .speech-bubble-notice-close {
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: rgba(226, 230, 240, 0.78);
+  font-size: 12px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+html[data-window="pet"] .speech-bubble-notice-close:hover {
+  background: rgba(255, 255, 255, 0.12);
   color: #ffffff;
 }
 

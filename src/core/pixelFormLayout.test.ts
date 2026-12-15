@@ -85,6 +85,23 @@ describe("resolvePixelMediaBox", () => {
     const box = resolvePixelMediaBox(broken, IDLE_DISPLAY);
     expect(isNaturalMediaBox(box, broken.canvas)).toBe(true);
   });
+
+  it("水平镜像（朝左起飞/降落）时，飞行素材镜像后的颈部锚点仍与待机镜像精确重合", () => {
+    const idleFlippedBox = resolvePixelMediaBox(IDLE_DISPLAY, IDLE_DISPLAY, PET_MEDIA_AREA, true);
+    expect(isNaturalMediaBox(idleFlippedBox, IDLE_DISPLAY.canvas)).toBe(true);
+
+    const flyFlippedBox = resolvePixelMediaBox(FLY_DISPLAY, IDLE_DISPLAY, PET_MEDIA_AREA, true);
+    const idleFlippedNeckX =
+      idleFlippedBox.left + (1 - IDLE_DISPLAY.neck[0]) * idleFlippedBox.width;
+    const flyFlippedNeckX =
+      flyFlippedBox.left + (1 - FLY_DISPLAY.neck[0]) * flyFlippedBox.width;
+
+    expect(flyFlippedNeckX).toBeCloseTo(idleFlippedNeckX, 5);
+    expect(flyFlippedBox.left).toBeGreaterThanOrEqual(0);
+    expect(flyFlippedBox.left + flyFlippedBox.width).toBeLessThanOrEqual(
+      PET_MEDIA_AREA.width + 0.001
+    );
+  });
 });
 
 describe("resolveBodyBoxPx", () => {

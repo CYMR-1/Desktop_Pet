@@ -125,6 +125,8 @@ export function ChatWindow() {
   const historyRevisionRef = useRef<Map<string, number>>(new Map());
   /** 按角色记录的已应用清空代次：用于拦截清空前发起的迟到追加与过期广播 */
   const clearGenerationRef = useRef<Map<string, number>>(new Map());
+  /** 历史加载请求单调代次：丢弃落后于最新切角/清空/实时落盘的慢加载结果 */
+  const historyLoadSeqRef = useRef<number>(0);
 
   const updateHistorySyncCursor = useCallback(
     (targetPetId: PetId, revision?: number, clearGeneration?: number) => {
@@ -220,9 +222,18 @@ export function ChatWindow() {
         setInputText(draftByPetRef.current[nextPetId] ?? "");
         messagesRef.current = [];
         setMessages([]);
+        const loadSeq = (historyLoadSeqRef.current += 1);
+        const startRevision = historyRevisionRef.current.get(nextPetId) ?? 0;
+        const startClearGen = clearGenerationRef.current.get(nextPetId) ?? 0;
         void loadChatHistory(nextPetId)
           .then((nextHistory) => {
-            if (currentPetIdRef.current !== nextPetId) {
+            if (
+              currentPetIdRef.current !== nextPetId ||
+              historyLoadSeqRef.current !== loadSeq ||
+              activeRequestRef.current !== null ||
+              (historyRevisionRef.current.get(nextPetId) ?? 0) > startRevision ||
+              (clearGenerationRef.current.get(nextPetId) ?? 0) > startClearGen
+            ) {
               return;
             }
             messagesRef.current = nextHistory;
@@ -230,7 +241,10 @@ export function ChatWindow() {
           })
           .catch((error: unknown) => {
             // 读取失败（IO/权限/被占用）不能静默当成空历史：明确告知用户
-            if (currentPetIdRef.current === nextPetId) {
+            if (
+              currentPetIdRef.current === nextPetId &&
+              historyLoadSeqRef.current === loadSeq
+            ) {
               setErrorText(`读取本地聊天记录失败：${normalizeChatErrorText(error)}`);
             }
           });
@@ -260,13 +274,28 @@ export function ChatWindow() {
         setSettings(payload.settings);
         setInputText(draftByPetRef.current[targetPetId] ?? "");
         // 读取失败必须让用户看见（区分「没有历史」和「读不出来」）
+        const loadSeq = (historyLoadSeqRef.current += 1);
+        const startRevision = historyRevisionRef.current.get(targetPetId) ?? 0;
+        const startClearGen = clearGenerationRef.current.get(targetPetId) ?? 0;
         const loaded = await loadChatHistory(targetPetId).catch((error: unknown) => {
-          if (!disposed && currentPetIdRef.current === targetPetId) {
+          if (
+            !disposed &&
+            currentPetIdRef.current === targetPetId &&
+            historyLoadSeqRef.current === loadSeq
+          ) {
             setErrorText(`读取本地聊天记录失败：${normalizeChatErrorText(error)}`);
           }
-          return [] as ChatMessage[];
+          return null;
         });
-        if (disposed || currentPetIdRef.current !== targetPetId) {
+        if (
+          disposed ||
+          loaded === null ||
+          currentPetIdRef.current !== targetPetId ||
+          historyLoadSeqRef.current !== loadSeq ||
+          activeRequestRef.current !== null ||
+          (historyRevisionRef.current.get(targetPetId) ?? 0) > startRevision ||
+          (clearGenerationRef.current.get(targetPetId) ?? 0) > startClearGen
+        ) {
           return;
         }
         messagesRef.current = loaded;
@@ -304,7 +333,12 @@ export function ChatWindow() {
         scheduleDeltaFlush();
       }
       if (event.error) {
-        active.streamError = event.error;
+        if (event.done) {
+          active.streamError = event.error;
+        } else {
+          // 未结束前收到的属于非致命过程提示（如查看屏幕授权撤销），走轻提示条而不阻断重试流程
+          setScreenViewNotice(event.error);
+        }
       }
     }).then((unlisten) => {
       if (disposed) {
@@ -338,6 +372,7 @@ export function ChatWindow() {
       if (activeRequestRef.current !== null) {
         return;
       }
+      historyLoadSeqRef.current += 1;
       cancelPendingDeltaFlush();
       streamingTextRef.current = "";
       setStreamingText("");
@@ -512,25 +547,25 @@ export function ChatWindow() {
               setMessages(appended.messages);
             }
           } catch (error: unknown) {
-            // 保留用户输入草稿与已回显回复，并把失败原因显式告知
-            setErrorText(
-              `回复已显示，但未能写入本地聊天记录：${normalizeChatErrorText(error)}`
-            );
+            // 落盘失败属于非致命提示（完整回复已展示），不得遮挡正文或误挂「重试上一条」
+            if (currentPetIdRef.current === targetPetId) {
+              setScreenViewNotice(
+                `回复已显示，但未能写入本地聊天记录：${normalizeChatErrorText(error)}`
+              );
+            }
           }
-          // 正文已完整但后端给出了提示（例如回复超长被截断），仍需让用户看到
-          if (requestContext.streamError) {
-            setErrorText(requestContext.streamError);
+          // 正文已完整但后端给出了非致命提示（例如回复超长被截断），走轻提示条展现
+          if (requestContext.streamError && currentPetIdRef.current === targetPetId) {
+            setScreenViewNotice(requestContext.streamError);
           }
         } else if (!wasCancelled && requestContext.streamError) {
           setErrorText(requestContext.streamError);
         }
       } catch (error: unknown) {
-        // 成功分支已把 ref 置空，此时 ref 为空说明异常来自本请求自身（如后续落盘），
-        // 只有被更新的请求接管或已切角时才需要静默返回。
+        // 严格要求当前仍为发起该请求的上下文与 requestId：防止 A -> B -> A 快速切角后旧请求污染新会话
         if (
           currentPetIdRef.current !== targetPetId ||
-          (activeRequestRef.current !== null &&
-            activeRequestRef.current.requestId !== requestId)
+          activeRequestRef.current?.requestId !== requestId
         ) {
           return;
         }
@@ -687,7 +722,10 @@ export function ChatWindow() {
     }
     const targetPetId = currentPetIdRef.current;
     try {
-      await clearChatHistory(targetPetId);
+      const cleared = await clearChatHistory(targetPetId);
+      // 同步立即推进修订号与清空代次游标，防止清空后立刻发送被当成上一代次过期消息丢弃
+      updateHistorySyncCursor(targetPetId, cleared.revision, cleared.clearGeneration);
+      historyLoadSeqRef.current += 1;
       if (currentPetIdRef.current !== targetPetId) {
         return;
       }
@@ -700,7 +738,7 @@ export function ChatWindow() {
         setErrorText(`清空对话记录失败：${normalizeChatErrorText(error)}`);
       }
     }
-  }, [isStreaming]);
+  }, [isStreaming, updateHistorySyncCursor]);
 
   const handleComposerKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (

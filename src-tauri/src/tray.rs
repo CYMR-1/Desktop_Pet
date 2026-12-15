@@ -26,14 +26,53 @@ pub(crate) struct TrayMenuState {
     pub(crate) pet_items: Vec<(String, CheckMenuItem<tauri::Wry>)>,
 }
 
-/// 托盘切换宠物角色并持久化
+/// 按最新配置同步托盘勾选状态与悬浮提示
+pub(crate) fn sync_tray_from_settings(app_handle: &AppHandle, settings: &AppSettings) {
+    if let Some(tray_state) = app_handle.try_state::<TrayMenuState>() {
+        let _ = tray_state
+            .always_on_top_item
+            .set_checked(settings.always_on_top);
+        let _ = tray_state
+            .passthrough_item
+            .set_checked(settings.passthrough_locked);
+        let _ = tray_state
+            .lock_position_item
+            .set_checked(settings.lock_position);
+        let _ = tray_state
+            .auto_walk_item
+            .set_checked(settings.auto_walk_enabled);
+        for (id, item) in &tray_state.pet_items {
+            let _ = item.set_checked(id == &settings.pet_id);
+        }
+    }
+
+    if let Some(tray) = app_handle.tray_by_id("main-tray") {
+        let tooltip = catalog::tray_tooltip_for_pet(&settings.pet_id);
+        let _ = tray.set_tooltip(Some(tooltip));
+    }
+}
+
+/// 托盘切换写入失败时，依据后端真实内存配置回滚所有勾选状态与悬浮提示
+fn rollback_tray_menu_state(app_handle: &AppHandle) {
+    if let Some(state) = app_handle.try_state::<crate::PetWindowState>() {
+        let current = state.snapshot_settings();
+        sync_tray_from_settings(app_handle, &current);
+    }
+}
+
+/// 托盘切换宠物角色并持久化（仅在写盘提交成功后广播事件，失败则回滚托盘勾选态）
 fn handle_tray_switch_pet(app_handle: &AppHandle, pet_id: &str) {
     let resolved_id = catalog::resolve_pet_id(pet_id);
-    let _ = update_settings_and_apply(app_handle, |s| {
+    if update_settings_and_apply(app_handle, |s| {
         // 人设按角色隔离后，切角不需要搬运提示词
         s.pet_id = resolved_id.to_string();
-    });
-    let _ = app_handle.emit("pet:switch", resolved_id);
+    })
+    .is_ok()
+    {
+        let _ = app_handle.emit("pet:switch", resolved_id);
+    } else {
+        rollback_tray_menu_state(app_handle);
+    }
 }
 
 /// 初始化系统托盘与托盘右键菜单
@@ -128,27 +167,43 @@ pub(crate) fn setup_tray(app: &tauri::App, initial_settings: &AppSettings) -> ta
                 }
                 "toggle_always_on_top" => {
                     let next_checked = always_on_top_item.is_checked().unwrap_or(true);
-                    let _ =
-                        update_settings_and_apply(app_handle, |s| s.always_on_top = next_checked);
-                    let _ = app_handle.emit("pet:always-on-top-changed", next_checked);
+                    if update_settings_and_apply(app_handle, |s| s.always_on_top = next_checked)
+                        .is_ok()
+                    {
+                        let _ = app_handle.emit("pet:always-on-top-changed", next_checked);
+                    } else {
+                        rollback_tray_menu_state(app_handle);
+                    }
                 }
                 "toggle_passthrough" => {
                     let next_checked = passthrough_item.is_checked().unwrap_or(false);
-                    let _ = update_settings_and_apply(app_handle, |s| {
+                    if update_settings_and_apply(app_handle, |s| {
                         s.passthrough_locked = next_checked;
-                    });
-                    let _ = app_handle.emit("pet:passthrough-changed", next_checked);
+                    })
+                    .is_ok()
+                    {
+                        let _ = app_handle.emit("pet:passthrough-changed", next_checked);
+                    } else {
+                        rollback_tray_menu_state(app_handle);
+                    }
                 }
                 "toggle_lock_position" => {
                     let next_checked = lock_position_item.is_checked().unwrap_or(false);
-                    let _ =
-                        update_settings_and_apply(app_handle, |s| s.lock_position = next_checked);
+                    if update_settings_and_apply(app_handle, |s| s.lock_position = next_checked)
+                        .is_err()
+                    {
+                        rollback_tray_menu_state(app_handle);
+                    }
                 }
                 "toggle_auto_walk" => {
                     let next_checked = auto_walk_item.is_checked().unwrap_or(true);
-                    let _ = update_settings_and_apply(app_handle, |s| {
+                    if update_settings_and_apply(app_handle, |s| {
                         s.auto_walk_enabled = next_checked;
-                    });
+                    })
+                    .is_err()
+                    {
+                        rollback_tray_menu_state(app_handle);
+                    }
                 }
                 "open_pet_library" => {
                     let app_clone = app_handle.clone();

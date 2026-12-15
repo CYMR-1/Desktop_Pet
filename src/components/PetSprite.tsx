@@ -53,13 +53,14 @@ interface PetSpriteProps {
  */
 function buildMediaStyle(
   display: PetPixelDisplay | undefined,
-  profile: PetProfile
+  profile: PetProfile,
+  flipped: boolean
 ): { style: CSSProperties; calibrated: boolean } {
   const reference = getPixelDisplayReference(profile);
   if (!display || !reference) {
     return { style: {}, calibrated: false };
   }
-  const box = resolvePixelMediaBox(display, reference);
+  const box = resolvePixelMediaBox(display, reference, PET_MEDIA_AREA, flipped);
   if (isNaturalMediaBox(box, display.canvas)) {
     return { style: {}, calibrated: false };
   }
@@ -87,7 +88,8 @@ function renderImagePet(
   const flippedClass = flipped ? "is-flipped" : "";
   const { style: mediaStyle, calibrated: hasCalibration } = buildMediaStyle(
     asset.display,
-    profile
+    profile,
+    flipped
   );
 
   // 约定（AGENTS.md）：超大循环动画与形态过渡片段使用带 alpha 通道的 WebM

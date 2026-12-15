@@ -262,6 +262,8 @@ export function AboutPanel({ highlightedSettingId = null }: AboutPanelProps) {
   checkingRef.current = checking;
   const downloadingRef = useRef(downloading);
   downloadingRef.current = downloading;
+  const downloadedPathRef = useRef(downloadedPath);
+  downloadedPathRef.current = downloadedPath;
   const inFlightCheckRef = useRef(false);
   const inFlightDownloadRef = useRef(false);
   // 标记是否已收到权威状态快照或人工触发操作，防止挂载时的初始快照回包倒灌覆盖新状态
@@ -288,6 +290,7 @@ export function AboutPanel({ highlightedSettingId = null }: AboutPanelProps) {
   const applyUpdateStateSnapshot = useCallback((snapshot: AppUpdateStateSnapshot) => {
     checkingRef.current = snapshot.checking;
     downloadingRef.current = snapshot.downloading;
+    downloadedPathRef.current = snapshot.downloadedPath;
     setChecking(snapshot.checking);
     setUpdateResult(snapshot.checkResult);
     setCheckError(snapshot.checkError);
@@ -313,6 +316,7 @@ export function AboutPanel({ highlightedSettingId = null }: AboutPanelProps) {
       setDownloadProgress(progress);
       if (progress.status === "completed" && progress.filePath) {
         downloadingRef.current = false;
+        downloadedPathRef.current = progress.filePath;
         setDownloading(false);
         setDownloadedPath(progress.filePath);
         setDownloadedAssetName(progress.assetName);
@@ -424,6 +428,7 @@ export function AboutPanel({ highlightedSettingId = null }: AboutPanelProps) {
         if (!mountedRef.current) {
           return;
         }
+        downloadedPathRef.current = res.filePath;
         setDownloadedPath(res.filePath);
         setDownloadedAssetName(res.assetName);
         setDownloadError(null);
@@ -474,9 +479,11 @@ export function AboutPanel({ highlightedSettingId = null }: AboutPanelProps) {
         setDownloadError(null);
         setDownloadProgress(null);
         if (result.hasUpdate && result.downloadedPath && result.assetName) {
+          downloadedPathRef.current = result.downloadedPath;
           setDownloadedPath(result.downloadedPath);
           setDownloadedAssetName(result.assetName);
         } else {
+          downloadedPathRef.current = null;
           setDownloadedPath(null);
           setDownloadedAssetName(null);
           setUpdateTrigger("manual");
@@ -497,7 +504,7 @@ export function AboutPanel({ highlightedSettingId = null }: AboutPanelProps) {
         return;
       }
       const reason = error instanceof Error ? error.message : String(error);
-      if (!inFlightDownloadRef.current && !downloadingRef.current) {
+      if (!inFlightDownloadRef.current && !downloadingRef.current && !downloadedPathRef.current) {
         setUpdateResult(null);
       }
       setCheckError(reason || "检查更新失败，请稍后重试或前往 Releases 查看");
@@ -625,7 +632,7 @@ export function AboutPanel({ highlightedSettingId = null }: AboutPanelProps) {
             </button>
           </div>
 
-          {checkError !== null ? (
+          {checkError !== null && (
             <div className="about-update-notice is-error" role="status" aria-live="polite">
               <div className="about-update-notice-top">
                 <span className="about-update-notice-main">{checkError}</span>
@@ -642,7 +649,9 @@ export function AboutPanel({ highlightedSettingId = null }: AboutPanelProps) {
                 </div>
               </div>
             </div>
-          ) : updateResult !== null ? (
+          )}
+
+          {updateResult !== null && (
             <div
               className={`about-update-notice ${
                 updateResult.hasUpdate
@@ -824,7 +833,7 @@ export function AboutPanel({ highlightedSettingId = null }: AboutPanelProps) {
                 <div className="about-download-error">{downloadError}</div>
               )}
             </div>
-          ) : null}
+          )}
         </div>
 
         {/* Band 2：自动下载更新开关 */}

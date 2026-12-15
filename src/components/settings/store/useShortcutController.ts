@@ -90,13 +90,14 @@ export function useShortcutController(
     coordinator.getState
   );
 
-  // 乐观绑定视图或开关变化时推进代次，使在途旧状态查询结果失效
+  // 乐观绑定视图、开关或当前角色生效功能列表变化时推进代次，使在途旧状态查询结果失效
   const bindingsSignature = JSON.stringify(shortcuts);
+  const activeFeaturesSignature = (activeFeatureIds ?? []).join(",");
   useEffect(() => {
     coordinator.bumpGeneration();
-  }, [bindingsSignature, coordinator]);
+  }, [bindingsSignature, activeFeaturesSignature, coordinator]);
 
-  // 进入快捷键相关分区或后端快捷键落盘完成后，刷新系统热键注册状态；离开分区则恢复监听
+  // 进入快捷键相关分区、切换角色专属功能或后端快捷键落盘完成后，刷新系统热键注册状态；离开分区则恢复监听
   const persistedShortcuts = serverShortcuts ?? shortcuts;
   const persistedSignature = JSON.stringify(persistedShortcuts);
   useEffect(() => {
@@ -105,7 +106,7 @@ export function useShortcutController(
       return;
     }
     void coordinator.restoreIfPaused();
-  }, [isActiveSection, persistedSignature, coordinator]);
+  }, [isActiveSection, persistedSignature, activeFeaturesSignature, coordinator]);
 
   // 组件挂载时递增 mountToken 复位活跃态；仅当令牌仍匹配当前挂载周期才允许 dispose
   useEffect(() => {

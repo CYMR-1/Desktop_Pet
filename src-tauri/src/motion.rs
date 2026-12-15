@@ -23,6 +23,22 @@ use crate::{
     WalkStepResult,
     APP_EXITING,
 };
+/// 选取安全的逻辑缩放因子：优先窗口自身缩放因子，无效时回退显示器缩放因子与 1.0
+fn pick_safe_scale(window_scale: Option<f64>, monitor_scale: f64) -> f64 {
+    if let Some(scale) = window_scale.filter(|s| s.is_finite() && *s > 0.0) {
+        return scale;
+    }
+    if monitor_scale.is_finite() && monitor_scale > 0.0 {
+        return monitor_scale;
+    }
+    1.0
+}
+
+/// 统一读取窗口真实 DPI 缩放因子（与热区上报 `LayoutKey::from_window` 保持同源）
+fn resolve_window_scale_factor(window: &WebviewWindow, monitor: &tauri::Monitor) -> f64 {
+    pick_safe_scale(window.scale_factor().ok(), monitor.scale_factor())
+}
+
 #[tauri::command]
 pub(crate) fn clamp_window_position(window: WebviewWindow) -> Result<(), String> {
     ensure_window_label(&window, &["main"])?;
@@ -108,8 +124,7 @@ pub(crate) fn step_pet_walk(
     let outer_size = main_win.outer_size().map_err(|err| err.to_string())?;
     let inner_size = main_win.inner_size().map_err(|err| err.to_string())?;
     let area = monitor.work_area();
-    let scale = monitor.scale_factor();
-    let safe_scale = if scale > 0.0 { scale } else { 1.0 };
+    let safe_scale = resolve_window_scale_factor(&main_win, &monitor);
     let step_px = (step_logical_px.clamp(0.5, 40.0) * safe_scale)
         .round()
         .clamp(1.0, 200.0) as i32;
@@ -241,8 +256,7 @@ pub(crate) fn step_pet_move(
     let outer_size = main_win.outer_size().map_err(|err| err.to_string())?;
     let inner_size = main_win.inner_size().map_err(|err| err.to_string())?;
     let area = monitor.work_area();
-    let scale = monitor.scale_factor();
-    let safe_scale = if scale > 0.0 { scale } else { 1.0 };
+    let safe_scale = resolve_window_scale_factor(&main_win, &monitor);
 
     // 单步位移限制在 ±40 逻辑像素内：控制器每帧只推进很小的量，异常值不应造成瞬移
     let step_x = (dx_logical.clamp(-40.0, 40.0) * safe_scale).round() as i32;
@@ -461,8 +475,7 @@ pub(crate) fn dock_pet_to_edge(
             None => return Err("无法获取宠物所在显示器的工作区".to_string()),
         },
     };
-    let scale = monitor.scale_factor();
-    let safe_scale = if scale > 0.0 { scale } else { 1.0 };
+    let safe_scale = resolve_window_scale_factor(&main_win, &monitor);
     let pos = main_win.outer_position().map_err(|err| err.to_string())?;
     let inner_size = main_win.inner_size().map_err(|err| err.to_string())?;
 
@@ -601,8 +614,7 @@ pub(crate) fn get_pet_edge_proximity(
         return Ok(None);
     };
 
-    let scale = monitor.scale_factor();
-    let safe_scale = if scale > 0.0 { scale } else { 1.0 };
+    let safe_scale = resolve_window_scale_factor(&main_win, &monitor);
     let raw_threshold = threshold_logical_px.unwrap_or(36.0);
     let safe_threshold_logical = if raw_threshold.is_finite() {
         raw_threshold
@@ -661,8 +673,7 @@ pub(crate) fn reset_pet_position_inner(app: &AppHandle) -> Result<(), String> {
     };
 
     let area = monitor.work_area();
-    let scale = monitor.scale_factor();
-    let safe_scale = if scale > 0.0 { scale } else { 1.0 };
+    let safe_scale = resolve_window_scale_factor(&window, &monitor);
     let margin = i64::from((24.0 * safe_scale).round() as i32);
     let area_bounds = PhysicalBounds {
         x: area.position.x,
@@ -734,8 +745,17 @@ pub(crate) fn reset_pet_position(window: WebviewWindow, app: AppHandle) -> Resul
 
 #[cfg(test)]
 mod tests {
-    use super::is_valid_visual_bounds;
+    use super::{is_valid_visual_bounds, pick_safe_scale};
     use crate::window_math::InteractiveRect;
+
+    #[test]
+    fn pick_safe_scale_prefers_window_scale_and_falls_back_safely() {
+        assert!((pick_safe_scale(Some(1.5), 1.0) - 1.5).abs() < f64::EPSILON);
+        assert!((pick_safe_scale(None, 1.25) - 1.25).abs() < f64::EPSILON);
+        assert!((pick_safe_scale(Some(f64::NAN), 1.75) - 1.75).abs() < f64::EPSILON);
+        assert!((pick_safe_scale(Some(-1.0), 0.0) - 1.0).abs() < f64::EPSILON);
+        assert!((pick_safe_scale(None, f64::INFINITY) - 1.0).abs() < f64::EPSILON);
+    }
 
     #[test]
     fn valid_visual_bounds_rejects_non_finite_and_non_positive_dimensions() {

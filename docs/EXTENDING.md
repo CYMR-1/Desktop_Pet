@@ -52,9 +52,9 @@
   - `src-tauri/src/game_compat.rs`：Windows 全屏 / 无边框全屏游戏检测（`SHQueryUserNotificationState` + 前景窗口几何/样式判定）、`WS_EX_NOACTIVATE` 防抢焦点样式切换与 `HWND_TOPMOST` 游戏上方显示保活。
   - `src-tauri/src/llm.rs`：OpenAI 兼容接口流式 SSE（跨块 UTF-8 与 `\r\n` 处理）及非流式 JSON 对话请求、取消令牌管理、连通性测试与主宠物气泡摘要广播。
   - `src-tauri/src/settings.rs`：配置结构（含 `game_compat_mode`、`game_compat_behavior`、`ShortcutSettings`、`LlmSettings`）、参数归一化（含空人设自动补全官方人设）与 `%APPDATA%` 本地磁盘持久化。
-  - `src-tauri/src/shortcuts.rs`：基于 `tauri-plugin-global-shortcut` 的 6 项公共快捷键 + 按角色专属功能条件注册的像素形态快捷键（`togglePixelForm` / `togglePixelFlight`）同步注册、重复冲突检测、录制期暂停与动作分发。
+  - `src-tauri/src/shortcuts.rs`：基于 `tauri-plugin-global-shortcut` 的 6 项公共快捷键 + 按角色专属功能条件注册的像素形态（`togglePixelForm` / `togglePixelFlight`）与铃音祈福（`ringFrostBell` / `toggleFrostFocus`）快捷键共 10 项同步注册、重复冲突检测、录制期暂停与动作分发。
   - `src-tauri/src/window_math.rs`：鼠标穿透热区命中检测、工作区边界夹紧、漫步步进与尺寸变化的窗口定位计算（`compute_anchored_resize_position` 底部中心锚点、`compute_menu_resize_position` 右键菜单面板锚点）。
-  - `src-tauri/src/lib.rs`：组合根——应用状态定义、窗口来源校验、设置分区归一化、un() 装配与单元测试；其余职责已按域拆出：`motion.rs`（漫步 / 飞行 / 贴边 / 落位重置）、`position.rs`（布局像素 ↔ 屏幕物理像素换算与工作区夹紧）、`window_size.rs`（尺寸与缩放）、`settings_commit.rs`（写锁 / 原子落盘 / 自启补偿 / 位置记忆）、`settings_commands.rs`（设置读写命令）、`window_lifecycle.rs`（设置与对话窗口生命周期及 `open_project_repository` 打开 `https://github.com/CYMR-1/Desktop_Pet`）、`hit_test.rs`（穿透轮询与游戏兼容检测）、`menu_panel.rs`（右键菜单净空）、`rects.rs`（热区上报）、`interaction_commands.rs`（可见性 / 鼠标 / 屏幕采集）、`tray.rs`（系统托盘）、`pet_features.rs`（角色专属功能注册表）。
+  - `src-tauri/src/lib.rs`：组合根——应用状态定义、窗口来源校验、设置分区归一化、`run()` 装配与单元测试；其余职责已按域拆出：`about.rs`（关于链接 / 版本检查 / 后台自动更新与安装包下载）、`motion.rs`（漫步 / 飞行 / 贴边 / 落位重置）、`position.rs`（布局像素 ↔ 屏幕物理像素换算与工作区夹紧）、`window_size.rs`（尺寸与缩放）、`settings_commit.rs`（写锁 / 原子落盘 / 自启补偿 / 位置记忆）、`settings_commands.rs`（设置读写命令）、`window_lifecycle.rs`（设置与对话窗口生命周期及 `open_project_repository` 打开 `https://github.com/CYMR-1/Desktop_Pet`）、`hit_test.rs`（穿透轮询与游戏兼容检测）、`menu_panel.rs`（右键菜单净空）、`rects.rs`（热区上报）、`interaction_commands.rs`（可见性 / 鼠标 / 屏幕采集）、`tray.rs`（系统托盘）、`pet_features.rs`（角色专属功能注册表）。
 
 ---
 
@@ -312,8 +312,11 @@ export const PET_ASSET_BUNDLES: Record<string, PetAssetBundle> = {
     | "cool"
     | "surprised"
     | "snowman"
+    | "bell"
     | "pat"
-    | "dock";
+    | "dock"
+    | "pixelIdle"
+    | "pixelFly";
   ```
 - 状态调度位于 `src/core/usePetStateMachine.ts` 中的 `usePetStateMachine`：
   - 状态机通过 `resolvePetId`、`getPetProfile` 与 `pickPetLine` 读取当前角色数据，完全不依赖具体 DOM 结构或贴图类型。
@@ -435,8 +438,8 @@ export const PET_ASSET_BUNDLES: Record<string, PetAssetBundle> = {
 2. **指令识别（每轮授权判定，后端为准）**：判定规则在前后端各有一份且必须同源同效——`src-tauri/src/screen_view.rs` 的 `is_screen_view_request`（**权威**）与 `src/core/screenView.ts` 的 `isScreenViewRequest`（用于提前告知用户）。两边按分句判定，必须同时满足「明确的屏幕指代（屏幕 / 显示器 / 桌面 / 全屏）」+「明确的查看动作」+「动作前没有否定词」，并排除代码块 / 引用块、过去时陈述（「我刚才看了一下屏幕」）与开关该能力本身的配置意图（「关闭查看屏幕功能」）。**分析已粘贴的内容不构成授权**：`代码 / 报错 / 文档 / 截图 / 页面` 这类对象不在屏幕指代范围内，因此「帮我分析下面粘贴的代码」不会触发截屏。扩展识别范围时直接调整该文件的正则即可，但不得放宽到「动词 + 宽泛对象」。
 3. **采集与复用**：`src/core/screenViewRelay.ts` 的 `attachScreenFrameForLatestUserMessage` 在命中指令时就地为最新一条用户消息注入 `images` 负载，并要求待注入的消息与被识别的用户消息内容一致。复用缓存前必须先调用 `get_pet_display_id` 核验宠物当前所在显示器（`isScreenFrameReusable` 同时校验显示器标识与 90 秒有效期）：换屏、过期或查询失败一律重新采集，**不得只按时间复用**。采集是异步的，注入前会用 `isScreenViewEnabled` 再次确认授权——期间用户关闭该功能时本轮画面作废（`revoked`）、缓存置空并给出提示。采集失败只做轻提示，不阻断普通文字对话。
 4. **关闭即作废 + 三重发送边界校验**：设置广播（`applySettings` / `syncPetContext`）在 `llm.screenViewEnabled` 变为 `false` 时立即清空前端画面缓存；发送边界 `send_llm_chat` 调用 `enforce_screen_view_authorization` 做三重校验——①开关仍开启；②**末条用户消息本身**是明确的查看请求；③图片只能挂在末条用户消息上。因此「采集完成后关掉功能」「历史某轮开过权限就把画面捎带出去」「旧消息上残留截图」都会被拦下。采集入口 `capture_pet_screen` / `get_pet_display_id` 也必须携带本轮用户消息原文（`requestText`），由后端 `screen_view::is_screen_view_request` 复核——**只靠前端把关不足以保护敏感能力**：只要 IPC 可达，绕过界面就能触发采集。
-4. **后端实现**：`src-tauri/src/screen_capture.rs` 基于 Windows GDI（`GetDC` / `BitBlt` / `GetDIBits`）截取宠物所在显示器，帧尺寸受 `MAX_CAPTURE_PIXELS`（约 4K）保护，输出 base64 PNG；PNG 编码后若超出 `MAX_CAPTURE_PNG_BYTES`（3 MB，base64 约 4 MB）会按 80% 逐档等比降采样（不低于 `MIN_CAPTURE_EDGE` 640），因此 `ScreenCaptureResult.width/height` 返回的是**实际编码尺寸**而非显示器物理分辨率。整个采集在阻塞线程池执行，画面仅在内存中流转，**不写入磁盘**，也不会被写入 `<app_config_dir>`。
-5. **请求转换与安全约束**：`src-tauri/src/llm.rs` 的 `build_single_message_value` 将携带图片的用户消息转换为 OpenAI 兼容的 `content` 数组（`text` + `image_url` 的 data URI）。仅允许 `image/png`、仅允许用户角色携带、单条最多 1 张、base64 需通过 `is_plain_base64` 字符集校验；图片字节不占用 64 KB 文本预算而受独立上限约束。携带图片时系统提示词会追加 `SCREEN_VIEW_INSTRUCTION`，约束模型只依据当前画面作答。新增图片格式或改变数量上限时，务必同步调整上述常量与校验。
+5. **后端实现**：`src-tauri/src/screen_capture.rs` 基于 Windows GDI（`GetDC` / `BitBlt` / `GetDIBits`）截取宠物所在显示器，帧尺寸受 `MAX_CAPTURE_PIXELS`（约 4K）保护，输出 base64 PNG；PNG 编码后若超出 `MAX_CAPTURE_PNG_BYTES`（3 MB，base64 约 4 MB）会按 80% 逐档等比降采样（不低于 `MIN_CAPTURE_EDGE` 640），因此 `ScreenCaptureResult.width/height` 返回的是**实际编码尺寸**而非显示器物理分辨率。整个采集在阻塞线程池执行，画面仅在内存中流转，**不写入磁盘**，也不会被写入 `<app_config_dir>`。
+6. **请求转换与安全约束**：`src-tauri/src/llm.rs` 的 `build_single_message_value` 将携带图片的用户消息转换为 OpenAI 兼容的 `content` 数组（`text` + `image_url` 的 data URI）。仅允许 `image/png`、仅允许用户角色携带、单条最多 1 张、base64 需通过 `is_plain_base64` 字符集校验；图片字节不占用 64 KB 文本预算而受独立上限约束。携带图片时系统提示词会追加 `SCREEN_VIEW_INSTRUCTION`，约束模型只依据当前画面作答。新增图片格式或改变数量上限时，务必同步调整上述常量与校验。
 
 ### 5. Rust 后端模块职责与 Tauri 2 权限提醒
 
@@ -452,25 +455,25 @@ export const PET_ASSET_BUNDLES: Record<string, PetAssetBundle> = {
 | `src-tauri/src/game_compat.rs` | Windows 全屏/无边框游戏检测、`WS_EX_NOACTIVATE` 防抢焦点与游戏上方保活控制 | `is_borderless_fullscreen_rect`、`is_system_overlay_class`、`detect_fullscreen_game`、`set_window_no_activate`、`ensure_window_above_foreground` |
 | `src-tauri/src/llm.rs` | OpenAI 兼容接口流式 SSE / 非流式 JSON 对话、多模态图片负载、请求取消、连通性测试与气泡摘要广播 | `ChatRequestMessage`、`ChatImagePayload`、`ChatDeltaEvent`、`LlmTestResult`、`LlmChatState`、`normalize_chat_completions_url`、`sanitize_error_message`、`summarize_reply_for_bubble`、`build_single_message_value`、`is_plain_base64`、`compose_screen_view_system_prompt`、`SCREEN_VIEW_INSTRUCTION`、`enforce_screen_view_authorization`、`send_llm_chat`、`cancel_llm_chat`、`test_llm_connection` |
 | `src-tauri/src/screen_capture.rs` | 「查看屏幕」能力：Windows GDI 截取宠物所在显示器画面并编码为 base64 PNG（本机内存处理，不落盘；按字节预算自动降采样）；提供不采集画面的显示器标识查询供缓存校验 | `ScreenCaptureResult`、`CaptureError`、`MAX_CAPTURE_PIXELS`、`MAX_CAPTURE_PNG_BYTES`、`is_capture_size_allowed`、`format_display_id`、`current_display_id`、`base64_encode`、`capture_screen` |
-| `src-tauri/src/secret.rs` | 敏感配置静态加密与脱敏：API Key 经 Windows DPAPI 以当前用户凭据加解密（失败自动回退），损坏配置备份前剥离密钥字段 | `encrypt_secret`、`decrypt_secret`、`serialize_api_key`、`deserialize_api_key`、`redact_secret_fields` |
+| `src-tauri/src/secret.rs` | 敏感配置静态加密与脱敏：API Key 经 Windows DPAPI 以当前用户凭据加解密（加密失败拒绝落盘、不回退明文），损坏配置备份前剥离密钥字段 | `encrypt_secret`、`decrypt_secret`、`serialize_api_key`、`deserialize_api_key`、`redact_secret_fields` |
 | `src-tauri/src/settings.rs` | 配置结构定义（含按角色隔离的 `petFeatures` / `petSystemPrompts` 与未知字段原样保留）、对外脱敏转换、增量补丁、结构迁移、参数归一化与原子落盘读写 | `SETTINGS_FILE_NAME`、`CURRENT_SCHEMA_VERSION`、`ShortcutBindings`、`ShortcutSettings`、`LlmSettings`、`PublicLlmSettings`、`AppSettings`、`PublicAppSettings`、`AppSettingsPatch`、`LlmSettingsUpdate`、`PetFeatureSettingsUpdate`、`SettingsPayload`、`resolve_persisted_position`、`resolve_settings_path`、`load_settings_from_disk`、`save_settings_to_disk` |
-| `src-tauri/src/shortcuts.rs` | 基于 `tauri-plugin-global-shortcut` 的 6 项公共快捷键 + 按角色专属功能条件注册的像素形态快捷键（`togglePixelForm` / `togglePixelFlight`）同步注册、冲突检测、暂停与动作分发 | `ShortcutStatusItem`、`ShortcutRuntimeState`、`sync_shortcuts`、`handle_shortcut_triggered`、`get_shortcut_statuses`、`set_shortcuts_paused` |
+| `src-tauri/src/shortcuts.rs` | 基于 `tauri-plugin-global-shortcut` 的 6 项公共快捷键 + 按角色专属功能条件注册的像素形态（`togglePixelForm` / `togglePixelFlight`）与铃音祈福（`ringFrostBell` / `toggleFrostFocus`）快捷键共 10 项同步注册、冲突检测、暂停与动作分发 | `ShortcutStatusItem`、`ShortcutRuntimeState`、`sync_shortcuts`、`handle_shortcut_triggered`、`get_shortcut_statuses`、`set_shortcuts_paused` |
 | `src-tauri/src/window_lifecycle.rs` | 设置与独立 AI 对话窗口异步创建、隐藏复用与直达导航，以及 `open_project_repository` 安全打开开源仓库（`https://github.com/CYMR-1/Desktop_Pet`） | `PROJECT_REPOSITORY_URL`、`open_project_repository`、`create_or_focus_settings_window`、`create_or_focus_chat_window` |
-| `src-tauri/src/window_math.rs` | 无副作用几何算法：热区命中、多屏工作区夹紧、漫步步进、二维飞行步进、边缘接近判定、按轮廓贴边的停靠落位、锚定尺寸变化定位与贴边抖动抑制 | `InteractiveRect`、`PhysicalBounds`、`BORDERLESS_SHADOW_MARGIN`、`visible_content_size`、`EDGE_SNAP_TOLERANCE_PX`、`should_apply_position_change`、`is_point_in_rects`、`clamp_position_to_work_area`、`compute_walk_step`、`compute_move_step`、`MoveStepResult`、`compute_content_center_range`、`compute_dock_snap`、`detect_near_edge`、`DockSide`、`DockSnapResult`、`compute_anchored_resize_position` |
-| `src-tauri/src/lib.rs` | 组合根：应用状态、窗口来源校验、设置分区归一化、命令注册与测试（生命周期→`window_lifecycle.rs`、运动→`motion.rs`、位置→`position.rs`、尺寸→`window_size.rs`、设置提交→`settings_commit.rs`、热区轮询→`hit_test.rs`、托盘→`tray.rs`） | `PetWindowState`、`WalkStepResult`、`MoveStepOutcome`、`DockSnapOutcome`、`normalize_settings_section`、`create_or_focus_chat_window`、`create_or_focus_settings_window`、`toggle_main_window_visibility`、`update_settings_and_apply`、`set_bubble_chat_open`、`capture_pet_screen`、`dock_pet_to_edge`、`get_pet_edge_proximity`、`step_pet_move`、`run` 及全部 `#[tauri::command]` |
+| `src-tauri/src/window_math.rs` | 无副作用几何算法：热区命中、多屏工作区夹紧、漫步步进、二维飞行步进、边缘接近判定、按轮廓贴边的停靠落位、锚定与菜单扩窗定位与贴边抖动抑制 | `InteractiveRect`、`PhysicalBounds`、`is_point_in_rects`、`visual_rect_physical`、`clamp_position_to_work_area`、`compute_walk_step`、`DockSide`、`DockSnapResult`、`compute_dock_snap`、`detect_near_edge`、`compute_walk_step_by_window`、`MoveStepResult`、`compute_move_step`、`compute_content_center_range`、`compute_anchored_resize_position`、`EDGE_SNAP_TOLERANCE_PX`、`MenuPanelSide`、`compute_menu_resize_position`、`should_apply_position_change`、`is_correction_sane`、`visual_correction_to_work_area` |
+| `src-tauri/src/lib.rs` | 组合根：应用状态、窗口来源校验、设置分区归一化、命令注册与测试（生命周期→`window_lifecycle.rs`、运动→`motion.rs`、位置→`position.rs`、尺寸→`window_size.rs`、设置提交→`settings_commit.rs`、设置命令→`settings_commands.rs`、交互命令→`interaction_commands.rs`、热区轮询→`hit_test.rs`、托盘→`tray.rs`） | `PetWindowState`、`WalkStepResult`、`ensure_window_label`、`normalize_settings_section`、`resolve_settings_section_for_pet`、`reconcile_game_compat_state`、`compute_main_window_logical_size`、`run`；具体命令实现分属子模块（`motion::*`、`settings_commands::*`、`interaction_commands::*`、`menu_panel::*`、`rects::*`、`window_lifecycle::*`、`about::*`） |
 
 #### Tauri 2 规范与安全策略提醒
 
 - **按窗口拆分最小权限**：已按窗口职责将 capability 拆分为 `src-tauri/capabilities/main.json`（主宠物窗口，含拖拽与置顶查询）、`settings.json`（设置窗口）与 `chat.json`（AI 对话窗口）。后续若新增窗口操作、全局快捷键、文件读写或网络能力，必须按 **Tauri 2** 规范优先使用官方插件（`@tauri-apps/plugin-*`），在 `src-tauri/src/lib.rs` 注册插件与窗口来源校验，并在对应窗口的 capability 文件中声明最小权限。
 - **生产 CSP 与严禁 Tauri v1 用法**：`src-tauri/tauri.conf.json` 已启用严格的 `app.security.csp` 策略（放行 `petasset` / `ipc` 等必需协议并禁用内联脚本与外域连接）；禁止使用 Tauri v1 `allowlist` 或导入 `appWindow`，窗口操作统一使用 `@tauri-apps/api/window` 的 `getCurrentWindow()`。
-- **流式对话的收尾必须双通道**：`chat` 窗口发起的对话会同时向请求窗口（`pet:chat-delta`）与桌面气泡（`pet:chat-bubble-stream`）推送内容。**任何**终止路径（正常结束、读取断流、SSE 解析失败、接口返回错误、180 秒总超时、用户取消）都必须给两个通道各发一次 `done=true`（可带 `error`），且同一 `request_id` 只发一次终止事件。后端统一用 `finish_chat_stream` 收尾，前端气泡用 `src/core/bubbleMirror.ts` 的 `reduceBubbleMirror` 纯函数管理状态转移，避免气泡卡在「正在生成」。新增流式分支时不要只调 `emit_chat_delta`。
+- **流式对话的收尾必须双通道**：`chat` 窗口发起的对话会同时向请求窗口（`pet:chat-delta`）与桌面气泡（`pet:chat-bubble-stream`）推送内容。**任何**终止路径（正常结束、读取断流、SSE 解析失败、接口返回错误、180 秒总超时、用户取消）都必须给两个通道各发一次 `done=true`（可带 `error`），且同一 `request_id` 只发一次终止事件。后端统一用 `finish_chat_stream_once` 收尾，前端气泡用 `src/core/bubbleMirror.ts` 的 `reduceBubbleMirror` 纯函数管理状态转移，避免气泡卡在「正在生成」。新增流式分支时不要只调 `emit_chat_delta`。
 - **会话历史的并发提交**：气泡窗口与独立对话窗口共用同一份角色历史，**禁止**再「前端读取整份 → 追加 → 提交整份快照」（两端读到同一快照时最后一次保存会覆盖另一端消息）。统一调用 `append_chat_messages` 命令：后端在**同一临界区**内完成「读当前文件 → 按消息 id 去重 → 裁剪到 60 条/1 MB → 原子写盘 → 递增 revision → 广播完整记录」。广播事件带 `revision`（进程内按角色单调递增），两端口径一致并以修订号丢弃乱序到达的旧广播；清空同样在同一临界区内完成，因此排队中的迟到写入只会写入自身消息，不会复活已清空的记录。注意 revision 是进程内状态，重启后从 1 重新计数，前端不要跨进程比较大小。
 - **聊天记录读取的三种结果必须区分**：`load_chat_history_from_path` 现在返回 `Result`——文件不存在 → `Ok(空)`（首次使用，正常）；IO/权限/被占用 → `Err(可读原因)`，前端要提示「读取失败」而**不能**当成空历史渲染；内容损坏 → 先备份为 `<pet_id>.json.corrupt`，**确认备份文件存在且长度一致后**才删除原文件，再按空记录继续；备份失败则保留原文件并返回错误。发送/回复落盘失败时必须保留用户输入草稿并显示原因。
 - **用户数据本机目录持久化与密钥安全**：所有敏感配置（如 `apiKey`）与用户个人数据（AI 聊天记录 `chat_history/<petId>.json`、自定义资源等）一律保存在本机 `%APPDATA%` 下的应用目录，严禁写入项目目录或仅依赖易失的 WebView2 `localStorage`；`apiKey` 落盘前经 `src-tauri/src/secret.rs` 使用 Windows DPAPI（`CryptProtectData`，当前用户凭据）加密为 `dpapi:v1:<base64>`，读取时自动解密并兼容历史明文配置，配置损坏需要保留备份时先剥离密钥字段；后端对外仅返回脱敏后的 `PublicLlmSettings`（`hasApiKey`）且不向前端回传明文密钥；大模型远程接口强制要求 `https://`（仅本机环回地址允许 `http://`），严禁将密钥硬编码到仓库代码中。
 
 ### 6. 设置提交顺序与系统副作用补偿（开机自启）
 
-设置写盘不是单一动作，`mutate_and_commit_settings`（`src-tauri/src/lib.rs`）里同时有「改 Windows 注册表自启项」与「原子写 `settings.json`」两个副作用。**顺序与补偿规则**：
+设置写盘不是单一动作，`mutate_and_commit_settings`（`src-tauri/src/settings_commit.rs`）里同时有「改 Windows 注册表自启项」与「原子写 `settings.json`」两个副作用。**顺序与补偿规则**：
 
 1. 先执行系统自启切换（`set_autostart_enabled`）；
 2. 再原子落盘配置（`save_settings_to_disk`）；

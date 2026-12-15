@@ -601,14 +601,9 @@ pub fn run() {
                         }
                     }
                     tauri::WindowEvent::ScaleFactorChanged { .. } => {
-                        // DPI 变化后，窗口内所有逻辑坐标（轮廓 / 内容并集）都失效：
-                        // 先作废旧基准并按新 DPI 重新应用尺寸，位置夹紧交给前端重新上报后的
-                        // 正常流程。这里既不能用旧坐标夹紧（会把贴边角色往屏幕里拽），
-                        // 也不能立刻落盘（会把坐标换算误差写成用户位置）。
-                        {
-                            let state = app_for_main_events.state::<PetWindowState>();
-                            state.invalidate_rects_on_resize();
-                        }
+                        // DPI 变化后先交由 apply_main_window_scale 判断 has_content_bounds 与 dragging，
+                        // 不能在此提前清空 content_bounds（否则会误退回整窗夹紧、把贴边角色往屏幕里拽）；
+                        // 仅在缩放写入失败时兜底作废旧坐标并通知前端重报。
                         let (scale, bubble_chat_open) = {
                             let state = app_for_main_events.state::<PetWindowState>();
                             let guard = match state.inner.lock() {
@@ -617,7 +612,13 @@ pub fn run() {
                             };
                             (guard.settings.scale, guard.bubble_chat_open)
                         };
-                        apply_main_window_scale(&window_for_events, scale, bubble_chat_open);
+                        let resized =
+                            apply_main_window_scale(&window_for_events, scale, bubble_chat_open);
+                        if !resized {
+                            let state = app_for_main_events.state::<PetWindowState>();
+                            state.invalidate_rects_on_resize();
+                            let _ = window_for_events.emit("pet:main-window-resized", ());
+                        }
                     }
                     tauri::WindowEvent::Focused(false) => {
                         let was_open = {
@@ -675,10 +676,8 @@ pub fn run() {
             }
 
             start_cursor_hit_test_loop(app.handle().clone());
-            // 开启「自动下载更新」时，应用启动后延时在后台静默检查并自动下载安装包
-            if initial_settings.auto_download_updates {
-                about::schedule_background_update_on_startup(app.handle().clone());
-            }
+            // 延时执行空闲清扫（清理残留 *.part 临时文件），并在开启「自动下载更新」时于后台静默检查更新
+            about::schedule_background_update_on_startup(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

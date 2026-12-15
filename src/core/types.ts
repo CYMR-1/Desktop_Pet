@@ -196,6 +196,12 @@ export interface ChatHistoryAppendResult {
   discardedStale?: boolean;
 }
 
+/** 后端「清空对话历史」结果：本次提交后的修订号与清空代次 */
+export interface ChatHistoryClearResult {
+  revision: number;
+  clearGeneration: number;
+}
+
 /** 发送给后端大模型接口的消息体 */
 export interface ChatRequestMessage {
   role: ChatRole;

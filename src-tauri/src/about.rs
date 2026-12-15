@@ -629,7 +629,7 @@ impl AppUpdateState {
         }
 
         snapshot.check_error = Some(err.to_string());
-        if !snapshot.downloading {
+        if !snapshot.downloading && snapshot.downloaded_path.is_none() {
             snapshot.check_result = None;
             snapshot.downloaded_path = None;
             snapshot.downloaded_asset_name = None;
@@ -812,6 +812,26 @@ fn resolve_updates_dir(app: &AppHandle) -> Result<PathBuf, String> {
         .app_config_dir()
         .map_err(|err| format!("获取本地更新目录失败: {err}"))?;
     Ok(config_dir.join("updates"))
+}
+
+/// 清理更新目录中残留的 `*.part` 临时文件（仅删普通文件，跳过符号链接、子目录与已完成安装包）
+fn cleanup_stale_part_files(updates_dir: &Path) {
+    let Ok(entries) = fs::read_dir(updates_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let is_part = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("part"));
+        if !is_part {
+            continue;
+        }
+        if fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file()) {
+            let _ = fs::remove_file(&path);
+        }
+    }
 }
 
 fn find_existing_downloaded_asset(
@@ -1178,7 +1198,8 @@ pub(crate) async fn download_update_inner(
 
     let target_path = updates_dir.join(&asset_name);
     let part_path = updates_dir.join(format!("{asset_name}.part"));
-    let _ = fs::remove_file(&part_path);
+    // 已持有 download_in_flight 独占锁：连同旧版本残留的 *.part 临时文件一并清理
+    cleanup_stale_part_files(&updates_dir);
 
     let mut active_guard = DownloadActiveGuard {
         app,
@@ -1629,6 +1650,18 @@ pub(crate) fn schedule_background_update_on_startup(app: AppHandle) {
         if crate::APP_EXITING.load(AtomicOrdering::SeqCst) {
             return;
         }
+        // 无论是否开启自动下载更新，都在空闲启动时清扫遗留的 *.part 临时文件
+        let download_busy = app
+            .try_state::<AppUpdateState>()
+            .is_some_and(|state| state.download_in_flight.load(AtomicOrdering::Acquire));
+        if !download_busy {
+            if let Ok(updates_dir) = resolve_updates_dir(&app) {
+                let _ = tauri::async_runtime::spawn_blocking(move || {
+                    cleanup_stale_part_files(&updates_dir);
+                })
+                .await;
+            }
+        }
         let enabled = app
             .try_state::<crate::PetWindowState>()
             .is_some_and(|pet_state| pet_state.snapshot_settings().auto_download_updates);
@@ -1699,13 +1732,13 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use super::{
-        check_download_abort, find_existing_downloaded_asset, is_allowed_download_redirect_url,
-        is_newer_version, parse_latest_release_payload, plan_background_cycle,
-        resolve_about_link_url, sanitize_asset_download_url, sanitize_asset_filename,
-        sanitize_release_url, select_preferred_update_asset, AppUpdateCheckResult,
-        AppUpdateDownloadProgress, AppUpdateState, AppUpdateStateSnapshot, AtomicFlagGuard,
-        BackgroundCyclePlan, DownloadAbortReason, DownloadTrigger, GitHubReleaseAssetPayload,
-        MAX_UPDATE_DOWNLOAD_BYTES, PROJECT_RELEASES_URL,
+        check_download_abort, cleanup_stale_part_files, find_existing_downloaded_asset,
+        is_allowed_download_redirect_url, is_newer_version, parse_latest_release_payload,
+        plan_background_cycle, resolve_about_link_url, sanitize_asset_download_url,
+        sanitize_asset_filename, sanitize_release_url, select_preferred_update_asset,
+        AppUpdateCheckResult, AppUpdateDownloadProgress, AppUpdateState, AppUpdateStateSnapshot,
+        AtomicFlagGuard, BackgroundCyclePlan, DownloadAbortReason, DownloadTrigger,
+        GitHubReleaseAssetPayload, MAX_UPDATE_DOWNLOAD_BYTES, PROJECT_RELEASES_URL,
     };
     use crate::window_lifecycle::PROJECT_REPOSITORY_URL;
 
@@ -2401,5 +2434,71 @@ mod tests {
             plan_background_cycle(&snap, false, false, true, false, false),
             BackgroundCyclePlan::Skip
         );
+    }
+
+    #[test]
+    fn manual_check_error_after_download_complete_preserves_installer() {
+        let state = AppUpdateState::default();
+        let hit = sample_check_result(true);
+        state.finish_check_success(&hit, true);
+
+        let done_path = "C:\\updates\\DesktopPet_0.20.0_x64-setup.exe";
+        let completed_progress = AppUpdateDownloadProgress {
+            version: "0.20.0".to_string(),
+            asset_name: "DesktopPet_0.20.0_x64-setup.exe".to_string(),
+            downloaded_bytes: 1024,
+            total_bytes: Some(1024),
+            status: "completed",
+            file_path: Some(done_path.to_string()),
+            error: None,
+        };
+        state.finish_download_success(
+            completed_progress,
+            done_path,
+            "DesktopPet_0.20.0_x64-setup.exe",
+            DownloadTrigger::Background,
+        );
+
+        // 下载完成后再手动点击检查更新报错，仍应保留已下载好的安装包与检查结果
+        state.begin_check(false);
+        let after_err = state.finish_check_error("GitHub 接口请求受限", false);
+        assert_eq!(after_err.check_error.as_deref(), Some("GitHub 接口请求受限"));
+        assert!(after_err.check_result.is_some());
+        assert_eq!(after_err.downloaded_path.as_deref(), Some(done_path));
+        assert_eq!(
+            after_err.downloaded_asset_name.as_deref(),
+            Some("DesktopPet_0.20.0_x64-setup.exe")
+        );
+    }
+
+    #[test]
+    fn cleanup_stale_part_files_removes_only_part_files_and_keeps_installers() {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("系统时间异常")
+            .as_nanos();
+        let temp_dir = std::env::temp_dir().join(format!("dp-cleanup-part-test-{unique}"));
+        let sub_dir = temp_dir.join("nested.part");
+        fs::create_dir_all(&sub_dir).expect("创建临时测试目录失败");
+
+        let stale_part = temp_dir.join("DesktopPet_0.19.0_x64-setup.exe.part");
+        let stale_upper = temp_dir.join("old_archive.zip.PART");
+        let finished_exe = temp_dir.join("DesktopPet_0.20.0_x64-setup.exe");
+        let finished_zip = temp_dir.join("DesktopPet-0.20.0-win-x64.zip");
+
+        fs::write(&stale_part, b"part1").expect("写入 .part 文件失败");
+        fs::write(&stale_upper, b"part2").expect("写入 .PART 文件失败");
+        fs::write(&finished_exe, b"exe").expect("写入 .exe 文件失败");
+        fs::write(&finished_zip, b"zip").expect("写入 .zip 文件失败");
+
+        cleanup_stale_part_files(&temp_dir);
+
+        assert!(!stale_part.exists(), "应清理 .part 临时文件");
+        assert!(!stale_upper.exists(), "应大小写不敏感清理 .PART 临时文件");
+        assert!(sub_dir.exists(), "不应删除命名为 *.part 的子目录");
+        assert!(finished_exe.exists(), "不得误删已下载的 .exe 安装包");
+        assert!(finished_zip.exists(), "不得误删已下载的 .zip 便携包");
+
+        let _ = fs::remove_dir_all(&temp_dir);
     }
 }

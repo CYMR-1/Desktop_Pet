@@ -67,11 +67,14 @@ export function referenceBodyHeightPx(
  *
  * @param display   目标素材的显示标定
  * @param reference 基准素材（像素待机）的显示标定
+ * @param area      媒体区域基准尺寸
+ * @param flipped   是否水平镜像展示（左向飞行时将显示盒沿媒体区域对称翻转，避免起降跳位）
  */
 export function resolvePixelMediaBox(
   display: PetPixelDisplay,
   reference: PetPixelDisplay,
-  area: { width: number; height: number } = PET_MEDIA_AREA
+  area: { width: number; height: number } = PET_MEDIA_AREA,
+  flipped = false
 ): PetMediaBox {
   const natural = containBox(display.canvas, area);
   const targetBodyPx = referenceBodyHeightPx(reference, area);
@@ -88,9 +91,10 @@ export function resolvePixelMediaBox(
   const referenceBox = containBox(reference.canvas, area);
   const neckX = referenceBox.left + reference.neck[0] * referenceBox.width;
   const neckY = referenceBox.top + reference.neck[1] * referenceBox.height;
+  const rawLeft = neckX - display.neck[0] * width;
 
   return {
-    left: neckX - display.neck[0] * width,
+    left: flipped ? area.width - (rawLeft + width) : rawLeft,
     top: neckY - display.neck[1] * height,
     width,
     height,
