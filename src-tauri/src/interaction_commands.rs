@@ -27,10 +27,15 @@ pub(crate) fn toggle_main_window_visibility(app: &AppHandle) -> bool {
             Err(poisoned) => poisoned.into_inner(),
         };
         guard.hidden_by_game_compat = false;
-        guard.settings.game_compat_mode && !guard.menu_open && !guard.bubble_chat_open
+        crate::compute_main_window_no_activate(
+            guard.settings.game_compat_mode,
+            guard.menu_open,
+            guard.bubble_chat_open,
+        )
     };
 
     let next_visible = if window.is_visible().unwrap_or(true) {
+        crate::menu_panel::force_hide_context_menu_window(app);
         let _ = window.hide();
         false
     } else {

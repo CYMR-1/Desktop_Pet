@@ -16,8 +16,40 @@ export const MENU_VIEWPORT_PADDING = 8;
 /** 菜单与角色轮廓之间的间距（逻辑像素）：紧挨但不重叠 */
 export const MENU_PET_GAP = 6;
 
+/** 独立菜单窗口四周预留的透明阴影边距（逻辑像素） */
+export const MENU_WINDOW_SHADOW_PADDING = 12;
+
+/** 收起菜单后等待视口缩回常态宽度的像素容差（逻辑像素，吸收 DPI 舍入误差） */
+export const MENU_VIEWPORT_SETTLE_TOLERANCE_PX = 2;
+
 /** 菜单面板展开侧 */
 export type MenuPanelSide = "left" | "right" | "none";
+
+/** 右键菜单打开期间，全局 pointerdown 是否应触发关闭的输入 */
+export interface MenuPointerDismissInput {
+  /** 鼠标按键编号（0=左键，1=中键，2=右键） */
+  button: number;
+  /** 菜单 DOM 是否已经挂载 */
+  hasMenuElement: boolean;
+  /** 点击目标是否位于菜单容器内部 */
+  isTargetInsideMenu: boolean;
+  /** 点击目标是否位于宠物热区容器内部 */
+  isTargetInsidePet: boolean;
+  /** 在宠物热区内时，光标是否命中宠物非透明本体 */
+  isPointOnPetBody: boolean;
+}
+
+/** 舞台容器当前已应用的菜单让位状态 */
+export interface MenuStagePanelState {
+  side: MenuPanelSide;
+  nominalWidth: number;
+}
+
+/** 未展开菜单面板时的舞台让位空状态 */
+export const EMPTY_MENU_STAGE_PANEL: MenuStagePanelState = {
+  side: "none",
+  nominalWidth: 0,
+};
 
 /** 角色在窗口内的可见区域（逻辑像素） */
 export interface MenuAnchorRect {
@@ -116,4 +148,110 @@ export function resolveMenuPosition(input: MenuPositionInput): {
   }
 
   return clampMenuPosition(cursorX, cursorY, width, height, viewportWidth, viewportHeight);
+}
+
+/** 独立菜单弹窗内的卡片定位输入 */
+export interface StandaloneMenuPositionInput {
+  cursorY: number;
+  width: number;
+  height: number;
+  viewportWidth: number;
+  viewportHeight: number;
+  panelSide: MenuPanelSide;
+}
+
+/**
+ * 解析独立右键菜单弹窗内的卡片坐标
+ *
+ * - `panelSide === "left"` 时右对齐（`viewportWidth - width - 12`），使主菜单（176px）与
+ *   切换角色子视图（192px）的右缘始终紧贴角色左轮廓（间隔 6px）而不跳位；
+ * - 其余情况左对齐到 `12px`；
+ * - 纵坐标夹紧在 `[12, viewportHeight - height - 12]` 内防止越界裁切。
+ */
+export function resolveStandaloneMenuPosition(
+  input: StandaloneMenuPositionInput
+): { left: number; top: number } {
+  const pad = MENU_WINDOW_SHADOW_PADDING;
+  const maxLeft = input.viewportWidth - input.width - pad;
+  const left =
+    input.panelSide === "left" ? clampRange(maxLeft, pad, maxLeft) : pad;
+  const top = clampRange(
+    input.cursorY,
+    pad,
+    input.viewportHeight - input.height - pad
+  );
+  return { left, top };
+}
+
+/**
+ * 判定全局 pointerdown 是否应关闭已打开的右键菜单
+ *
+ * 菜单已展开时再次在宠物非透明本体上右键按下（`button === 2`），
+ * 随后会在松手时触发 `contextmenu` 原位刷新菜单；若在 `pointerdown` 阶段先关窗缩窗，
+ * 会导致窗口向右侧收窄再向左扩宽的双重横跳闪烁。
+ */
+export function shouldDismissMenuOnPointerDown(
+  input: MenuPointerDismissInput
+): boolean {
+  if (!input.hasMenuElement || input.isTargetInsideMenu) {
+    return false;
+  }
+  if (input.button === 2 && input.isTargetInsidePet && input.isPointOnPetBody) {
+    return false;
+  }
+  return true;
+}
+
+/** 归一化舞台容器的菜单让位状态，非法宽度或 `none` 侧统一收敛为空状态 */
+export function normalizeMenuStagePanel(
+  side: MenuPanelSide,
+  nominalWidth: number
+): MenuStagePanelState {
+  if (side === "none" || !Number.isFinite(nominalWidth) || nominalWidth <= 0) {
+    return EMPTY_MENU_STAGE_PANEL;
+  }
+  return { side, nominalWidth };
+}
+
+/** 判断两次舞台菜单让位状态是否等效，避免重复重写内联样式 */
+export function isSameMenuStagePanel(
+  prev: MenuStagePanelState,
+  next: MenuStagePanelState
+): boolean {
+  return (
+    prev.side === next.side &&
+    Math.abs(prev.nominalWidth - next.nominalWidth) < 0.01
+  );
+}
+
+/**
+ * 判断收起菜单后是否可以立即清空舞台让位内联样式
+ *
+ * Tauri 环境下 `setContextMenuOpen(false)` resolve 时 WebView2 的 `100vw`
+ * 可能仍处于扩窗宽度（如 452px），需等视口真正缩回常态宽度后再移除内联 padding，
+ * 避免清空瞬间角色因居中而多闪一帧横向位移。
+ */
+export function canClearMenuStageNow(
+  panel: MenuStagePanelState,
+  viewportWidth: number,
+  isTauri: boolean
+): boolean {
+  if (panel.side === "none" || !isTauri || panel.nominalWidth <= 0) {
+    return true;
+  }
+  return (
+    Number.isFinite(viewportWidth) &&
+    viewportWidth <= panel.nominalWidth + MENU_VIEWPORT_SETTLE_TOLERANCE_PX
+  );
+}
+
+/** 判断后端发来的菜单关闭通知是否仍作用于当前菜单会话（丢弃过时 requestSeq 防止连续右键闪关） */
+export function shouldApplyRemoteMenuClosed(
+  closedRequestSeq: number | null | undefined,
+  currentRequestSeq: number
+): boolean {
+  if (closedRequestSeq === null || closedRequestSeq === undefined) {
+    return true;
+  }
+  return Number.isFinite(closedRequestSeq) && closedRequestSeq >= currentRequestSeq;
 }

@@ -8,13 +8,13 @@
 
 ## 2. Tauri 2 与多窗口红线
 - **严禁混用 Tauri v1 语法**：无 `default.json`、`allowlist`、`appWindow`；窗口控制一律使用 `@tauri-apps/api/window` 的 `getCurrentWindow()` 并经 `src/core/windowController.ts` 封装与浏览器预览降级；`src-tauri/tauri.conf.json` 保持 Tauri 2 Schema。
-- **按窗口最小权限**：能力拆分为 `src-tauri/capabilities/{main,settings,chat}.json`；新增命令或窗口能力须同步声明最小权限，并在 Rust 命令入口以 `ensure_window_label` 校验调用窗口。
-- **三窗口隔离与生命周期**：`src/main.tsx` 按 `?window=settings|chat` 懒加载并注入 `html[data-window]` 作用域；`settings`（无边框 `960×620`、最小 `920×540`）与 `chat` 须经 `window_lifecycle.rs` 经 `spawn_blocking` 异步互斥创建，关闭仅执行 `hide()` 复用以规避 WebView2 死锁。
+- **按窗口最小权限**：能力拆分为 `src-tauri/capabilities/{main,settings,chat,menu}.json`；新增命令或窗口能力须同步声明最小权限，并在 Rust 命令入口以 `ensure_window_label` 校验调用窗口。
+- **四窗口隔离与生命周期**：`src/main.tsx` 按 `?window=settings|chat|menu` 懒加载并注入 `html[data-window]` 作用域；`settings`（无边框 `960×620`、最小 `920×540`）、`chat`（经 `window_lifecycle.rs`）与独立右键菜单弹窗 `menu`（经 `menu_panel.rs`）均须经 `spawn_blocking` 异步互斥创建，关闭仅执行 `hide()` 复用以规避 WebView2 死锁。
 - **外置资源协议**：`src-tauri/src/assets.rs` 注册 `petasset://`（须带 `Access-Control-Allow-Origin: *` 供 canvas 采样 alpha），生产读 `<exe_dir>/resources/`、开发回退 `src/assets/`；Vite 预览由 `/__pet_assets__/` 代理。
 
 ## 3. 核心架构不变量与安全边界
 - **单一目录源**：`src/core/petCatalog.json` 为前后端唯一目录数据源，启动经 `get_pet_catalog_version` 校验一致（不一致则 `petFeatures.ts` 停用角色专属功能）；新增角色、专属功能、设置分区或看屏规则须按 `docs/EXTENDING.md` 同步前后端校验表。
-- **Alpha 命中与单布局盒**：`PetSprite.tsx` 的 `<img>` / `<video>` 必须先写 `crossOrigin="anonymous"` 再写 `src`；命中热区、轮廓与内容并集唯一坐标口径为 `src/core/overlayLayout.ts`（`measureLayoutBox`），**禁止**另用 `getBoundingClientRect()` 另算；夹紧与菜单水平原子扩窗复用 `window_math.rs` / `position.rs` / `menu_panel.rs`（绝不改扩窗高度），且同一时刻仅允许一个控制器（拖拽 / 漫步 / 飞行）修改窗口坐标。
+- **Alpha 命中与单布局盒**：`PetSprite.tsx` 的 `<img>` / `<video>` 必须先写 `crossOrigin="anonymous"` 再写 `src`；命中热区、轮廓与内容并集唯一坐标口径为 `src/core/overlayLayout.ts`（`measureLayoutBox`），**禁止**另用 `getBoundingClientRect()` 另算；夹紧与菜单独立弹窗定位复用 `window_math.rs` / `position.rs` / `menu_panel.rs`（菜单开合不改变 `main` 窗口尺寸），`rects.rs` 校验视口一致性且停靠态/空并集不触发整窗夹紧；同一时刻仅允许一个控制器（拖拽 / 漫步 / 飞行）修改窗口坐标。
 - **配置持久化与密钥安全**：`settings.json`（`schemaVersion = 3`）与 `chat_history/<petId>.json` 均原子落盘于 `%APPDATA%\com.cymr.desktop-pet\`，禁止写入仓库或仅依赖 `localStorage`；`llm.apiKey` 经 `src-tauri/src/secret.rs` Windows DPAPI 加密，加密失败拒绝落盘，对外仅暴露 `hasApiKey`；远程 LLM 地址强制 `https://`（仅本机环回允许 `http://`）。
 - **「查看屏幕」与更新下载边界**：看屏默认关闭，前后端同源分句判定以 `src-tauri/src/screen_view.rs` 为权威并在 `llm.rs` 发送边界复核，GDI 截图内存编码不落盘；关于页更新检查与流式下载（`src-tauri/src/about.rs`，仅 `settings` 窗口）严格限定本仓库 HTTPS 与 GitHub 对象存储重定向白名单，安装包落盘于 `%APPDATA%\com.cymr.desktop-pet\updates\`。
 - **正式美术资源规范（WebP / WebM）**：除 Tauri 打包必需的 `src-tauri/icons/` 外，所有正式图片/动图一律 `.webp`（PNG/GIF 统一用 `.venv\Scripts\python.exe scripts\convert_pet_assets_to_webp.py` 转换），长循环透明动画一律 VP9 + `yuva420p` `.webm`；根目录 `素材/` 仅作本地暂存（已 `.gitignore`），严禁入库或被代码引用。

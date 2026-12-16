@@ -38,7 +38,11 @@ import {
   unionRects,
 } from "./core/overlayLayout";
 import { planFlightStep, type FlightBounds, type FlightVector } from "./core/flightController";
-import { type MenuAnchorRect, type MenuPanelSide } from "./core/menuLayout";
+import {
+  shouldApplyRemoteMenuClosed,
+  shouldDismissMenuOnPointerDown,
+  type MenuAnchorRect,
+} from "./core/menuLayout";
 import {
   EMPTY_BUBBLE_MIRROR,
   type BubbleMirrorState,
@@ -67,7 +71,9 @@ import {
   type AppSettings,
   type ChatMessage,
   type ChatRequestMessage,
+  type ContextMenuAction,
   type ContextMenuLayout,
+  type ContextMenuSnapshot,
   type InteractiveRect,
   type MoveStepOutcome,
   type PetAssetConfig,
@@ -88,15 +94,16 @@ import { usePetStateMachine } from "./core/usePetStateMachine";
 import {
   cancelLlmChat,
   clampWindowPosition,
+  closeContextMenuWindow,
   emitPixelFormRuntimeState,
   exitApp,
   getSettings,
-  getContextMenuPlacement,
   getPetEdgeProximity,
   getSystemDoubleClickMs,
   isPrimaryMouseButtonDown,
   isTauriRuntime,
   openChatWindow,
+  openContextMenuWindow,
   openSettingsWindow,
   resetPetPosition,
   saveCurrentPetPosition,
@@ -104,7 +111,6 @@ import {
   setAlwaysOnTopEnabled,
   setAutoWalkEnabled as setAutoWalkEnabledRemote,
   setBubbleChatOpen as setBubbleChatOpenRemote,
-  setContextMenuOpen,
   setCurrentPet,
   setDraggingState,
   setLockPosition as setLockPositionRemote,
@@ -116,6 +122,8 @@ import {
   subscribeBubbleChatClosed,
   subscribeChatDelta,
   subscribeChatReplyBubble,
+  subscribeContextMenuAction,
+  subscribeContextMenuClosed,
   subscribeGameCompatChanged,
   subscribeMainWindowResized,
   subscribePetVisibilityChanged,
@@ -126,6 +134,7 @@ import {
   subscribeWindowBlurred,
   subscribeWindowMoved,
   togglePetVisibility,
+  updateContextMenuState,
   updateInteractiveRects,
   updatePetVisualBounds,
   updateWindowContentBounds,
@@ -169,6 +178,9 @@ import {
  * setter，抽取会退化成 god props，风险高于收益；若将来要动，建议先引入显式状态容器
  * （context / store）再拆，而不是继续加参数。
  */
+/** 后端主动收起菜单通知到达主窗口后，同一轮左键落点点击防穿透保护窗（毫秒） */
+const MENU_REMOTE_DISMISS_CLICK_GUARD_MS = 120;
+
 export function App() {
   const [scale, setScale] = useState<number>(DEFAULT_APP_SETTINGS.scale);
   const [opacity, setOpacity] = useState<number>(DEFAULT_APP_SETTINGS.opacity);
@@ -249,72 +261,28 @@ export function App() {
    */
   const [menuLayout, setMenuLayout] = useState<ContextMenuLayout | null>(null);
 
-  /** 舞台根元素：右键菜单的「让位内边距」需要绕过 React 状态、同步写到它上面 */
-  const stageRef = useRef<HTMLElement | null>(null);
   /**
    * 右键菜单的「期望打开状态」
    *
    * 打开/关闭都要发起异步 IPC，快速连点右键时会出现「旧会话的异步回调晚于新会话返回」：
-   * 旧会话若无条件收缩窗口 / 清空内联内边距，就会把新会话刚展开的净空抹掉，
-   * 表现为「菜单压住角色或被裁切」且无法自愈。异步回调只允许按这个**最新意图**收尾。
+   * 异步回调只允许按这个**最新意图**收尾，防止过时打开请求把刚关闭的弹窗重新显示。
    */
   const menuOpenDesiredRef = useRef(false);
   /** 右键菜单异步开合会话序号，用于丢弃旧会话迟到的缩放回调 */
   const menuSessionRef = useRef<number>(0);
+  /** 与 React 状态同步递进的右键菜单请求序号，用于过滤迟到的后端关闭通知 */
+  const menuRequestSeqRef = useRef<number>(0);
+  /** 最近一次被后端主动关闭（如独立菜单失焦）收起时的时间戳，防止同一次左键点击穿透成拖拽/点击互动 */
+  const menuClosedByRemoteAtRef = useRef<number>(0);
   /**
    * 正在进行中的「气泡聊天展开/收起」后端同步 Promise
    *
    * 气泡聊天展开时直接右键宠物会同时触发收起气泡与展开菜单；菜单侧先等待气泡收起完成
-   * 再查询摆放预案与扩窗，避免两次 resize 并发或读到旧的 nominalWidth（280 而非 260）。
+   * 再读取角色轮廓并打开独立菜单弹窗，避免读到气泡展开态（280×440）的旧坐标。
    */
   const pendingBubbleSyncRef = useRef<Promise<void> | null>(null);
-
-  /**
-   * 把「右键菜单让位规则」写入舞台内联样式
-   *
-   * 内边距由视口宽度推导（`100vw - 未展开菜单时的窗口宽度`）：窗口尺寸变化时浏览器会在
-   * **同一次布局**里重算内边距，因此角色在屏幕上不会出现「先位移再回弹」的抖动。
-   * 这里刻意用内联样式而非 React 状态，保证它能在窗口扩宽之前同步生效。
-   */
-  const applyMenuPanelToStage = useCallback((side: MenuPanelSide, nominalWidth: number) => {
-    const stage = stageRef.current;
-    if (!stage) {
-      return;
-    }
-    stage.style.removeProperty("padding-right");
-    stage.style.removeProperty("padding-left");
-    stage.style.removeProperty("--pet-region-width");
-    if (side === "none" || nominalWidth <= 0) {
-      return;
-    }
-    stage.style.setProperty("--pet-region-width", `${nominalWidth}px`);
-    const rule = "calc(12px + max(0px, 100vw - var(--pet-region-width)))";
-    if (side === "right") {
-      stage.style.paddingRight = rule;
-    } else {
-      stage.style.paddingLeft = rule;
-    }
-  }, []);
-
-  /** 读取角色当前可见轮廓（窗口内逻辑像素），供右键菜单紧贴角色摆放 */
-  const resolvePetAnchorRect = useCallback((): MenuAnchorRect | null => {
-    // 现场用「贴图元素的当前布局盒 + alpha 遮罩」算真实轮廓：
-    // - 布局盒保证与当前窗口布局同步（菜单展开后内边距会让角色在窗口内位移）；
-    // - 遮罩保证菜单贴在角色实际像素边缘，而不是贴图透明留白的边缘。
-    // 不能复用 lastVisualBoundsRef：窗口尺寸变化会把它清空，导致这里退化到热区盒子、
-    // 菜单与角色之间凭空多出一段透明留白（实测间距会在 4px 与 50px 之间跳变）。
-    const media = petRef.current?.querySelector("img, video") as HTMLElement | null;
-    const imageBox = measureLayoutBox(media);
-    const mask = currentAlphaMask();
-    if (imageBox && mask) {
-      const content = maskContentRect(mask, imageBox, petFlippedRef.current);
-      if (content.width > 0) {
-        return { left: content.x, width: content.width };
-      }
-    }
-    const fallback = measureLayoutBox(petRef.current);
-    return fallback ? { left: fallback.left, width: fallback.width } : null;
-  }, []);
+  /** 独立菜单弹窗动作回调实时镜像，避免重复注册跨窗口事件监听 */
+  const menuActionHandlerRef = useRef<(action: ContextMenuAction) => void>(() => {});
 
   /** 离开贴边后要接着起步的漫步参数（「消失」片段播放期间暂存） */
   const pendingDockWalkRef = useRef<{ direction: -1 | 1; speak: boolean } | null>(null);
@@ -688,6 +656,65 @@ export function App() {
     setFrostQuietActive(frostBell.quietModeActive);
   }, [frostBell.quietModeActive]);
 
+  /** 同步给独立菜单弹窗的状态快照 */
+  const frostFocusRemainingText = formatCountdownClock(frostBell.focusRemainingSeconds);
+  const menuSnapshot: ContextMenuSnapshot = {
+    currentPetId: petId,
+    alwaysOnTop,
+    passthroughLocked,
+    lockPosition,
+    autoWalkEnabled,
+    llmEnabled,
+    supportsPixelForm: supportsPixelFormRuntime,
+    pixelForm: form,
+    pixelFormPhase: formPhase,
+    pixelFlying: state === "pixelFly",
+    supportsFrostBell: supportsFrostBellRuntime,
+    frostRitualActive: frostBell.ritualActive,
+    frostFocusActive: frostBell.focusActive,
+    frostFocusMinutes,
+    frostFocusRemainingText,
+    theme: {
+      accent: profile.theme.accent,
+      accentHover: profile.theme.accentHover,
+      accentSoft: profile.theme.accentSoft,
+      accentBorder: profile.theme.accentBorder,
+    },
+  };
+  const menuSnapshotRef = useRef<ContextMenuSnapshot>(menuSnapshot);
+  menuSnapshotRef.current = menuSnapshot;
+
+  // 菜单打开期间将状态变化实时同步到独立菜单窗口（不改变菜单位置与焦点）
+  useEffect(() => {
+    if (!isTauriRuntime() || !menuState.open) {
+      return;
+    }
+    void updateContextMenuState(menuSnapshot).catch(() => {
+      // 同步失败不影响当前已打开的菜单操作
+    });
+  }, [
+    menuState.open,
+    petId,
+    alwaysOnTop,
+    passthroughLocked,
+    lockPosition,
+    autoWalkEnabled,
+    llmEnabled,
+    supportsPixelFormRuntime,
+    form,
+    formPhase,
+    state,
+    supportsFrostBellRuntime,
+    frostBell.ritualActive,
+    frostBell.focusActive,
+    frostFocusMinutes,
+    frostFocusRemainingText,
+    profile.theme.accent,
+    profile.theme.accentHover,
+    profile.theme.accentSoft,
+    profile.theme.accentBorder,
+  ]);
+
   const cancelBubbleDeltaFlush = useCallback(() => {
     if (bubbleDeltaRafRef.current !== null) {
       window.cancelAnimationFrame(bubbleDeltaRafRef.current);
@@ -937,6 +964,58 @@ export function App() {
       : null;
   }, []);
 
+  /**
+   * 屏幕坐标是否落在角色实际轮廓内
+   *
+   * 统一使用 `measureLayoutBox`（与后端热区口径一致，不受 CSS transform / 视线微动影响）；
+   * 遮罩尚未就绪时不静默吞掉点击，待首帧遮罩采样完成后再按像素轮廓精细裁决。
+   */
+  const isPointOnPet = useCallback(
+    (x: number, y: number): boolean => {
+      const mask = currentAlphaMask();
+      const visual = petRef.current?.querySelector<HTMLElement>("img, video") ?? null;
+      const box = measureLayoutBox(visual);
+      if (!mask || !box) {
+        return true;
+      }
+      return isPointInPetMask(mask, box, x, y, petFlippedRef.current);
+    },
+    [currentAlphaMask]
+  );
+
+  /** 读取角色当前可见轮廓（窗口内逻辑像素），供独立菜单弹窗定位与对齐共用 */
+  const resolvePetVisualRect = useCallback((): InteractiveRect | null => {
+    const media = petRef.current?.querySelector<HTMLElement>("img, video") ?? null;
+    const imageBox = measureLayoutBox(media);
+    const mask = currentAlphaMask();
+    if (imageBox && mask) {
+      const content = maskContentRect(mask, imageBox, petFlippedRef.current);
+      if (content.width > 0 && content.height > 0) {
+        return {
+          x: content.x,
+          y: content.y,
+          width: content.width,
+          height: content.height,
+        };
+      }
+    }
+    const fallback = measureLayoutBox(petRef.current);
+    return fallback
+      ? {
+          x: fallback.left,
+          y: fallback.top,
+          width: fallback.width,
+          height: fallback.height,
+        }
+      : null;
+  }, [currentAlphaMask]);
+
+  /** 读取角色当前水平可见范围（浏览器预览降级模式下的内联菜单定位使用） */
+  const resolvePetAnchorRect = useCallback((): MenuAnchorRect | null => {
+    const rect = resolvePetVisualRect();
+    return rect ? { left: rect.x, width: rect.width } : null;
+  }, [resolvePetVisualRect]);
+
   /** 收集所有可见交互元件坐标并上报 Rust 后端控制穿透 */
   const syncInteractiveRects = useCallback(() => {
     // 同一帧内多次触发只上报一次：流式输出时气泡高度会逐 chunk 变化，
@@ -962,8 +1041,11 @@ export function App() {
           : [];
       const petRects: InteractiveRect[] = maskRects;
 
+      const viewport = { width: window.innerWidth, height: window.innerHeight };
       const bubbleRect = layoutBoxToInteractiveRect(measureLayoutBox(bubbleRef.current));
-      const menuRect = layoutBoxToInteractiveRect(measureLayoutBox(menuRef.current));
+      const menuRect = !isTauriRuntime()
+        ? layoutBoxToInteractiveRect(measureLayoutBox(menuRef.current))
+        : null;
       // 收起层覆盖整窗：仅在气泡聊天展开时存在，用于承接「点空白处关闭」的点击
       const dismissRect = layoutBoxToInteractiveRect(measureLayoutBox(dismissLayerRef.current));
 
@@ -1000,13 +1082,13 @@ export function App() {
 
       if (boundsChanged) {
         lastVisualBoundsRef.current = visualBounds;
-        void updatePetVisualBounds(visualBounds).catch(() => {
+        void updatePetVisualBounds(visualBounds, viewport).catch(() => {
           // 轮廓上报失败时后端回退整窗尺寸，下一帧会重试
         });
       }
 
-      // 可见内容并集（角色 + 气泡聊天界面 / 右键菜单）用于窗口夹紧：
-      // 贴边允许透明留白越界，但展开的聊天界面与菜单必须完整留在工作区内。
+      // 可见内容并集（角色 + 气泡聊天界面 / 预览菜单）用于窗口夹紧：
+      // 贴边允许透明留白越界，但展开的聊天界面必须完整留在工作区内。
       // 普通台词气泡是临时浮层，不计入并集，避免宠物在边缘说话时被反复往屏幕内推。
       const contentBounds = unionRects(
         [
@@ -1027,14 +1109,21 @@ export function App() {
 
       if (contentChanged) {
         lastContentBoundsRef.current = contentBounds;
-        void updateWindowContentBounds(contentBounds)
-          .then(() => {
-            // 内容变化（气泡展开 / 收起、状态切换、缩放）后按并集区域夹紧；
-            // 拖拽、漫步与像素飞行由各自流程负责，避免抢写坐标
+        void updateWindowContentBounds(contentBounds, viewport)
+          .then((accepted) => {
+            if (!accepted) {
+              // 前端视口尚未与后端同步时被拒绝：作废本地缓存以便重排后重新上报，绝不拿过期坐标夹紧
+              lastContentBoundsRef.current = null;
+              return;
+            }
+            // 内容并集有效落库后才按并集区域夹紧；
+            // 拖拽、漫步、像素飞行与贴边停靠由各自流程负责，且遮罩暂空（contentBounds === null）时不触发整窗夹紧
             if (
+              contentBounds !== null &&
               !isDraggingRef.current &&
               stateRef.current !== "walk" &&
-              stateRef.current !== "pixelFly"
+              stateRef.current !== "pixelFly" &&
+              stateRef.current !== "dock"
             ) {
               void clampWindowPosition().catch(() => {
                 // 夹紧失败不影响后续交互
@@ -1269,6 +1358,8 @@ export function App() {
     let unlistenMainResized: () => void = () => {};
     let unlistenPixelFormCmd: () => void = () => {};
     let unlistenPixelStateReq: () => void = () => {};
+    let unlistenMenuAction: () => void = () => {};
+    let unlistenMenuClosed: () => void = () => {};
 
     // 启动时读取本地持久化配置
     void getSettings()
@@ -1501,6 +1592,37 @@ export function App() {
       }
     });
 
+    // 订阅独立右键菜单弹窗发回的动作指令与被动关闭通知
+    void subscribeContextMenuAction((action) => {
+      if (!disposed) {
+        menuActionHandlerRef.current(action);
+      }
+    }).then((unlisten) => {
+      if (disposed) {
+        unlisten();
+      } else {
+        unlistenMenuAction = unlisten;
+      }
+    });
+
+    void subscribeContextMenuClosed((closedRequestSeq) => {
+      if (
+        !disposed &&
+        shouldApplyRemoteMenuClosed(closedRequestSeq, menuRequestSeqRef.current)
+      ) {
+        if (menuOpenRef.current) {
+          menuClosedByRemoteAtRef.current = Date.now();
+        }
+        closeMenu();
+      }
+    }).then((unlisten) => {
+      if (disposed) {
+        unlisten();
+      } else {
+        unlistenMenuClosed = unlisten;
+      }
+    });
+
     return () => {
       disposed = true;
       unlistenSettings();
@@ -1514,6 +1636,8 @@ export function App() {
       unlistenMainResized();
       unlistenPixelFormCmd();
       unlistenPixelStateReq();
+      unlistenMenuAction();
+      unlistenMenuClosed();
       cancelActiveBubbleRequest();
       void setBubbleChatOpenRemote(false);
       if (rectSyncRafRef.current !== null) {
@@ -2445,94 +2569,106 @@ export function App() {
     stopFlying();
   }, [lockPosition, state, stopFlying]);
 
+  // Effect A：同步独立右键菜单弹窗开合（桌面端主窗口零扩缩零位移，浏览器预览保留内联降级）
   useEffect(() => {
+    if (!isTauriRuntime()) {
+      if (!menuState.open) {
+        menuOpenDesiredRef.current = false;
+        setMenuLayout(null);
+        return;
+      }
+      setMenuLayout({ side: "none", panelWidth: 0 });
+      return;
+    }
+
     if (!menuState.open) {
       const session = (menuSessionRef.current += 1);
       menuOpenDesiredRef.current = false;
       setMenuLayout(null);
-      // 收起顺序很关键：先清掉菜单渲染，再让后端收缩窗口。
-      // 让位内边距由视口宽度推导，窗口一缩小它就自动归零（同一次布局完成），
-      // 最后再清掉内联样式即可，全程角色不会位移。
-      void (async () => {
-        try {
-          await setContextMenuOpen(false);
-        } catch {
-          // 收缩失败最多让窗口多留一块透明区域，关闭菜单本身不受影响
-        }
-        // 期间若已重新打开菜单或开启了更新的会话，净空归新会话所有，绝不能在这里清掉
-        if (menuSessionRef.current === session && !menuOpenDesiredRef.current) {
-          applyMenuPanelToStage("none", 0);
-        }
-      })();
+      void closeContextMenuWindow().catch(() => {
+        // 关闭弹窗失败不阻塞本地菜单态复位
+      });
+      void session;
       return;
     }
 
     let disposed = false;
     const session = (menuSessionRef.current += 1);
-    let unlistenBlur: () => void = () => {};
     const isStaleSession = () =>
       disposed || menuSessionRef.current !== session || !menuOpenDesiredRef.current;
 
-    // 打开顺序同样关键：
-    // 1) 先向后端查询「菜单该放哪一侧 + 未展开时的窗口宽度」（纯查询，不改窗口）；
-    // 2) 立刻把让位内边距写进 DOM —— 此刻窗口还没变宽，内边距仍为 0，角色不动；
-    // 3) 再触发扩窗 —— 浏览器在同一次布局里按新视口宽度补齐内边距，与窗口位移互相抵消；
-    // 4) 最后渲染菜单（此时净空已经存在，菜单不会先出现再跳位或被裁切）。
     void (async () => {
       try {
-        // 若气泡聊天刚刚触发收起，先等后端把窗口缩回常态宽度再查预案与展开菜单，避免竞态
+        // 若气泡聊天刚刚触发收起，先等后端缩回常态尺寸并完成一帧布局重排再测量轮廓打开弹窗
         const pendingBubbleSync = pendingBubbleSyncRef.current;
         if (pendingBubbleSync) {
           await pendingBubbleSync;
+          await new Promise<void>((resolve) => {
+            window.requestAnimationFrame(() => resolve());
+          });
           if (isStaleSession()) {
             return;
           }
         }
-        const placement = await getContextMenuPlacement();
-        if (isStaleSession()) {
-          return;
+        await openContextMenuWindow({
+          petRect: resolvePetVisualRect(),
+          cursorX: menuState.x,
+          cursorY: menuState.y,
+          requestSeq: menuState.requestSeq,
+          snapshot: menuSnapshotRef.current,
+        });
+        if (isStaleSession() && !menuOpenDesiredRef.current) {
+          await closeContextMenuWindow();
         }
-        applyMenuPanelToStage(placement.side, placement.nominalWidth);
-        const layout = await setContextMenuOpen(true);
-        if (isStaleSession()) {
-          // 只有当前确实不再期望打开菜单时才收窗；若新会话已重新打开，绝不能把新会话的净空缩回
-          if (!menuOpenDesiredRef.current) {
-            try {
-              await setContextMenuOpen(false);
-            } catch {
-              // 忽略：窗口大小最多多留一块透明区域
-            }
-            if (!menuOpenDesiredRef.current) {
-              applyMenuPanelToStage("none", 0);
-            }
-          }
-          return;
-        }
-        // 以后端返回的**真实**布局为准：查询与展开之间窗口可能被夹紧，侧向会被重新决议
-        if (
-          layout.side !== placement.side ||
-          Math.abs(layout.panelWidth - placement.panelWidth) > 0.5
-        ) {
-          applyMenuPanelToStage(layout.side, placement.nominalWidth);
-        }
-        setMenuLayout(layout);
       } catch {
-        if (isStaleSession()) {
-          return;
-        }
-        // 后端不可用时退回「按光标位置显示」的旧行为；同时把可能已展开的净空收回
-        applyMenuPanelToStage("none", 0);
-        setMenuLayout({ side: "none", panelWidth: 0 });
-        try {
-          await setContextMenuOpen(false);
-        } catch {
-          // 忽略：失败时最多残留一块透明区域
+        if (!isStaleSession()) {
+          closeMenu();
         }
       }
     })();
 
+    return () => {
+      disposed = true;
+    };
+  }, [
+    closeMenu,
+    menuState.open,
+    menuState.requestSeq,
+    menuState.x,
+    menuState.y,
+    resolvePetVisualRect,
+  ]);
+
+  // Effect B：菜单打开期间挂载全局关闭监听（桌面端独立菜单弹窗失焦由 menu 窗口自行处理，不绑定 main blur）
+  useEffect(() => {
+    if (!menuState.open) {
+      return;
+    }
+
+    let disposed = false;
+    let unlistenBlur: () => void = () => {};
+    const desktopTauri = isTauriRuntime();
+
     const handleGlobalPointerDown = (event: PointerEvent) => {
-      if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
+      const target = event.target as Node | null;
+      const menuEl = menuRef.current;
+      const petEl = petRef.current;
+      const isTargetInsideMenu = Boolean(menuEl && target && menuEl.contains(target));
+      const isTargetInsidePet = Boolean(petEl && target && petEl.contains(target));
+      const isPointOnPetBody =
+        event.button === 2 && isTargetInsidePet
+          ? isPointOnPet(event.clientX, event.clientY)
+          : false;
+
+      if (
+        shouldDismissMenuOnPointerDown({
+          button: event.button,
+          hasMenuElement: desktopTauri || Boolean(menuEl),
+          isTargetInsideMenu,
+          isTargetInsidePet,
+          isPointOnPetBody,
+        })
+      ) {
         closeMenu();
       }
     };
@@ -2552,7 +2688,9 @@ export function App() {
 
     window.addEventListener("pointerdown", handleGlobalPointerDown);
     window.addEventListener("keydown", handleKeyDown);
-    window.addEventListener("blur", handleWindowBlur);
+    if (!desktopTauri) {
+      window.addEventListener("blur", handleWindowBlur);
+    }
     document.addEventListener("visibilitychange", handleVisibilityChange);
     void subscribeWindowBlurred(() => {
       if (!disposed) {
@@ -2571,10 +2709,12 @@ export function App() {
       unlistenBlur();
       window.removeEventListener("pointerdown", handleGlobalPointerDown);
       window.removeEventListener("keydown", handleKeyDown);
-      window.removeEventListener("blur", handleWindowBlur);
+      if (!desktopTauri) {
+        window.removeEventListener("blur", handleWindowBlur);
+      }
       document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
-  }, [applyMenuPanelToStage, closeMenu, menuState.open, menuState.requestSeq]);
+  }, [closeMenu, isPointOnPet, menuState.open]);
 
   /** 取消尚未结算的双击（开始拖拽、打开菜单或聊天时优先响应更明确的交互） */
   const cancelPendingDoubleClick = () => {
@@ -2583,22 +2723,6 @@ export function App() {
       doubleClickSettleTimerRef.current = null;
     }
     clickSequenceRef.current = INITIAL_PET_CLICK_SEQUENCE;
-  };
-
-  /**
-   * 屏幕坐标是否落在角色实际轮廓内
-   *
-   * 统一使用 `measureLayoutBox`（与后端热区口径一致，不受 CSS transform / 视线微动影响）；
-   * 遮罩尚未就绪时不静默吞掉点击，待首帧遮罩采样完成后再按像素轮廓精细裁决。
-   */
-  const isPointOnPet = (x: number, y: number): boolean => {
-    const mask = currentAlphaMask();
-    const visual = petRef.current?.querySelector<HTMLElement>("img, video") ?? null;
-    const box = measureLayoutBox(visual);
-    if (!mask || !box) {
-      return true;
-    }
-    return isPointInPetMask(mask, box, x, y, petFlippedRef.current);
   };
 
   /**
@@ -2678,7 +2802,15 @@ export function App() {
     }
 
     event.preventDefault();
+    const wasMenuOpen =
+      menuOpenRef.current ||
+      Date.now() - menuClosedByRemoteAtRef.current < MENU_REMOTE_DISMISS_CLICK_GUARD_MS;
+    menuClosedByRemoteAtRef.current = 0;
     closeMenu();
+    // 菜单打开状态下左键点击宠物仅用于收起菜单，不触发拖拽起手、单击/双击或气泡互动
+    if (wasMenuOpen) {
+      return;
+    }
     // 气泡聊天展开时，点击宠物本体即视为「点击气泡外部」：先收起聊天态，不进入拖拽/点击互动。
     // 刚打开后的极短时间内忽略点击，避免双击之后习惯性连点把聊天「闪开闪关」。
     if (bubbleChatOpenRef.current) {
@@ -2692,8 +2824,9 @@ export function App() {
     stopActiveWalkRef.current();
     wakeUp();
 
-    const startX = event.clientX;
-    const startY = event.clientY;
+    // 拖拽阈值判定采用桌面绝对坐标 screenX/screenY，避免窗口位置或尺寸变化引起 clientX 跳变误判拖拽
+    const startX = event.screenX;
+    const startY = event.screenY;
     let dragInitiated = false;
     let longPressTriggered = false;
     let longPressTimer: number | null = null;
@@ -2766,8 +2899,8 @@ export function App() {
       if (dragInitiated || lockPosition) {
         return;
       }
-      const deltaX = moveEvent.clientX - startX;
-      const deltaY = moveEvent.clientY - startY;
+      const deltaX = moveEvent.screenX - startX;
+      const deltaY = moveEvent.screenY - startY;
       if (Math.hypot(deltaX, deltaY) < DRAG_THRESHOLD_PX) {
         return;
       }
@@ -2841,15 +2974,18 @@ export function App() {
     }
     stopActiveWalkRef.current();
     wakeUp();
-    // 记录最新意图与会话号：后续异步收尾（扩窗 / 清内边距）都要以它为准
+    // 记录最新意图与会话号：后续异步收尾与远端关闭过时过滤都要以它为准
     menuSessionRef.current += 1;
+    const nextSeq = menuRequestSeqRef.current + 1;
+    menuRequestSeqRef.current = nextSeq;
+    menuClosedByRemoteAtRef.current = 0;
     menuOpenDesiredRef.current = true;
-    setMenuState((prev) => ({
+    setMenuState({
       open: true,
       x: event.clientX,
       y: event.clientY,
-      requestSeq: prev.requestSeq + 1,
-    }));
+      requestSeq: nextSeq,
+    });
   };
 
   const handleSwitchPet = useCallback(
@@ -3357,8 +3493,62 @@ export function App() {
     triggerClickInteraction();
   };
 
+  menuActionHandlerRef.current = (action: ContextMenuAction) => {
+    switch (action.type) {
+      case "togglePixelForm":
+        handleManualTogglePixelForm();
+        break;
+      case "togglePixelFlight":
+        handleManualTogglePixelFlight();
+        break;
+      case "ringFrostBell":
+        frostBell.ringBell();
+        break;
+      case "toggleFrostFocus":
+        frostBell.toggleFocus();
+        break;
+      case "switchPet":
+        handleSwitchPet(action.petId);
+        break;
+      case "toggleAlwaysOnTop":
+        handleToggleAlwaysOnTop();
+        break;
+      case "togglePassthrough":
+        handleTogglePassthrough();
+        break;
+      case "toggleLockPosition":
+        handleToggleLockPosition();
+        break;
+      case "toggleAutoWalk":
+        handleToggleAutoWalk();
+        break;
+      case "resetPosition":
+        void resetPetPosition().catch((error: unknown) => {
+          notifyCommandFailure("重置位置", error);
+        });
+        break;
+      case "openChat":
+        handleOpenChat();
+        break;
+      case "openBubbleChat":
+        handleOpenBubbleChat();
+        break;
+      case "openPetLibrary":
+        handleOpenPetLibrary();
+        break;
+      case "openSettings":
+        handleOpenSettings();
+        break;
+      case "hidePet":
+        handleHidePet();
+        break;
+      case "exitApp":
+        handleExitApp();
+        break;
+    }
+  };
+
   // 将缩放、透明度与当前角色动态主题色通过 CSS 变量挂载到舞台容器（无硬编码角色色）
-  // 菜单面板展开时额外注入面板宽度：舞台用对应侧的内边距让位，角色在屏幕上保持不动
   const stageStyle = {
     "--pet-scale": String(scale),
     "--pet-opacity": String(opacity),
@@ -3387,7 +3577,6 @@ export function App() {
 
   return (
     <main
-      ref={stageRef}
       className={`pet-stage ${bubbleChatOpen ? "is-bubble-chat-open" : ""}`}
       style={stageStyle}
       onContextMenu={(event) => event.preventDefault()}
@@ -3471,52 +3660,54 @@ export function App() {
         onKeyboardActivate={handleKeyboardActivate}
       />
 
-      <PetContextMenu
-        ref={menuRef}
-        open={menuState.open && menuLayout !== null}
-        x={menuState.x}
-        y={menuState.y}
-        panelSide={menuLayout?.side ?? "none"}
-        panelWidth={menuLayout?.panelWidth ?? 0}
-        getPetRect={resolvePetAnchorRect}
-        currentPetId={petId}
-        alwaysOnTop={alwaysOnTop}
-        passthroughLocked={passthroughLocked}
-        lockPosition={lockPosition}
-        autoWalkEnabled={autoWalkEnabled}
-        llmEnabled={llmEnabled}
-        supportsPixelForm={supportsPixelFormRuntime}
-        pixelForm={form}
-        pixelFormPhase={formPhase}
-        pixelFlying={state === "pixelFly"}
-        onTogglePixelForm={handleManualTogglePixelForm}
-        onTogglePixelFlight={handleManualTogglePixelFlight}
-        supportsFrostBell={supportsFrostBellRuntime}
-        frostRitualActive={frostBell.ritualActive}
-        frostFocusActive={frostBell.focusActive}
-        frostFocusMinutes={frostFocusMinutes}
-        frostFocusRemainingText={formatCountdownClock(frostBell.focusRemainingSeconds)}
-        onRingFrostBell={frostBell.ringBell}
-        onToggleFrostFocus={frostBell.toggleFocus}
-        onSwitchPet={handleSwitchPet}
-        onToggleAlwaysOnTop={handleToggleAlwaysOnTop}
-        onTogglePassthrough={handleTogglePassthrough}
-        onToggleLockPosition={handleToggleLockPosition}
-        onToggleAutoWalk={handleToggleAutoWalk}
-        onResetPosition={() => {
-          void resetPetPosition().catch((error: unknown) => {
-            notifyCommandFailure("重置位置", error);
-          });
-        }}
-        onOpenChat={handleOpenChat}
-        onOpenBubbleChat={handleOpenBubbleChat}
-        onOpenPetLibrary={handleOpenPetLibrary}
-        onOpenSettings={handleOpenSettings}
-        onHidePet={handleHidePet}
-        onExitApp={handleExitApp}
-        onLayoutAdjusted={syncInteractiveRects}
-        onClose={closeMenu}
-      />
+      {!isTauriRuntime() && (
+        <PetContextMenu
+          ref={menuRef}
+          open={menuState.open && menuLayout !== null}
+          x={menuState.x}
+          y={menuState.y}
+          panelSide={menuLayout?.side ?? "none"}
+          panelWidth={menuLayout?.panelWidth ?? 0}
+          getPetRect={resolvePetAnchorRect}
+          currentPetId={petId}
+          alwaysOnTop={alwaysOnTop}
+          passthroughLocked={passthroughLocked}
+          lockPosition={lockPosition}
+          autoWalkEnabled={autoWalkEnabled}
+          llmEnabled={llmEnabled}
+          supportsPixelForm={supportsPixelFormRuntime}
+          pixelForm={form}
+          pixelFormPhase={formPhase}
+          pixelFlying={state === "pixelFly"}
+          onTogglePixelForm={handleManualTogglePixelForm}
+          onTogglePixelFlight={handleManualTogglePixelFlight}
+          supportsFrostBell={supportsFrostBellRuntime}
+          frostRitualActive={frostBell.ritualActive}
+          frostFocusActive={frostBell.focusActive}
+          frostFocusMinutes={frostFocusMinutes}
+          frostFocusRemainingText={frostFocusRemainingText}
+          onRingFrostBell={frostBell.ringBell}
+          onToggleFrostFocus={frostBell.toggleFocus}
+          onSwitchPet={handleSwitchPet}
+          onToggleAlwaysOnTop={handleToggleAlwaysOnTop}
+          onTogglePassthrough={handleTogglePassthrough}
+          onToggleLockPosition={handleToggleLockPosition}
+          onToggleAutoWalk={handleToggleAutoWalk}
+          onResetPosition={() => {
+            void resetPetPosition().catch((error: unknown) => {
+              notifyCommandFailure("重置位置", error);
+            });
+          }}
+          onOpenChat={handleOpenChat}
+          onOpenBubbleChat={handleOpenBubbleChat}
+          onOpenPetLibrary={handleOpenPetLibrary}
+          onOpenSettings={handleOpenSettings}
+          onHidePet={handleHidePet}
+          onExitApp={handleExitApp}
+          onLayoutAdjusted={syncInteractiveRects}
+          onClose={closeMenu}
+        />
+      )}
     </main>
   );
 }

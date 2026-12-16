@@ -73,8 +73,6 @@ pub(crate) const BUBBLE_CHAT_MIN_HEIGHT: f64 = 440.0;
 pub(crate) const BUBBLE_CHAT_EXTRA_HEIGHT: f64 = 110.0;
 /// 右键菜单展开时在角色旁边新增的横向净空（逻辑像素）：菜单本体 192 宽 + 两侧留白
 pub(crate) const MENU_PANEL_WIDTH: f64 = 192.0;
-/// 判断某一侧是否「放得下面板」时预留的安全边距（逻辑像素）
-pub(crate) const MENU_PANEL_EDGE_MARGIN: f64 = 10.0;
 
 /// 全局退出标志：置位后立刻中止后台热区轮询并放行窗口关闭销毁
 pub(crate) static APP_EXITING: AtomicBool = AtomicBool::new(false);
@@ -82,6 +80,8 @@ pub(crate) static APP_EXITING: AtomicBool = AtomicBool::new(false);
 pub(crate) static SETTINGS_WINDOW_OPENING: AtomicBool = AtomicBool::new(false);
 /// 全局 AI 对话窗口创建互斥标志：防止并发重复创建多个对话窗口
 pub(crate) static CHAT_WINDOW_OPENING: AtomicBool = AtomicBool::new(false);
+/// 全局右键菜单窗口创建互斥标志：防止并发重复创建多个菜单窗口
+pub(crate) static MENU_WINDOW_OPENING: AtomicBool = AtomicBool::new(false);
 
 /// RAII 原子标志复位守卫，确保异常返回时也能释放创建锁
 pub(crate) struct FlagResetGuard(pub(crate) &'static AtomicBool);
@@ -150,6 +150,8 @@ pub(crate) struct PetWindowInner {
     pub(crate) menu_panel_width: f64,
     /// 菜单面板状态机代次，用于拦截失焦收起回写并发新展开的菜单侧向
     pub(crate) menu_generation: u64,
+    /// 独立右键菜单窗口最近一次展示状态快照（供首次创建挂载时水合）
+    pub(crate) menu_state_snapshot: Option<menu_panel::ContextMenuPopupState>,
     pub(crate) bubble_chat_open: bool,
     pub(crate) last_cursor_ignored: Option<bool>,
     pub(crate) game_fullscreen_active: bool,
@@ -195,6 +197,7 @@ impl PetWindowState {
                 menu_panel_side: MenuPanelSide::None,
                 menu_panel_width: 0.0,
                 menu_generation: 0,
+                menu_state_snapshot: None,
                 bubble_chat_open: false,
                 last_cursor_ignored: None,
                 game_fullscreen_active: false,
@@ -361,6 +364,18 @@ pub fn resolve_settings_section_for_pet(section: Option<&str>, pet_id: &str) -> 
     catalog::pet_declares_feature(pet_id, feature_id).then_some(normalized)
 }
 
+/// 计算主窗口是否应启用 `WS_EX_NOACTIVATE`（不抢占前台/菜单焦点）
+///
+/// 独立右键菜单窗口打开期间主窗口也必须保持 `WS_EX_NOACTIVATE`，
+/// 避免在主窗口连续右键点击宠物时主窗口抢走菜单窗口焦点导致闪关。
+pub(crate) fn compute_main_window_no_activate(
+    game_compat_mode: bool,
+    menu_open: bool,
+    bubble_chat_open: bool,
+) -> bool {
+    (game_compat_mode && !bubble_chat_open) || menu_open
+}
+
 /// 根据当前游戏兼容模式与菜单/气泡输入状态刷新主窗口 `WS_EX_NOACTIVATE` 属性
 pub(crate) fn refresh_main_window_no_activate(app: &AppHandle) {
     let Some(window) = app.get_webview_window("main") else {
@@ -372,7 +387,11 @@ pub(crate) fn refresh_main_window_no_activate(app: &AppHandle) {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        guard.settings.game_compat_mode && !guard.menu_open && !guard.bubble_chat_open
+        compute_main_window_no_activate(
+            guard.settings.game_compat_mode,
+            guard.menu_open,
+            guard.bubble_chat_open,
+        )
     };
     game_compat::set_window_no_activate(&window, want_no_activate);
 }
@@ -476,7 +495,11 @@ pub(crate) fn reconcile_game_compat_state(
             }
         }
 
-        let want_no_activate = compat_mode && !guard.menu_open && !guard.bubble_chat_open;
+        let want_no_activate = compute_main_window_no_activate(
+            compat_mode,
+            guard.menu_open,
+            guard.bubble_chat_open,
+        );
         let emit_changed = prev_active != next_active;
         guard.game_fullscreen_active = next_active;
 
@@ -621,19 +644,21 @@ pub fn run() {
                         }
                     }
                     tauri::WindowEvent::Focused(false) => {
-                        let was_open = {
+                        let (was_open, has_legacy_panel) = {
                             let state = app_for_main_events.state::<PetWindowState>();
                             let guard = match state.inner.lock() {
                                 Ok(guard) => guard,
                                 Err(poisoned) => poisoned.into_inner(),
                             };
-                            guard.menu_open
+                            (guard.menu_open, guard.menu_panel_width > 0.0)
                         };
-                        // 失焦即视为菜单关闭：一并把菜单面板让出的窗口尺寸回收，
-                        // 否则窗口会一直停在放大状态（前端 effect 可能来不及执行）
-                        collapse_menu_panel(&app_for_main_events, &window_for_events);
-                        if was_open {
-                            let _ = app_for_main_events.emit("pet:window-blurred", ());
+                        // 独立右键菜单窗口打开后会主动聚焦：不能因 main 失焦而误关菜单，
+                        // 仅当存在遗留内联扩窗面板时才回收主窗口尺寸；桌面失焦关闭由 menu 窗口自身处理。
+                        if has_legacy_panel {
+                            collapse_menu_panel(&app_for_main_events, &window_for_events);
+                            if was_open {
+                                let _ = app_for_main_events.emit("pet:window-blurred", ());
+                            }
                         }
                         refresh_main_window_no_activate(&app_for_main_events);
                     }
@@ -685,8 +710,11 @@ pub fn run() {
             rects::update_pet_visual_bounds,
             rects::update_window_content_bounds,
             settings_commands::set_dragging_state,
-            menu_panel::set_context_menu_open,
-            menu_panel::get_context_menu_placement,
+            menu_panel::open_context_menu_window,
+            menu_panel::update_context_menu_state,
+            menu_panel::close_context_menu_window,
+            menu_panel::get_context_menu_state,
+            menu_panel::dispatch_context_menu_action,
             settings_commands::set_bubble_chat_open,
             settings_commands::set_passthrough_locked,
             settings_commands::set_always_on_top_enabled,
@@ -743,8 +771,9 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::{
-        compute_main_window_logical_size, normalize_settings_section,
-        resolve_settings_section_for_pet, PetWindowState, MENU_PANEL_WIDTH, MIN_WINDOW_HEIGHT,
+        compute_main_window_logical_size, compute_main_window_no_activate,
+        normalize_settings_section, resolve_settings_section_for_pet, PetWindowState,
+        MENU_PANEL_WIDTH, MIN_WINDOW_HEIGHT,
     };
     use crate::catalog;
     use crate::settings::AppSettings;
@@ -1097,5 +1126,19 @@ mod tests {
         .expect_err("自启失败必须返回错误");
         assert!(!saved, "系统自启失败时不得写入配置");
         assert!(err.contains("拒绝访问"));
+    }
+
+    #[test]
+    fn compute_main_window_no_activate_keeps_menu_focus_isolated() {
+        // 菜单打开期间无论游戏兼容模式是否启用，主窗口都必须保持 WS_EX_NOACTIVATE，
+        // 避免连续右键主窗口时抢走独立菜单弹窗焦点。
+        assert!(compute_main_window_no_activate(false, true, false));
+        assert!(compute_main_window_no_activate(true, true, false));
+        assert!(compute_main_window_no_activate(true, true, true));
+
+        // 菜单关闭后：气泡聊天打开时主窗口需要获取焦点输入，关闭时遵循游戏兼容模式
+        assert!(!compute_main_window_no_activate(true, false, true));
+        assert!(!compute_main_window_no_activate(false, false, false));
+        assert!(compute_main_window_no_activate(true, false, false));
     }
 }

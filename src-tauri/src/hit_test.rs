@@ -18,7 +18,7 @@ use crate::game_compat;
 use crate::window_math::is_point_in_rects;
 use crate::{
     reconcile_game_compat_state, PetWindowState, APP_EXITING, CHAT_WINDOW_OPENING,
-    SETTINGS_WINDOW_OPENING,
+    MENU_WINDOW_OPENING, SETTINGS_WINDOW_OPENING,
 };
 
 /// 光标视线跟随事件载荷（`pet:cursor-look`，窗口内逻辑像素坐标）
@@ -54,6 +54,7 @@ pub(crate) fn start_cursor_hit_test_loop(app: tauri::AppHandle) {
             }
             if SETTINGS_WINDOW_OPENING.load(Ordering::SeqCst)
                 || CHAT_WINDOW_OPENING.load(Ordering::SeqCst)
+                || MENU_WINDOW_OPENING.load(Ordering::SeqCst)
             {
                 continue;
             }

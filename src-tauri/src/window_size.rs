@@ -9,7 +9,7 @@
 use tauri::{Emitter, LogicalSize, Manager, PhysicalPosition, Position, Size, WebviewWindow};
 
 use crate::game_compat;
-use crate::window_math::{compute_menu_resize_position, MenuPanelSide};
+use crate::window_math::{compute_menu_panel_transition_position, MenuPanelSide};
 use crate::{
     clamp_window_position_inner, pos_trace, PetWindowState, BASE_WINDOW_HEIGHT, BASE_WINDOW_WIDTH,
     BUBBLE_CHAT_EXTRA_HEIGHT, BUBBLE_CHAT_MIN_HEIGHT, BUBBLE_CHAT_MIN_WIDTH, MIN_WINDOW_HEIGHT,
@@ -64,13 +64,29 @@ fn should_disable_ignore_cursor_events(
 
 /// 判断窗口尺寸或 DPI 重整后是否应回退整窗工作区夹紧
 ///
-/// 仅当此前尚未上报过可见内容并集 **且** 当前不在用户拖拽中时才执行整窗夹紧，
-/// 防止跨异构 DPI 屏幕拖拽时打断拖拽或把贴边角色强行往屏幕内拽。
-fn should_clamp_after_resize(had_content_bounds: bool, dragging: bool) -> bool {
-    !had_content_bounds && !dragging
+/// 仅当此前尚未上报过可见内容并集、当前不在用户拖拽中 **且** 本次并非菜单面板展开/收起转换时
+/// 才执行整窗夹紧，防止连续开关右键菜单时因旧内容并集尚未重报而把贴边角色强行往屏幕内拽。
+fn should_clamp_after_resize(
+    had_content_bounds: bool,
+    dragging: bool,
+    is_menu_panel_transition: bool,
+) -> bool {
+    !had_content_bounds && !dragging && !is_menu_panel_transition
 }
 
-pub(crate) fn apply_main_window_scale(window: &WebviewWindow, scale: f64, bubble_chat_open: bool) -> bool {
+fn panel_width_to_physical(width: f64, safe_dpi: f64) -> u32 {
+    if width > 0.0 && width.is_finite() {
+        (width * safe_dpi).round().max(0.0) as u32
+    } else {
+        0
+    }
+}
+
+pub(crate) fn apply_main_window_scale(
+    window: &WebviewWindow,
+    scale: f64,
+    bubble_chat_open: bool,
+) -> bool {
     let state = window.state::<PetWindowState>();
     let (menu_panel_side, menu_panel_width) = {
         let guard = match state.inner.lock() {
@@ -79,17 +95,28 @@ pub(crate) fn apply_main_window_scale(window: &WebviewWindow, scale: f64, bubble
         };
         (guard.menu_panel_side, guard.menu_panel_width)
     };
+    let panel = (menu_panel_side, menu_panel_width);
+    apply_main_window_scale_inner(window, scale, bubble_chat_open, panel, panel, false)
+}
 
+fn apply_main_window_scale_inner(
+    window: &WebviewWindow,
+    scale: f64,
+    bubble_chat_open: bool,
+    prev_panel: (MenuPanelSide, f64),
+    next_panel: (MenuPanelSide, f64),
+    is_menu_panel_transition: bool,
+) -> bool {
     let (width, height) =
-        compute_main_window_logical_size(scale, bubble_chat_open, menu_panel_width);
+        compute_main_window_logical_size(scale, bubble_chat_open, next_panel.1);
 
-    // 菜单净空路径（含收起）优先走「位置 + 尺寸」一次性下发：
+    // 菜单净空路径（含收起与跨侧切换）优先走「位置 + 尺寸」一次性下发：
     // 分两笔写会留下一帧中间态，表现为角色在开/关菜单瞬间左右闪一下。
-    let written = if menu_panel_side != MenuPanelSide::None {
-        resize_window_atomically(window, width, height, menu_panel_side)
-            || resize_window_stepped(window, width, height, menu_panel_side)
+    let written = if prev_panel.0 != MenuPanelSide::None || next_panel.0 != MenuPanelSide::None {
+        resize_window_atomically(window, width, height, prev_panel, next_panel)
+            || resize_window_stepped(window, width, height, prev_panel, next_panel)
     } else {
-        resize_window_stepped(window, width, height, menu_panel_side)
+        resize_window_stepped(window, width, height, prev_panel, next_panel)
     };
 
     if !written || !window_size_matches(window, width, height) {
@@ -107,8 +134,9 @@ pub(crate) fn apply_main_window_scale(window: &WebviewWindow, scale: f64, bubble
     }
 
     // 尺寸变化后旧的轮廓 / 内容坐标已失效：先记录是否有内容并集再清空。
-    // 若此前存在可见内容并集或正处于拖拽中，则不做整窗夹紧（避免打断跨屏拖拽或把贴边角色往屏幕内拽），
-    // 交由前端按新布局重新上报后夹紧；否则回退整窗夹紧保证窗口不越界。
+    // 若此前存在可见内容并集、正处于拖拽中或本次为菜单净空切换，则不做整窗夹紧
+    // （避免打断跨屏拖拽或把贴边角色往屏幕内拽），交由前端按新布局重新上报后夹紧；
+    // 否则回退整窗夹紧保证窗口不越界。
     let state = window.state::<PetWindowState>();
     let had_content_bounds = state.has_content_bounds();
     let passthrough_locked = state.invalidate_rects_on_resize();
@@ -124,7 +152,7 @@ pub(crate) fn apply_main_window_scale(window: &WebviewWindow, scale: f64, bubble
             guard.settings.game_compat_behavior.clone(),
         )
     };
-    if should_clamp_after_resize(had_content_bounds, dragging) {
+    if should_clamp_after_resize(had_content_bounds, dragging, is_menu_panel_transition) {
         let _ = clamp_window_position_inner(window);
     }
 
@@ -148,7 +176,8 @@ fn resize_window_stepped(
     window: &WebviewWindow,
     width: f64,
     height: f64,
-    side: MenuPanelSide,
+    prev_panel: (MenuPanelSide, f64),
+    next_panel: (MenuPanelSide, f64),
 ) -> bool {
     let (Ok(pos), Ok(old_size)) = (window.outer_position(), window.outer_size()) else {
         return false;
@@ -162,12 +191,21 @@ fn resize_window_stepped(
     let Ok(new_size) = window.outer_size() else {
         return false;
     };
-    let (next_x, next_y) = compute_menu_resize_position(
+    let dpi_scale = window.scale_factor().unwrap_or(1.0);
+    let safe_dpi = if dpi_scale.is_finite() && dpi_scale > 0.0 {
+        dpi_scale
+    } else {
+        1.0
+    };
+    let prev_panel_px = (prev_panel.0, panel_width_to_physical(prev_panel.1, safe_dpi));
+    let next_panel_px = (next_panel.0, panel_width_to_physical(next_panel.1, safe_dpi));
+    let (next_x, next_y) = compute_menu_panel_transition_position(
         pos.x,
         pos.y,
         (old_size.width, old_size.height),
         (new_size.width, new_size.height),
-        side,
+        prev_panel_px,
+        next_panel_px,
     );
     if next_x == pos.x && next_y == pos.y {
         return true;
@@ -203,7 +241,8 @@ fn resize_window_atomically(
     window: &WebviewWindow,
     width: f64,
     height: f64,
-    side: MenuPanelSide,
+    prev_panel: (MenuPanelSide, f64),
+    next_panel: (MenuPanelSide, f64),
 ) -> bool {
     let (Ok(pos), Ok(outer_size), Ok(inner_size)) = (
         window.outer_position(),
@@ -224,12 +263,15 @@ fn resize_window_atomically(
         - i32::try_from(inner_size.height).unwrap_or(0);
     let new_width = ((width * safe_dpi).round() as i32).max(1) + frame_w;
     let new_height = ((height * safe_dpi).round() as i32).max(1) + frame_h;
-    let (next_x, next_y) = compute_menu_resize_position(
+    let prev_panel_px = (prev_panel.0, panel_width_to_physical(prev_panel.1, safe_dpi));
+    let next_panel_px = (next_panel.0, panel_width_to_physical(next_panel.1, safe_dpi));
+    let (next_x, next_y) = compute_menu_panel_transition_position(
         pos.x,
         pos.y,
         (outer_size.width, outer_size.height),
         (new_width.max(1) as u32, new_height.max(1) as u32),
-        side,
+        prev_panel_px,
+        next_panel_px,
     );
 
     if next_x == pos.x
@@ -258,9 +300,12 @@ mod tests {
 
     #[test]
     fn resize_clamp_skips_when_content_bounds_present_or_dragging() {
-        assert!(should_clamp_after_resize(false, false));
-        assert!(!should_clamp_after_resize(true, false));
-        assert!(!should_clamp_after_resize(false, true));
-        assert!(!should_clamp_after_resize(true, true));
+        assert!(should_clamp_after_resize(false, false, false));
+        assert!(!should_clamp_after_resize(true, false, false));
+        assert!(!should_clamp_after_resize(false, true, false));
+        assert!(!should_clamp_after_resize(true, true, false));
+        // 菜单面板展开/收起/跨侧转换期间绝不能退回整窗夹紧，防止把贴边宠物往屏幕内推
+        assert!(!should_clamp_after_resize(false, false, true));
+        assert!(!should_clamp_after_resize(true, false, true));
     }
 }

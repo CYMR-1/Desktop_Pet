@@ -13,14 +13,29 @@ body,
   font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif;
 }
 
-/* 宠物主窗口专属透明基底，严格隔离防止污染独立设置窗口 */
+/* 宠物主窗口与独立菜单弹窗透明基底，严格隔离防止污染独立设置窗口 */
 html[data-window="pet"],
 html[data-window="pet"] body,
-html[data-window="pet"] #root {
+html[data-window="pet"] #root,
+html[data-window="menu"],
+html[data-window="menu"] body,
+html[data-window="menu"] #root {
   background: transparent;
   overflow: hidden;
   user-select: none;
   -webkit-user-select: none;
+}
+
+.menu-window-stage {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+}
+
+html[data-window="menu"] .context-menu {
+  max-width: calc(100vw - 24px);
+  max-height: calc(100vh - 24px);
 }
 
 .pet-stage {
@@ -35,11 +50,8 @@ html[data-window="pet"] #root {
   pointer-events: none;
 }
 
-/* 右键菜单展开期间，角色区域让位规则由 App 的 applyMenuPanelToStage 以内联样式注入：
-   padding 使用 `calc(12px + max(0px, 100vw - var(--pet-region-width)))`，
-   即「视口宽度减去未展开菜单时的窗口宽度」。之所以用视口宽度而不是测量值，
-   是因为窗口尺寸变化时浏览器会在同一次布局里重算内边距，
-   从而与窗口自身的位置调整互相抵消，角色不会出现先位移再回弹的抖动。 */
+/* 桌面真机下右键菜单由独立透明弹窗（data-window="menu"）承担，主窗口尺寸恒定不让位；
+   浏览器预览降级时使用内联菜单直接按光标定位显示。 */
 
 .bubble-slot {
   width: 100%;

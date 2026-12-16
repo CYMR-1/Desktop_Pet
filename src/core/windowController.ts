@@ -23,9 +23,10 @@ import {
   type ChatMessage,
   type ChatReplyBubbleEvent,
   type ChatRequestMessage,
+  type ContextMenuAction,
+  type ContextMenuPopupState,
+  type ContextMenuSnapshot,
   type CursorLookEvent,
-  type ContextMenuLayout,
-  type ContextMenuPlacement,
   type DockSnapOutcome,
   type FrostBellCommandAction,
   type FrostBellRuntimeState,
@@ -34,6 +35,7 @@ import {
   type InteractiveRect,
   type LlmSettingsUpdate,
   type LlmTestResult,
+  type OpenContextMenuRequest,
   type PetFeatureSettingsUpdate,
   type MoveStepOutcome,
   type PetId,
@@ -45,6 +47,7 @@ import {
   type SettingsSection,
   type ShortcutActionId,
   type ShortcutStatusItem,
+  type ViewportSize,
   type WalkStepResult,
 } from "./types";
 
@@ -361,26 +364,41 @@ export async function updateInteractiveRects(rects: InteractiveRect[]): Promise<
  * 上报角色实际轮廓在窗口内的逻辑区域
  *
  * 后端用它作为漫步触边与贴边夹紧的基准，避免宠物停在贴图透明留白处；
- * 传入 `null` 表示回退到整窗可见内容尺寸（视频渲染或遮罩不可用时）。
+ * 传入 `null` 表示回退到整窗可见内容尺寸（视频渲染或遮罩不可用时）；
+ * 携带 `viewport` 供后端校验是否属于当前窗口布局，过期坐标将被丢弃。
  */
-export async function updatePetVisualBounds(bounds: InteractiveRect | null): Promise<void> {
+export async function updatePetVisualBounds(
+  bounds: InteractiveRect | null,
+  viewport?: ViewportSize
+): Promise<void> {
   if (!isTauriRuntime()) {
     return;
   }
-  await invoke("update_pet_visual_bounds", { bounds });
+  await invoke("update_pet_visual_bounds", {
+    bounds,
+    viewportWidth: viewport?.width ?? null,
+    viewportHeight: viewport?.height ?? null,
+  });
 }
 
 /**
- * 上报当前可见内容并集（角色 + 气泡 / 菜单）
+ * 上报当前可见内容并集（角色 + 气泡聊天界面）
  *
- * 窗口夹紧以该并集为基准：贴边允许窗口透明留白越界，但气泡聊天与右键菜单
- * 必须完整留在工作区内；与角色轮廓分开上报，避免夹紧时把贴边角色往屏幕内拽。
+ * 窗口夹紧以该并集为基准：贴边允许窗口透明留白越界，但气泡聊天
+ * 必须完整留在工作区内；若前端视口与后端窗口尺寸尚未同步，后端返回 `false` 拒绝写入。
  */
-export async function updateWindowContentBounds(bounds: InteractiveRect | null): Promise<void> {
+export async function updateWindowContentBounds(
+  bounds: InteractiveRect | null,
+  viewport?: ViewportSize
+): Promise<boolean> {
   if (!isTauriRuntime()) {
-    return;
+    return true;
   }
-  await invoke("update_window_content_bounds", { bounds });
+  return invoke<boolean>("update_window_content_bounds", {
+    bounds,
+    viewportWidth: viewport?.width ?? null,
+    viewportHeight: viewport?.height ?? null,
+  });
 }
 
 /** 同步拖拽状态给 Rust 后端，防止拖拽过程中切换鼠标穿透 */
@@ -391,31 +409,44 @@ export async function setDraggingState(dragging: boolean): Promise<void> {
   await invoke("set_dragging_state", { dragging });
 }
 
-/** 同步右键菜单打开状态给 Rust 后端（打开时聚焦窗口以便点击外部失焦关闭） */
-/**
- * 查询右键菜单的摆放预案（纯查询，不改变窗口）
- *
- * 前端必须先在窗口扩宽之前拿到侧向与「未展开时的窗口宽度」，
- * 才能把让位内边距提前落好，让窗口尺寸变化与内边距在同一个布局帧内生效。
- */
-export async function getContextMenuPlacement(): Promise<ContextMenuPlacement> {
+/** 打开或原地刷新独立右键菜单弹窗（全程不改动主窗口尺寸与坐标） */
+export async function openContextMenuWindow(request: OpenContextMenuRequest): Promise<void> {
   if (!isTauriRuntime()) {
-    return { side: "none", panelWidth: 0, nominalWidth: 0 };
+    return;
   }
-  return invoke<ContextMenuPlacement>("get_context_menu_placement");
+  await invoke("open_context_menu_window", { request });
 }
 
-/**
- * 同步右键菜单打开状态
- *
- * 打开时后端会在角色旁边腾出一块菜单专属净空，并返回菜单应放在哪一侧；
- * 收起时后端会把这部分净空还原，角色在屏幕上的位置保持不变。
- */
-export async function setContextMenuOpen(open: boolean): Promise<ContextMenuLayout> {
+/** 菜单打开期间将主窗口最新状态快照同步给独立菜单弹窗 */
+export async function updateContextMenuState(snapshot: ContextMenuSnapshot): Promise<void> {
   if (!isTauriRuntime()) {
-    return { side: "none", panelWidth: 0 };
+    return;
   }
-  return invoke<ContextMenuLayout>("set_context_menu_open", { open });
+  await invoke("update_context_menu_state", { snapshot });
+}
+
+/** 显式关闭独立右键菜单弹窗（主窗口与菜单窗口均可调用） */
+export async function closeContextMenuWindow(): Promise<void> {
+  if (!isTauriRuntime()) {
+    return;
+  }
+  await invoke("close_context_menu_window");
+}
+
+/** 独立菜单弹窗首次挂载时主动拉取最新菜单状态快照 */
+export async function getContextMenuState(): Promise<ContextMenuPopupState | null> {
+  if (!isTauriRuntime()) {
+    return null;
+  }
+  return invoke<ContextMenuPopupState | null>("get_context_menu_state");
+}
+
+/** 由独立菜单弹窗把用户选择的操作回传给主窗口执行 */
+export async function dispatchContextMenuAction(action: ContextMenuAction): Promise<void> {
+  if (!isTauriRuntime()) {
+    return;
+  }
+  await invoke("dispatch_context_menu_action", { action });
 }
 
 /** 将窗口位置约束到当前显示器工作区内，防止越界 */
@@ -1423,6 +1454,46 @@ export async function subscribeSettingsNavigate(
     if (isValidSettingsSection(event.payload)) {
       onNavigate(event.payload);
     }
+  });
+}
+
+/** 订阅独立菜单弹窗实时展示状态（仅 `menu` 窗口使用） */
+export async function subscribeContextMenuState(
+  onState: (state: ContextMenuPopupState) => void
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  return safeListen<ContextMenuPopupState>("pet:menu-state", (event) => {
+    if (event.payload) {
+      onState(event.payload);
+    }
+  });
+}
+
+/** 订阅来自独立菜单弹窗的用户动作指令（仅 `main` 窗口使用） */
+export async function subscribeContextMenuAction(
+  onAction: (action: ContextMenuAction) => void
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  return safeListen<ContextMenuAction>("pet:menu-action", (event) => {
+    if (event.payload && typeof event.payload.type === "string") {
+      onAction(event.payload);
+    }
+  });
+}
+
+/** 订阅后端主动收起独立菜单弹窗的通知（例如 `menu` 失焦或游戏隐藏），回传被关闭会话的 requestSeq */
+export async function subscribeContextMenuClosed(
+  onClosed: (requestSeq: number | null) => void
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  return safeListen<{ requestSeq?: number | null }>("pet:menu-closed", (event) => {
+    onClosed(event.payload?.requestSeq ?? null);
   });
 }
 
