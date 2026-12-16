@@ -11,6 +11,7 @@ import {
   normalizeMenuStagePanel,
   resolveMenuPosition,
   resolveStandaloneMenuPosition,
+  shouldApplyRemoteMenuClosed,
   shouldDismissMenuOnPointerDown,
   type MenuPositionInput,
 } from "./menuLayout";
@@ -303,5 +304,16 @@ describe("resolveStandaloneMenuPosition 独立菜单弹窗定位", () => {
       left: MENU_WINDOW_SHADOW_PADDING,
       top: MENU_WINDOW_SHADOW_PADDING,
     });
+  });
+});
+
+describe("shouldApplyRemoteMenuClosed 远端菜单关闭过时序号过滤", () => {
+  it("忽略早于当前请求序号的关闭通知，对强制关闭与当前序号放行", () => {
+    expect(shouldApplyRemoteMenuClosed(1, 2)).toBe(false);
+    expect(shouldApplyRemoteMenuClosed(2, 2)).toBe(true);
+    expect(shouldApplyRemoteMenuClosed(3, 2)).toBe(true);
+    expect(shouldApplyRemoteMenuClosed(null, 2)).toBe(true);
+    expect(shouldApplyRemoteMenuClosed(undefined, 2)).toBe(true);
+    expect(shouldApplyRemoteMenuClosed(Number.NaN, 2)).toBe(false);
   });
 });

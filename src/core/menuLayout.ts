@@ -244,3 +244,14 @@ export function canClearMenuStageNow(
     viewportWidth <= panel.nominalWidth + MENU_VIEWPORT_SETTLE_TOLERANCE_PX
   );
 }
+
+/** 判断后端发来的菜单关闭通知是否仍作用于当前菜单会话（丢弃过时 requestSeq 防止连续右键闪关） */
+export function shouldApplyRemoteMenuClosed(
+  closedRequestSeq: number | null | undefined,
+  currentRequestSeq: number
+): boolean {
+  if (closedRequestSeq === null || closedRequestSeq === undefined) {
+    return true;
+  }
+  return Number.isFinite(closedRequestSeq) && closedRequestSeq >= currentRequestSeq;
+}

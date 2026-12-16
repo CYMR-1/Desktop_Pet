@@ -18,7 +18,7 @@ export function MenuWindow() {
   const [menuState, setMenuState] = useState<ContextMenuPopupState | null>(null);
   const [viewport, setViewport] = useState<{ width: number; height: number }>(() => ({
     width: typeof window !== "undefined" ? window.innerWidth : 216,
-    height: typeof window !== "undefined" ? window.innerHeight : 440,
+    height: typeof window !== "undefined" ? window.innerHeight : 496,
   }));
 
   useEffect(() => {

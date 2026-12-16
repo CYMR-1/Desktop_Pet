@@ -28,8 +28,8 @@ pub(crate) const MENU_WINDOW_SHADOW_PAD: f64 = 12.0;
 /// 独立菜单窗口逻辑宽度（足够容纳切换角色子视图 192px 卡片与两侧 12px 阴影边距）
 pub(crate) const MENU_WINDOW_LOGICAL_WIDTH: f64 =
     MENU_PANEL_WIDTH + MENU_WINDOW_SHADOW_PAD * 2.0;
-/// 独立菜单窗口逻辑高度（覆盖完整主菜单及底部阴影边距）
-pub(crate) const MENU_WINDOW_LOGICAL_HEIGHT: f64 = 440.0;
+/// 独立菜单窗口逻辑高度（覆盖含角色专属功能在内的完整主菜单及上下阴影边距）
+pub(crate) const MENU_WINDOW_LOGICAL_HEIGHT: f64 = 496.0;
 /// 菜单卡片与角色可见轮廓之间的水平间距（逻辑像素）
 pub(crate) const MENU_PET_GAP: f64 = 6.0;
 /// 判断显示器某一侧是否够放菜单卡片时的安全边距（逻辑像素）
@@ -186,7 +186,8 @@ pub(crate) fn compute_context_menu_window_bounds(
     };
 
     let menu_w = i64::from(geometry.width_px.max(1));
-    let menu_h = i64::from(geometry.height_px.max(1));
+    let work_h = i64::from(work_area.height.max(1));
+    let menu_h = i64::from(geometry.height_px.max(1)).min(work_h);
     let desired_x = match side {
         MenuPanelSide::Right => pet_right + gap - shadow,
         MenuPanelSide::Left => pet_left - gap - (menu_w - shadow),
@@ -216,7 +217,7 @@ pub(crate) fn compute_context_menu_window_bounds(
             x: final_x,
             y: final_y,
             width: geometry.width_px.max(1),
-            height: geometry.height_px.max(1),
+            height: u32::try_from(menu_h).unwrap_or(geometry.height_px.max(1)),
         },
         side,
         local_cursor_y,
@@ -309,19 +310,38 @@ async fn ensure_menu_window(app: &AppHandle) -> Result<WebviewWindow, String> {
         .map_err(|err| err.to_string())?
 }
 
+/// 通知主窗口独立菜单已关闭的事件载荷（携带关闭时的请求序号以便前端过滤过时通知）
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ContextMenuClosedEvent {
+    request_seq: Option<u64>,
+}
+
 /// 无条件隐藏独立右键菜单窗口、同步清空后端状态并通知主窗口收起
-pub(crate) fn hide_context_menu_window(app: &AppHandle) {
+///
+/// `force = true` 时（例如主窗口隐藏或游戏兼容模式强制隐藏）不携带具体 `requestSeq`，
+/// 让主窗口无条件关闭本地菜单态；普通失焦 / 关闭请求则携带当时展示快照的 `request_seq`，
+/// 避免连续右键重开新菜单时被上一轮失焦事件误关。
+fn hide_context_menu_window_inner(app: &AppHandle, force: bool) {
     if let Some(menu_window) = app.get_webview_window("menu") {
         let _ = menu_window.hide();
     }
 
-    let (was_open, closed_snapshot) = {
+    let (was_open, closed_request_seq, closed_snapshot) = {
         let state = app.state::<PetWindowState>();
         let mut guard = match state.inner.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
         let was_open = guard.menu_open;
+        let closed_request_seq = if force {
+            None
+        } else {
+            guard
+                .menu_state_snapshot
+                .as_ref()
+                .map(|snapshot| snapshot.request_seq)
+        };
         guard.menu_open = false;
         guard.menu_panel_side = MenuPanelSide::None;
         guard.menu_panel_width = 0.0;
@@ -332,7 +352,7 @@ pub(crate) fn hide_context_menu_window(app: &AppHandle) {
         } else {
             None
         };
-        (was_open, closed_snapshot)
+        (was_open, closed_request_seq, closed_snapshot)
     };
 
     refresh_main_window_no_activate(app);
@@ -340,15 +360,31 @@ pub(crate) fn hide_context_menu_window(app: &AppHandle) {
         let _ = app.emit_to("menu", "pet:menu-state", snapshot);
     }
     if was_open {
-        let _ = app.emit_to("main", "pet:menu-closed", ());
+        let _ = app.emit_to(
+            "main",
+            "pet:menu-closed",
+            ContextMenuClosedEvent {
+                request_seq: closed_request_seq,
+            },
+        );
     }
+}
+
+/// 隐藏独立右键菜单窗口并携带对应会话序号通知主窗口
+pub(crate) fn hide_context_menu_window(app: &AppHandle) {
+    hide_context_menu_window_inner(app, false);
+}
+
+/// 强制隐藏独立右键菜单窗口（隐藏主窗口 / 游戏兼容切入等场景无条件收起）
+pub(crate) fn force_hide_context_menu_window(app: &AppHandle) {
+    hide_context_menu_window_inner(app, true);
 }
 
 /// 收起右键菜单面板（失焦 / 隐藏 / 游戏兼容等被动关闭路径共用）
 ///
 /// 菜单已迁移至独立弹窗，主窗口无需缩放尺寸，始终返回 `false`。
 pub(crate) fn collapse_menu_panel(app: &AppHandle, _window: &WebviewWindow) -> bool {
-    hide_context_menu_window(app);
+    force_hide_context_menu_window(app);
     false
 }
 
@@ -727,5 +763,34 @@ mod tests {
             geom,
         );
         assert_eq!(sticky_left.side, MenuPanelSide::Left);
+    }
+
+    #[test]
+    fn standalone_menu_clamps_height_when_work_area_is_shorter_than_menu() {
+        let short_work = PhysicalBounds {
+            x: 100,
+            y: 80,
+            width: 1280,
+            height: 400,
+        };
+        let geom = make_geometry(1.0);
+        assert!(geom.height_px > short_work.height);
+
+        let pet = PhysicalBounds {
+            x: 1180,
+            y: 220,
+            width: 140,
+            height: 180,
+        };
+        let placed = compute_context_menu_window_bounds(
+            pet,
+            (1220, 320),
+            short_work,
+            1.0,
+            MenuPanelSide::None,
+            geom,
+        );
+        assert_eq!(placed.bounds.height, short_work.height);
+        assert_eq!(placed.bounds.y, short_work.y);
     }
 }

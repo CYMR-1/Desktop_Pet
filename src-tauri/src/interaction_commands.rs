@@ -35,7 +35,7 @@ pub(crate) fn toggle_main_window_visibility(app: &AppHandle) -> bool {
     };
 
     let next_visible = if window.is_visible().unwrap_or(true) {
-        crate::menu_panel::hide_context_menu_window(app);
+        crate::menu_panel::force_hide_context_menu_window(app);
         let _ = window.hide();
         false
     } else {

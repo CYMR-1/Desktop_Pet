@@ -39,6 +39,7 @@ import {
 } from "./core/overlayLayout";
 import { planFlightStep, type FlightBounds, type FlightVector } from "./core/flightController";
 import {
+  shouldApplyRemoteMenuClosed,
   shouldDismissMenuOnPointerDown,
   type MenuAnchorRect,
 } from "./core/menuLayout";
@@ -177,6 +178,9 @@ import {
  * setter，抽取会退化成 god props，风险高于收益；若将来要动，建议先引入显式状态容器
  * （context / store）再拆，而不是继续加参数。
  */
+/** 后端主动收起菜单通知到达主窗口后，同一轮左键落点点击防穿透保护窗（毫秒） */
+const MENU_REMOTE_DISMISS_CLICK_GUARD_MS = 120;
+
 export function App() {
   const [scale, setScale] = useState<number>(DEFAULT_APP_SETTINGS.scale);
   const [opacity, setOpacity] = useState<number>(DEFAULT_APP_SETTINGS.opacity);
@@ -266,6 +270,10 @@ export function App() {
   const menuOpenDesiredRef = useRef(false);
   /** 右键菜单异步开合会话序号，用于丢弃旧会话迟到的缩放回调 */
   const menuSessionRef = useRef<number>(0);
+  /** 与 React 状态同步递进的右键菜单请求序号，用于过滤迟到的后端关闭通知 */
+  const menuRequestSeqRef = useRef<number>(0);
+  /** 最近一次被后端主动关闭（如独立菜单失焦）收起时的时间戳，防止同一次左键点击穿透成拖拽/点击互动 */
+  const menuClosedByRemoteAtRef = useRef<number>(0);
   /**
    * 正在进行中的「气泡聊天展开/收起」后端同步 Promise
    *
@@ -1597,8 +1605,14 @@ export function App() {
       }
     });
 
-    void subscribeContextMenuClosed(() => {
-      if (!disposed) {
+    void subscribeContextMenuClosed((closedRequestSeq) => {
+      if (
+        !disposed &&
+        shouldApplyRemoteMenuClosed(closedRequestSeq, menuRequestSeqRef.current)
+      ) {
+        if (menuOpenRef.current) {
+          menuClosedByRemoteAtRef.current = Date.now();
+        }
         closeMenu();
       }
     }).then((unlisten) => {
@@ -2788,7 +2802,10 @@ export function App() {
     }
 
     event.preventDefault();
-    const wasMenuOpen = menuOpenRef.current;
+    const wasMenuOpen =
+      menuOpenRef.current ||
+      Date.now() - menuClosedByRemoteAtRef.current < MENU_REMOTE_DISMISS_CLICK_GUARD_MS;
+    menuClosedByRemoteAtRef.current = 0;
     closeMenu();
     // 菜单打开状态下左键点击宠物仅用于收起菜单，不触发拖拽起手、单击/双击或气泡互动
     if (wasMenuOpen) {
@@ -2957,15 +2974,18 @@ export function App() {
     }
     stopActiveWalkRef.current();
     wakeUp();
-    // 记录最新意图与会话号：后续异步收尾（扩窗 / 清内边距）都要以它为准
+    // 记录最新意图与会话号：后续异步收尾与远端关闭过时过滤都要以它为准
     menuSessionRef.current += 1;
+    const nextSeq = menuRequestSeqRef.current + 1;
+    menuRequestSeqRef.current = nextSeq;
+    menuClosedByRemoteAtRef.current = 0;
     menuOpenDesiredRef.current = true;
-    setMenuState((prev) => ({
+    setMenuState({
       open: true,
       x: event.clientX,
       y: event.clientY,
-      requestSeq: prev.requestSeq + 1,
-    }));
+      requestSeq: nextSeq,
+    });
   };
 
   const handleSwitchPet = useCallback(

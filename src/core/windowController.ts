@@ -1485,13 +1485,15 @@ export async function subscribeContextMenuAction(
   });
 }
 
-/** 订阅后端主动收起独立菜单弹窗的通知（例如 `menu` 失焦或游戏隐藏） */
-export async function subscribeContextMenuClosed(onClosed: () => void): Promise<UnlistenFn> {
+/** 订阅后端主动收起独立菜单弹窗的通知（例如 `menu` 失焦或游戏隐藏），回传被关闭会话的 requestSeq */
+export async function subscribeContextMenuClosed(
+  onClosed: (requestSeq: number | null) => void
+): Promise<UnlistenFn> {
   if (!isTauriRuntime()) {
     return () => {};
   }
-  return safeListen("pet:menu-closed", () => {
-    onClosed();
+  return safeListen<{ requestSeq?: number | null }>("pet:menu-closed", (event) => {
+    onClosed(event.payload?.requestSeq ?? null);
   });
 }
 
