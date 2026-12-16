@@ -3,7 +3,7 @@
  * CDP 端到端验证脚本（零第三方依赖）
  *
  * 两路用途：
- * 1. 无头浏览器 + 本地 Vite：验证浏览器预览模式下的界面（Studio 7+1 设置分区、侧栏折叠、
+ * 1. 无头浏览器 + 本地 Vite：验证浏览器预览模式下的界面（Studio 9+1 设置分区、侧栏折叠、
  *    全局快速搜索、旧深链兼容、窄屏侧边栏布局、关于页、专属功能分区显隐、开关写入 localStorage）；
  * 2. 真机 + WebView2 远程调试：连接真实 Tauri WebView，验证真实运行时与后端闸门
  *    （目录版本、查看屏幕授权、角色专属设置归属）。
@@ -233,8 +233,10 @@ async function pressEscape(cdp, sessionId) {
 
 const STUDIO_COMMON_SECTIONS = [
   { section: "pets", label: "角色库" },
+  { section: "companion", label: "陪伴档案" },
   { section: "appearance", label: "外观与窗口" },
   { section: "behavior", label: "行为与互动" },
+  { section: "reminders", label: "提醒与联动" },
   { section: "llm", label: "AI 与人设" },
   { section: "shortcuts", label: "快捷键" },
   { section: "general", label: "通用与维护" },
@@ -274,7 +276,7 @@ function buildSettingsSectionUrl(baseUrl, section) {
   return next.toString();
 }
 
-/** 浏览器预览模式：设置窗口（新版 Studio 7+1 架构） */
+/** 浏览器预览模式：设置窗口（新版 Studio 9+1 架构） */
 async function scenarioSettingsPreview(cdp, sessionId) {
   await waitFor(cdp, sessionId, `!!document.querySelector('.settings-shell')`, 25_000, ".settings-shell");
   check("设置窗口外壳渲染", true);
@@ -491,8 +493,8 @@ async function scenarioSettingsPreview(cdp, sessionId) {
 
   const navItems = await readSettingsNavItems(cdp, sessionId);
   check(
-    "侧边栏公共分区数量 ≥ 7",
-    navItems.length >= 7,
+    "侧边栏公共分区数量 ≥ 9",
+    navItems.length >= 9,
     navItems.map((n) => `${n.section}(${n.label})`).join(" / ")
   );
   for (const item of STUDIO_COMMON_SECTIONS) {
@@ -508,7 +510,7 @@ async function scenarioSettingsPreview(cdp, sessionId) {
     navItems.map((n) => `${n.section}(${n.label})`).join("/")
   );
 
-  // 逐一点击 7 个公共分区并断言可渲染
+  // 逐一点击 9 个公共分区并断言可渲染
   for (const item of STUDIO_COMMON_SECTIONS) {
     await clickSettingsNavBySection(cdp, sessionId, item.section);
     const rendered = await evaluate(
@@ -2240,12 +2242,12 @@ async function scenarioSettingsPreview(cdp, sessionId) {
     })()`
   );
   check(
-    "展开态 920×540 最小视口下侧边栏图标 ≥ 20px、8 项导航与底部关闭按钮完整无裁切",
+    "展开态 920×540 最小视口下侧边栏图标 ≥ 20px、10 项导航与底部关闭按钮完整无裁切",
     Boolean(
       sidebarExpandedInfo &&
         !sidebarExpandedInfo.collapsed &&
         sidebarExpandedInfo.iconWidth >= 20 &&
-        sidebarExpandedInfo.navCount >= 8 &&
+        sidebarExpandedInfo.navCount >= 10 &&
         sidebarExpandedInfo.navScrollHeight <= sidebarExpandedInfo.navClientHeight + 1 &&
         sidebarExpandedInfo.allItemsUnclipped &&
         sidebarExpandedInfo.closeBtnHeight > 0 &&
@@ -2307,14 +2309,14 @@ async function scenarioSettingsPreview(cdp, sessionId) {
   );
   await cdp.send("Emulation.clearDeviceMetricsOverride", {}, sessionId);
   check(
-    "收起侧边栏后宽度 ≤ 76px、图标 ≥ 21px、920×540 下全量 8 项与关闭按钮无裁切且持久化 localStorage",
+    "收起侧边栏后宽度 ≤ 76px、图标 ≥ 21px、920×540 下全量 10 项与关闭按钮无裁切且持久化 localStorage",
     Boolean(
       sidebarCollapsedInfo &&
         sidebarCollapsedInfo.collapsed &&
         sidebarCollapsedInfo.ariaExpanded === "false" &&
         sidebarCollapsedInfo.sidebarWidth <= 76 &&
         sidebarCollapsedInfo.iconWidth >= 21 &&
-        sidebarCollapsedInfo.navCount >= 8 &&
+        sidebarCollapsedInfo.navCount >= 10 &&
         sidebarCollapsedInfo.navScrollHeight <= sidebarCollapsedInfo.navClientHeight + 1 &&
         sidebarCollapsedInfo.allItemsUnclipped &&
         sidebarCollapsedInfo.closeBtnHeight > 0 &&
@@ -2722,7 +2724,7 @@ async function scenarioRealRuntime(browser, sessionId, port) {
         section: e.getAttribute('data-section') || '',
         label: (e.querySelector('.settings-nav-label')?.textContent ?? e.textContent ?? '').trim(),
       }));
-      return n.length >= 7 ? n : null;
+      return n.length >= 9 ? n : null;
     })()`,
     20_000,
     "设置页导航"

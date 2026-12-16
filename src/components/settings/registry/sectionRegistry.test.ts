@@ -2,7 +2,9 @@ import { isValidElement } from "react";
 import { describe, expect, it } from "vitest";
 import { PET_FEATURE_DESCRIPTORS, type PetFeatureDescriptor } from "../../../core/petFeatures";
 import { AboutPanel } from "../panels/AboutPanel";
+import { CompanionPanel } from "../panels/CompanionPanel";
 import { PetFeaturePanel } from "../panels/PetFeaturePanel";
+import { RemindersPanel } from "../panels/RemindersPanel";
 import { renderSectionContent } from "./sectionRegistry";
 
 describe("renderSectionContent", () => {
@@ -59,5 +61,29 @@ describe("renderSectionContent", () => {
     }
     expect(element.type).toBe(AboutPanel);
     expect(element.props.highlightedSettingId).toBe("about-auto-check-updates");
+  });
+
+  it("将 companion 与 reminders 分发到对应工作区面板并透传 highlightedSettingId", () => {
+    const companionEl = renderSectionContent({
+      section: "companion",
+      highlightedSettingId: "companion-milestones",
+      visibleFeatureDescriptors: PET_FEATURE_DESCRIPTORS,
+    });
+    expect(isValidElement(companionEl)).toBe(true);
+    if (isValidElement<{ highlightedSettingId?: string | null }>(companionEl)) {
+      expect(companionEl.type).toBe(CompanionPanel);
+      expect(companionEl.props.highlightedSettingId).toBe("companion-milestones");
+    }
+
+    const remindersEl = renderSectionContent({
+      section: "reminders",
+      highlightedSettingId: "reminder-water",
+      visibleFeatureDescriptors: PET_FEATURE_DESCRIPTORS,
+    });
+    expect(isValidElement(remindersEl)).toBe(true);
+    if (isValidElement<{ highlightedSettingId?: string | null }>(remindersEl)) {
+      expect(remindersEl.type).toBe(RemindersPanel);
+      expect(remindersEl.props.highlightedSettingId).toBe("reminder-water");
+    }
   });
 });

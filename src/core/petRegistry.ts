@@ -405,14 +405,22 @@ export function getPixelDisplayReference(profile: PetProfile): PetPixelDisplay |
   return profile.assets.pixelIdle?.display ?? null;
 }
 
-/** 从指定状态台词列表中随机选取一条 */
-export function pickPetLine(profile: PetProfile, state: PetState): string {
-  const candidates = profile.lines[state];
-  if (!candidates || candidates.length === 0) {
-    return profile.lines.idle[0] ?? profile.name;
+/** 从指定状态台词列表中随机选取一条（可融合陪伴等级解锁的彩蛋台词） */
+export function pickPetLine(
+  profile: PetProfile,
+  state: PetState,
+  extraCandidates?: readonly string[]
+): string {
+  const baseCandidates = profile.lines[state];
+  const primary =
+    baseCandidates && baseCandidates.length > 0 ? baseCandidates : profile.lines.idle;
+  const extras = extraCandidates?.filter((line) => line.trim().length > 0) ?? [];
+  const merged = extras.length > 0 ? [...primary, ...extras] : primary;
+  if (merged.length === 0) {
+    return profile.name;
   }
-  const index = Math.floor(Math.random() * candidates.length);
-  return candidates[index];
+  const index = Math.floor(Math.random() * merged.length);
+  return merged[index];
 }
 
 /** 根据漫步位移方向与素材原生朝向，计算是否需要水平镜像翻转 */
@@ -466,12 +474,18 @@ export function resolveProactivePeriod(hour: number): ProactivePeriod {
 export function pickProactiveLine(
   profile: PetProfile,
   now: Date = new Date(),
-  excludeText?: string | null
+  excludeText?: string | null,
+  extraCandidates?: readonly string[]
 ): { period: ProactivePeriod; text: string } {
   const period = resolveProactivePeriod(now.getHours());
-  const candidates = profile.proactiveLines[period];
+  const baseCandidates = profile.proactiveLines[period];
+  const extras = extraCandidates?.filter((line) => line.trim().length > 0) ?? [];
+  const candidates =
+    baseCandidates.length > 0
+      ? [...baseCandidates, ...extras]
+      : [...profile.lines.idle, ...extras];
   if (candidates.length === 0) {
-    return { period, text: pickPetLine(profile, "idle") };
+    return { period, text: pickPetLine(profile, "idle", extraCandidates) };
   }
   const pool =
     candidates.length > 1 && excludeText

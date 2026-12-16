@@ -869,6 +869,18 @@ pub fn compose_screen_view_system_prompt(base_prompt: &str) -> String {
     format!("{trimmed}\n\n{SCREEN_VIEW_INSTRUCTION}")
 }
 
+/// 在人设后附加当前角色的陪伴默契参考语境（为空时保持人设原样）
+pub fn compose_companion_system_prompt(base_prompt: &str, bond_context: Option<&str>) -> String {
+    let trimmed_base = base_prompt.trim();
+    let Some(trimmed_bond) = bond_context.map(str::trim).filter(|s| !s.is_empty()) else {
+        return trimmed_base.to_string();
+    };
+    if trimmed_base.is_empty() {
+        return trimmed_bond.to_string();
+    }
+    format!("{trimmed_base}\n\n{trimmed_bond}")
+}
+
 /// 构造请求消息数组，限制历史最多 20 条且总输入字节不超过 64 KB
 ///
 /// 多模态说明：仅当消息携带合法 PNG 图片时转换为 OpenAI 兼容的 `content` 数组
@@ -1056,6 +1068,7 @@ pub async fn send_llm_chat(
     app: AppHandle,
     pet_state: State<'_, PetWindowState>,
     chat_state: State<'_, LlmChatState>,
+    companion_state: State<'_, crate::companion::CompanionState>,
 ) -> Result<String, String> {
     ensure_window_label(&window, &["chat", "main"])?;
     let target_window = window.label().to_string();
@@ -1093,7 +1106,12 @@ pub async fn send_llm_chat(
     }
     let api_key = settings.llm.api_key.trim().to_string();
     // 人设按角色隔离：直接取当前角色生效的人设（自定义优先，其次目录官方人设）
-    let base_system_prompt = settings.system_prompt_for(&settings.pet_id);
+    let mut base_system_prompt = settings.system_prompt_for(&settings.pet_id);
+    if settings.companion.ai_bond_context_enabled {
+        let bond_context = companion_state.bond_context_for_pet(&settings.pet_id);
+        base_system_prompt =
+            compose_companion_system_prompt(&base_system_prompt, bond_context.as_deref());
+    }
 
     // 仅当本轮请求确实携带图片时补充「查看屏幕」引导语，普通文字对话保持人设原样
     let carries_image = messages.iter().any(|msg| !msg.images.is_empty());
@@ -1193,6 +1211,10 @@ pub async fn send_llm_chat(
                 Err(msg)
             }
         }?;
+
+    if !cancel_token.is_cancelled() && !result.trim().is_empty() {
+        crate::companion::record_chat_turn_internal(&app, &pet_id);
+    }
 
     if should_emit_reply_bubble(&target_window)
         && !cancel_token.is_cancelled()
@@ -1808,14 +1830,14 @@ pub async fn test_llm_connection(
 #[cfg(test)]
 mod tests {
     use super::{
-        build_chat_payload_messages, build_single_message_value, compose_screen_view_system_prompt,
-        enforce_screen_view_authorization, extract_non_stream_content, is_plain_base64,
-        is_same_origin, normalize_chat_completions_url, plan_chat_finish,
-        resolve_test_connection_api_key, sanitize_error_message, screen_view_stripped_notice,
-        should_emit_reply_bubble, should_mirror_to_bubble, summarize_reply_for_bubble,
-        ChatFinishPlan, ChatImagePayload, ChatRequestMessage, LlmChatState, RegisterTokenResult,
-        SseEventOutcome, SseFrameDecoder, MAX_EARLY_CANCELS, MAX_INPUT_BYTES,
-        SCREEN_VIEW_INSTRUCTION,
+        build_chat_payload_messages, build_single_message_value, compose_companion_system_prompt,
+        compose_screen_view_system_prompt, enforce_screen_view_authorization,
+        extract_non_stream_content, is_plain_base64, is_same_origin,
+        normalize_chat_completions_url, plan_chat_finish, resolve_test_connection_api_key,
+        sanitize_error_message, screen_view_stripped_notice, should_emit_reply_bubble,
+        should_mirror_to_bubble, summarize_reply_for_bubble, ChatFinishPlan, ChatImagePayload,
+        ChatRequestMessage, LlmChatState, RegisterTokenResult, SseEventOutcome, SseFrameDecoder,
+        MAX_EARLY_CANCELS, MAX_INPUT_BYTES, SCREEN_VIEW_INSTRUCTION,
     };
     use serde_json::json;
     use std::sync::{Arc, Barrier};
@@ -1894,6 +1916,28 @@ mod tests {
 
         let empty_persona = compose_screen_view_system_prompt("   ");
         assert_eq!(empty_persona, SCREEN_VIEW_INSTRUCTION);
+    }
+
+    #[test]
+    fn compose_companion_system_prompt_appends_bond_context_when_present() {
+        assert_eq!(
+            compose_companion_system_prompt("你是绯雪。", None),
+            "你是绯雪。"
+        );
+        assert_eq!(
+            compose_companion_system_prompt("你是绯雪。", Some("   ")),
+            "你是绯雪。"
+        );
+        let merged = compose_companion_system_prompt(
+            "你是绯雪。",
+            Some("【陪伴默契参考】用户与你已相伴 7 天，处于默契阶段。"),
+        );
+        assert!(merged.starts_with("你是绯雪。"));
+        assert!(merged.contains("【陪伴默契参考】"));
+        assert_eq!(
+            compose_companion_system_prompt("  ", Some("【陪伴默契参考】只带语境")),
+            "【陪伴默契参考】只带语境"
+        );
     }
 
     #[test]

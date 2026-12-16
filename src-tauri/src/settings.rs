@@ -79,6 +79,105 @@ impl Default for ShortcutSettings {
     }
 }
 
+/// 轻量互动音效配置（纯 Web Audio 合成，默认关闭）
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SoundSettings {
+    /// 全局音效总开关（默认关闭）
+    pub enabled: bool,
+    /// 总音量百分比（0–100，同时作为绯雪神铃清音的音量上限）
+    pub volume: u8,
+    /// 点击、摸头、飞停等互动动作轻音开关
+    pub interaction_sounds: bool,
+    /// 日常提醒、倒计时与里程碑解锁提示音开关
+    pub reminder_sounds: bool,
+}
+
+impl Default for SoundSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            volume: 45,
+            interaction_sounds: true,
+            reminder_sounds: true,
+        }
+    }
+}
+
+/// 音效配置增量补丁
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SoundSettingsPatch {
+    pub enabled: Option<bool>,
+    pub volume: Option<u8>,
+    pub interaction_sounds: Option<bool>,
+    pub reminder_sounds: Option<bool>,
+}
+
+/// 日常陪伴提醒与倒计时配置（内置循环提醒全部默认关闭）
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ReminderSettings {
+    pub water_enabled: bool,
+    pub water_interval_minutes: u32,
+    pub eye_rest_enabled: bool,
+    pub eye_rest_interval_minutes: u32,
+    pub hourly_chime_enabled: bool,
+    pub quiet_hours_enabled: bool,
+    pub quiet_start_hour: u8,
+    pub quiet_end_hour: u8,
+    pub default_countdown_minutes: u32,
+    pub default_countdown_note: String,
+}
+
+impl Default for ReminderSettings {
+    fn default() -> Self {
+        Self {
+            water_enabled: false,
+            water_interval_minutes: 60,
+            eye_rest_enabled: false,
+            eye_rest_interval_minutes: 45,
+            hourly_chime_enabled: false,
+            quiet_hours_enabled: true,
+            quiet_start_hour: 23,
+            quiet_end_hour: 8,
+            default_countdown_minutes: 15,
+            default_countdown_note: String::new(),
+        }
+    }
+}
+
+/// 提醒配置增量补丁
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ReminderSettingsPatch {
+    pub water_enabled: Option<bool>,
+    pub water_interval_minutes: Option<u32>,
+    pub eye_rest_enabled: Option<bool>,
+    pub eye_rest_interval_minutes: Option<u32>,
+    pub hourly_chime_enabled: Option<bool>,
+    pub quiet_hours_enabled: Option<bool>,
+    pub quiet_start_hour: Option<u8>,
+    pub quiet_end_hour: Option<u8>,
+    pub default_countdown_minutes: Option<u32>,
+    pub default_countdown_note: Option<String>,
+}
+
+/// 陪伴档案交互配置
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CompanionSettings {
+    /// 是否将当前角色的相伴天数与亲密阶段注入 AI 对话系统提示词
+    pub ai_bond_context_enabled: bool,
+}
+
+/// 陪伴档案配置增量补丁
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CompanionSettingsPatch {
+    pub ai_bond_context_enabled: Option<bool>,
+}
+
 /// 本地持久化大模型配置（仅保存在本机用户配置目录，禁止直接对外序列化广播）
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LlmSettings {
@@ -202,6 +301,9 @@ pub struct AppSettings {
     pub game_compat_mode: bool,
     pub game_compat_behavior: String,
     pub shortcuts: ShortcutSettings,
+    pub sound: SoundSettings,
+    pub reminders: ReminderSettings,
+    pub companion: CompanionSettings,
     pub llm: LlmSettings,
     /// 角色专属功能设置域：`petId → featureId → 字段表`
     ///
@@ -255,6 +357,9 @@ pub struct PublicAppSettings {
     pub game_compat_mode: bool,
     pub game_compat_behavior: String,
     pub shortcuts: ShortcutSettings,
+    pub sound: SoundSettings,
+    pub reminders: ReminderSettings,
+    pub companion: CompanionSettings,
     pub llm: PublicLlmSettings,
     /// 当前角色专属功能的生效设置（已按默认值补齐，**只含当前角色**）
     ///
@@ -295,6 +400,9 @@ pub struct AppSettingsPatch {
     pub game_compat_mode: Option<bool>,
     pub game_compat_behavior: Option<String>,
     pub shortcuts: Option<ShortcutSettings>,
+    pub sound: Option<SoundSettingsPatch>,
+    pub reminders: Option<ReminderSettingsPatch>,
+    pub companion: Option<CompanionSettingsPatch>,
 }
 
 /// 独立保存大模型配置与角色人设的更新载荷
@@ -358,6 +466,9 @@ impl Default for AppSettings {
             game_compat_mode: true,
             game_compat_behavior: "overlay".to_string(),
             shortcuts: ShortcutSettings::default(),
+            sound: SoundSettings::default(),
+            reminders: ReminderSettings::default(),
+            companion: CompanionSettings::default(),
             llm: LlmSettings::default(),
             pet_features: BTreeMap::new(),
             pet_system_prompts: BTreeMap::new(),
@@ -447,6 +558,23 @@ impl AppSettings {
             .toggle_frost_focus
             .trim()
             .to_string();
+
+        self.sound.volume = self.sound.volume.min(100);
+        self.reminders.water_interval_minutes =
+            self.reminders.water_interval_minutes.clamp(15, 240);
+        self.reminders.eye_rest_interval_minutes =
+            self.reminders.eye_rest_interval_minutes.clamp(15, 180);
+        self.reminders.quiet_start_hour = self.reminders.quiet_start_hour.min(23);
+        self.reminders.quiet_end_hour = self.reminders.quiet_end_hour.min(23);
+        self.reminders.default_countdown_minutes =
+            self.reminders.default_countdown_minutes.clamp(1, 180);
+        self.reminders.default_countdown_note = self
+            .reminders
+            .default_countdown_note
+            .trim()
+            .chars()
+            .take(40)
+            .collect();
 
         self.llm.base_url = self.llm.base_url.trim().to_string();
         self.llm.model = self.llm.model.trim().to_string();
@@ -636,6 +764,9 @@ impl AppSettings {
             game_compat_mode: self.game_compat_mode,
             game_compat_behavior: self.game_compat_behavior.clone(),
             shortcuts: self.shortcuts.clone(),
+            sound: self.sound.clone(),
+            reminders: self.reminders.clone(),
+            companion: self.companion.clone(),
             llm: PublicLlmSettings {
                 enabled: self.llm.enabled,
                 base_url: self.llm.base_url.clone(),
@@ -730,6 +861,57 @@ impl AppSettings {
         }
         if let Some(shortcuts) = patch.shortcuts {
             self.shortcuts = shortcuts;
+        }
+        if let Some(sound) = patch.sound {
+            if let Some(enabled) = sound.enabled {
+                self.sound.enabled = enabled;
+            }
+            if let Some(volume) = sound.volume {
+                self.sound.volume = volume;
+            }
+            if let Some(interaction_sounds) = sound.interaction_sounds {
+                self.sound.interaction_sounds = interaction_sounds;
+            }
+            if let Some(reminder_sounds) = sound.reminder_sounds {
+                self.sound.reminder_sounds = reminder_sounds;
+            }
+        }
+        if let Some(reminders) = patch.reminders {
+            if let Some(water_enabled) = reminders.water_enabled {
+                self.reminders.water_enabled = water_enabled;
+            }
+            if let Some(water_interval_minutes) = reminders.water_interval_minutes {
+                self.reminders.water_interval_minutes = water_interval_minutes;
+            }
+            if let Some(eye_rest_enabled) = reminders.eye_rest_enabled {
+                self.reminders.eye_rest_enabled = eye_rest_enabled;
+            }
+            if let Some(eye_rest_interval_minutes) = reminders.eye_rest_interval_minutes {
+                self.reminders.eye_rest_interval_minutes = eye_rest_interval_minutes;
+            }
+            if let Some(hourly_chime_enabled) = reminders.hourly_chime_enabled {
+                self.reminders.hourly_chime_enabled = hourly_chime_enabled;
+            }
+            if let Some(quiet_hours_enabled) = reminders.quiet_hours_enabled {
+                self.reminders.quiet_hours_enabled = quiet_hours_enabled;
+            }
+            if let Some(quiet_start_hour) = reminders.quiet_start_hour {
+                self.reminders.quiet_start_hour = quiet_start_hour;
+            }
+            if let Some(quiet_end_hour) = reminders.quiet_end_hour {
+                self.reminders.quiet_end_hour = quiet_end_hour;
+            }
+            if let Some(default_countdown_minutes) = reminders.default_countdown_minutes {
+                self.reminders.default_countdown_minutes = default_countdown_minutes;
+            }
+            if let Some(default_countdown_note) = reminders.default_countdown_note {
+                self.reminders.default_countdown_note = default_countdown_note;
+            }
+        }
+        if let Some(companion) = patch.companion {
+            if let Some(ai_bond_context_enabled) = companion.ai_bond_context_enabled {
+                self.companion.ai_bond_context_enabled = ai_bond_context_enabled;
+            }
         }
         self.sanitized()
     }
@@ -932,8 +1114,9 @@ mod tests {
     use super::{
         load_settings_from_disk_path, load_settings_from_disk_path_with_status,
         resolve_persisted_position, save_settings_to_disk_path, AppSettings, AppSettingsPatch,
-        LlmSettings, ShortcutBindings, ShortcutSettings, CORRUPT_SETTINGS_FILE_NAME,
-        CURRENT_SCHEMA_VERSION,
+        CompanionSettings, CompanionSettingsPatch, LlmSettings, ReminderSettings,
+        ReminderSettingsPatch, ShortcutBindings, ShortcutSettings, SoundSettings,
+        SoundSettingsPatch, CORRUPT_SETTINGS_FILE_NAME, CURRENT_SCHEMA_VERSION,
     };
     use crate::catalog;
 
@@ -980,6 +1163,30 @@ mod tests {
                     toggle_frost_focus: " Alt+Shift+G ".to_string(),
                 },
             },
+            sound: SoundSettings {
+                enabled: true,
+                volume: 200,
+                interaction_sounds: false,
+                reminder_sounds: true,
+            },
+            reminders: ReminderSettings {
+                water_enabled: true,
+                water_interval_minutes: 999,
+                eye_rest_enabled: true,
+                eye_rest_interval_minutes: 3,
+                hourly_chime_enabled: true,
+                quiet_hours_enabled: true,
+                quiet_start_hour: 99,
+                quiet_end_hour: 55,
+                default_countdown_minutes: 999,
+                default_countdown_note: format!(
+                    "  {}  ",
+                    "一二三四五六七八九十甲乙丙丁".repeat(4)
+                ),
+            },
+            companion: CompanionSettings {
+                ai_bond_context_enabled: true,
+            },
             llm: LlmSettings {
                 enabled: true,
                 base_url: "  https://api.example.com/v1  ".to_string(),
@@ -1017,6 +1224,17 @@ mod tests {
         );
         assert_eq!(sanitized.shortcuts.bindings.ring_frost_bell, "Alt+Shift+B");
         assert_eq!(sanitized.shortcuts.bindings.toggle_frost_focus, "Alt+Shift+G");
+        assert!(sanitized.sound.enabled);
+        assert_eq!(sanitized.sound.volume, 100);
+        assert!(!sanitized.sound.interaction_sounds);
+        assert!(sanitized.sound.reminder_sounds);
+        assert_eq!(sanitized.reminders.water_interval_minutes, 240);
+        assert_eq!(sanitized.reminders.eye_rest_interval_minutes, 15);
+        assert_eq!(sanitized.reminders.quiet_start_hour, 23);
+        assert_eq!(sanitized.reminders.quiet_end_hour, 23);
+        assert_eq!(sanitized.reminders.default_countdown_minutes, 180);
+        assert_eq!(sanitized.reminders.default_countdown_note.chars().count(), 40);
+        assert!(sanitized.companion.ai_bond_context_enabled);
         assert_eq!(sanitized.llm.base_url, "https://api.example.com/v1");
         assert_eq!(sanitized.llm.model, "gpt-4o-mini");
         assert_eq!(sanitized.llm.api_key, "sk-test");
@@ -1964,5 +2182,65 @@ mod tests {
             .expect("反序列化缺少 settingsTheme 的旧配置失败")
             .sanitized();
         assert_eq!(parsed.settings_theme, "system");
+    }
+
+    #[test]
+    fn sound_reminders_and_companion_settings_default_and_patch_incrementally() {
+        let legacy_json = r#"{
+            "schemaVersion": 3,
+            "petId": "hutao"
+        }"#;
+        let parsed = serde_json::from_str::<AppSettings>(legacy_json)
+            .expect("旧配置缺少 sound/reminders/companion 字段时必须兼容")
+            .sanitized();
+        assert!(!parsed.sound.enabled);
+        assert_eq!(parsed.sound.volume, 45);
+        assert!(parsed.sound.interaction_sounds);
+        assert!(parsed.sound.reminder_sounds);
+        assert!(!parsed.reminders.water_enabled);
+        assert_eq!(parsed.reminders.water_interval_minutes, 60);
+        assert!(!parsed.reminders.eye_rest_enabled);
+        assert_eq!(parsed.reminders.eye_rest_interval_minutes, 45);
+        assert!(!parsed.reminders.hourly_chime_enabled);
+        assert!(parsed.reminders.quiet_hours_enabled);
+        assert_eq!(parsed.reminders.quiet_start_hour, 23);
+        assert_eq!(parsed.reminders.quiet_end_hour, 8);
+        assert_eq!(parsed.reminders.default_countdown_minutes, 15);
+        assert_eq!(parsed.reminders.default_countdown_note, "");
+        assert!(!parsed.companion.ai_bond_context_enabled);
+
+        // 局部增量补丁不得把同组其余字段冲回默认值
+        let patched_sound = parsed.apply_patch(AppSettingsPatch {
+            sound: Some(SoundSettingsPatch {
+                enabled: Some(true),
+                ..SoundSettingsPatch::default()
+            }),
+            reminders: Some(ReminderSettingsPatch {
+                water_enabled: Some(true),
+                default_countdown_note: Some("  起身喝水  ".to_string()),
+                ..ReminderSettingsPatch::default()
+            }),
+            companion: Some(CompanionSettingsPatch {
+                ai_bond_context_enabled: Some(true),
+            }),
+            ..AppSettingsPatch::default()
+        });
+        assert!(patched_sound.sound.enabled);
+        assert_eq!(patched_sound.sound.volume, 45);
+        assert!(patched_sound.sound.interaction_sounds);
+        assert!(patched_sound.reminders.water_enabled);
+        assert_eq!(patched_sound.reminders.water_interval_minutes, 60);
+        assert_eq!(patched_sound.reminders.default_countdown_note, "起身喝水");
+        assert!(patched_sound.companion.ai_bond_context_enabled);
+
+        let patched_volume_only = patched_sound.apply_patch(AppSettingsPatch {
+            sound: Some(SoundSettingsPatch {
+                volume: Some(80),
+                ..SoundSettingsPatch::default()
+            }),
+            ..AppSettingsPatch::default()
+        });
+        assert!(patched_volume_only.sound.enabled);
+        assert_eq!(patched_volume_only.sound.volume, 80);
     }
 }

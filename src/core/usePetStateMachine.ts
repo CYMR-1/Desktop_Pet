@@ -103,6 +103,10 @@ export interface PetStateMachineOptions {
   autoTransformEnabled?: boolean;
   /** 角色专属设置：是否允许「像素形态自动起飞」 */
   autoFlyEnabled?: boolean;
+  /** 按状态补充的已解锁彩蛋台词池（通过 ref 读取，不重置状态机定时器） */
+  extraLines?: Partial<Record<PetState, string[]>>;
+  /** 互动结果回调（用于同步播放轻量音效及累计陪伴统计） */
+  onInteractionOutcome?: (kind: "click" | "angry" | "pat" | "fly" | "dock") => void;
 }
 
 /** 宠物行为状态机 Hook（完全独立于 UI 与渲染实现） */
@@ -119,6 +123,8 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
     enableFormAutonomy = false,
     autoTransformEnabled = true,
     autoFlyEnabled = true,
+    extraLines,
+    onInteractionOutcome,
   } = options;
 
   const resolvedInitialPetId = resolvePetId(initialPetId);
@@ -183,6 +189,8 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
   const sleepDeadlineRef = useRef<number | null>(null);
   const enableFormAutonomyRef = useRef<boolean>(enableFormAutonomy);
   const autoTransformEnabledRef = useRef<boolean>(autoTransformEnabled);
+  const extraLinesRef = useRef<Partial<Record<PetState, string[]>> | undefined>(extraLines);
+  const onInteractionOutcomeRef = useRef(onInteractionOutcome);
   const isDraggingRef = useRef(false);
   const petIdRef = useRef<PetId>(resolvedInitialPetId);
   /** 当前行为状态的实时镜像，供定时器回调读取最新值（避免闭包过期） */
@@ -210,6 +218,8 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
   enableMicroActionsRef.current = enableMicroActions;
   enableFormAutonomyRef.current = enableFormAutonomy;
   autoTransformEnabledRef.current = autoTransformEnabled;
+  extraLinesRef.current = extraLines;
+  onInteractionOutcomeRef.current = onInteractionOutcome;
 
   const clearTimer = (ref: React.MutableRefObject<number | null>) => {
     if (ref.current !== null) {
@@ -313,7 +323,7 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
       setState(mood);
       // 偶尔配一句低声台词；已有气泡在展示时不抢话，保持安静
       if (!bubbleTextRef.current && Math.random() < MICRO_ACTION_LINE_CHANCE) {
-        showBubble(pickPetLine(profile, mood));
+        showBubble(pickPetLine(profile, mood, extraLinesRef.current?.idle));
       }
       const asset = getPetAsset(profile, mood);
       const duration = asset.durationMs ?? (
@@ -405,14 +415,22 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
     // 像素形态没有人形表情素材：点一下只说句话，不切换成 happy / angry 表情，
     // 否则会突然冒出人形贴图，破坏两种形态的分离。
     if (formRef.current === "pixel" || formPhaseRef.current !== "none") {
-      showBubble(pickPetLine(profile, "pixelIdle"));
+      showBubble(pickPetLine(profile, "pixelIdle", extraLinesRef.current?.idle));
+      onInteractionOutcomeRef.current?.("click");
       return;
     }
 
     const nextState: PetState =
       enableAngryRef.current && recent.length >= CLICK_BURST_THRESHOLD ? "angry" : "happy";
     setState(nextState);
-    showBubble(pickPetLine(profile, nextState));
+    showBubble(
+      pickPetLine(
+        profile,
+        nextState,
+        nextState === "happy" ? extraLinesRef.current?.happy ?? extraLinesRef.current?.idle : undefined
+      )
+    );
+    onInteractionOutcomeRef.current?.(nextState === "angry" ? "angry" : "click");
 
     stateResetTimerRef.current = window.setTimeout(() => {
       if (!isDraggingRef.current) {
@@ -434,12 +452,14 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
     clearTimer(microActionTimerRef);
 
     if (formRef.current === "pixel" || formPhaseRef.current !== "none") {
-      showBubble(pickPetLine(profile, "pat"));
+      showBubble(pickPetLine(profile, "pat", extraLinesRef.current?.pat));
+      onInteractionOutcomeRef.current?.("pat");
       return;
     }
 
     setState("pat");
-    showBubble(pickPetLine(profile, "pat"));
+    showBubble(pickPetLine(profile, "pat", extraLinesRef.current?.pat));
+    onInteractionOutcomeRef.current?.("pat");
 
     stateResetTimerRef.current = window.setTimeout(() => {
       if (!isDraggingRef.current) {
@@ -645,6 +665,7 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
     takeoffDeadlineRef.current = null;
     clearTimer(stateResetTimerRef);
     setState("pixelFly");
+    onInteractionOutcomeRef.current?.("fly");
     return true;
   }, []);
 
@@ -833,8 +854,9 @@ export function usePetStateMachine(options: PetStateMachineOptions = {}) {
     const now = Date.now();
     if (now - lastDockLineAtRef.current >= DOCK_LINE_COOLDOWN_MS) {
       lastDockLineAtRef.current = now;
-      showBubble(pickPetLine(profile, "dock"));
+      showBubble(pickPetLine(profile, "dock", extraLinesRef.current?.idle));
     }
+    onInteractionOutcomeRef.current?.("dock");
   }, [applyDockPhase, clearDockTimers, scheduleDockBlink, showBubble]);
 
   /** 立即退出贴边停靠回到待机（点击 / 拖拽 / 打开菜单等交互场景，不播消失） */

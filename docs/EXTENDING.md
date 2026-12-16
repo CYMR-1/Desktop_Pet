@@ -29,10 +29,13 @@
     - `primitives/`：`SettingGroup`、`SettingRow`、`SettingField`、`SettingSwitch`、`SettingSlider`、`SettingSelect`、`SettingSegmented`、`InlineConfirmButton`、`ResizableTextarea`（`src/components/settings/primitives/ResizableTextarea.tsx`，默认高度 `220px`，支持鼠标顶部/底部双边手柄拖拽调节与双击复位）等基础表单原语；
     - `chrome/`：`SettingsSidebar`（角色名片 + 折叠收起开关 + 搜索入口 + 分组导航 + 实时保存胶囊）、`SettingsHeader`、`SettingsSearchModal`（`Ctrl+K` 全局检索弹窗）、`LlmDirtyBar`；
     - `registry/`：`sectionRegistry.tsx`（中英文同义检索索引 `SEARCH_INDEX`、WCAG 对比度计算 `computeAccentThemeVars`、`SectionIcon`、`renderSectionContent`）与 `featureExtensions.tsx`（角色专属功能运行时交互扩展卡注册表）；
-    - `panels/`：7 个 Studio 公共工作区面板（`PetsPanel`、`AppearancePanel`、`BehaviorPanel`、`LlmPanel`、`ShortcutsPanel`、`GeneralPanel`、`AboutPanel`）与通用专属功能面板 `PetFeaturePanel`（按元数据自动渲染 `bool / number / text / enum` 并挂载扩展运行卡）；
-    - `styles/`：`tokens.css`、`layout.css`、`controls.css`、`gallery.css`、`shortcuts.css`、`about.css`、`index.css`（及快捷键元数据 `shortcutItems.ts`）。
-  - `src/core/features.ts`：集中维护新版 Studio 导航分组 `STUDIO_NAV_GROUPS`（`当前角色` / `陪伴体验` / `系统`）、7 个工作区导航 `STUDIO_NAV_ITEMS`、兼容旧壳的 `SETTINGS_NAV_ITEMS` 与平台能力清单 `FEATURE_MODULES`。
+    - `panels/`：9 个 Studio 公共工作区面板（`PetsPanel`、`CompanionPanel`、`AppearancePanel`、`BehaviorPanel`、`RemindersPanel`、`LlmPanel`、`ShortcutsPanel`、`GeneralPanel`、`AboutPanel`）与通用专属功能面板 `PetFeaturePanel`（按元数据自动渲染 `bool / number / text / enum` 并挂载扩展运行卡）；
+    - `styles/`：`tokens.css`、`layout.css`、`controls.css`、`gallery.css`、`companion.css`、`shortcuts.css`、`about.css`、`index.css`（及快捷键元数据 `shortcutItems.ts`）。
+  - `src/core/features.ts`：集中维护新版 Studio 导航分组 `STUDIO_NAV_GROUPS`（`当前角色` / `陪伴体验` / `系统`）、9 个工作区导航 `STUDIO_NAV_ITEMS`、兼容旧壳的 `SETTINGS_NAV_ITEMS` 与平台能力清单 `FEATURE_MODULES`。
   - `src/core/petFeatures.ts`：角色专属功能前端注册表 `PET_FEATURE_DESCRIPTORS`（支持 `bool / number / text / enum` 四类 `PetFeatureSettingItem`）、目录一致性状态闸门（`setCatalogConsistent` / `useCatalogConsistent`）、Studio 导航裁剪（`getVisibleStudioNavItems` / `getVisibleStudioNavGroups`）与统一路由解析 `resolveSettingsRoute`（`"about"` 直接路由至 `"about"` 关于页，旧 `"window"` 别名映射到 `"appearance"` 的 `window` 子分组）。
+  - `src/core/petAudio.ts`：纯 Web Audio 合成轻量互动/提醒/里程碑音效与试听，遵循全屏游戏自动静音及主音量上限控制。
+  - `src/core/companion.ts`：前端陪伴成长与里程碑纯函数、5 阶亲密阶段、8 项里程碑及各角色 32 条解锁专属彩蛋台词库。
+  - `src/core/reminders.ts` & `src/core/useReminders.ts`：日常陪伴提醒（喝水/护眼/整点含夜间免打扰）、单实例自定义倒计时、全屏/拖拽/气泡聊天免打扰顺延与跨窗口同步。
   - `src/core/aboutChangelog.ts`：解析 `CHANGELOG.md` 近期正式版本记录（`parseChangelogReleases`、`RECENT_CHANGELOG_RELEASES`），供关于页「近期更新」弹窗展示。
   - `src/core/usePetStateMachine.ts`：独立于 UI 与渲染层的行为状态机 Hook（提供 `sayLine` 支持外部台词气泡联动；待机微动作可用 `enableMicroActions` 关闭；`sayAmbientLine` 用于空闲主动搭话）。
   - `src/core/petGesture.ts`：点击手势的纯函数判定（单击 / 双击 / 狂点），供主窗口事件处理与单元测试复用。
@@ -359,7 +362,7 @@ export const PET_ASSET_BUNDLES: Record<string, PetAssetBundle> = {
    - 在 `src/components/settings/registry/sectionRegistry.tsx` 的 `SectionIcon` 中补充 SVG 图标分支、在 `renderSectionContent` 中增加分发分支，并在 `SEARCH_INDEX` 中补充中英文搜索条目；
    - 外部通过 `openSettingsWindow("<new-section>")`（`src/core/windowController.ts`）唤起或聚焦设置窗口并直达该分区（新建窗口走 `?window=settings&section=...`，已存在窗口走 `subscribeSettingsNavigate` 监听 `pet:settings-navigate`，内部统一经 `resolveSettingsRoute` 解析并支持 `focusGroup` 聚焦滚动）。
 3. **Rust 后端分区白名单同步（关键）**：
-   - 更新 `src-tauri/src/lib.rs` 的 `normalize_settings_section(section: Option<&str>) -> Option<String>`，把新分区 ID 加入匹配分支（当前接受 `general | pets | appearance | window | behavior | shortcuts | llm | about` 以及 `feature:<id>` 形态，其中 `"about"` 直接路由至 `"about"` 关于页，旧 `"window"` 别名由前端 `resolveSettingsRoute` 自动映射到 `"appearance"` 的对应子分组），否则后端视为非法参数并回退默认分区。
+   - 更新 `src-tauri/src/lib.rs` 的 `normalize_settings_section(section: Option<&str>) -> Option<String>`，把新分区 ID 加入匹配分支（当前接受 `general | pets | companion | appearance | window | behavior | reminders | shortcuts | llm | about` 以及 `feature:<id>` 形态，其中 `"about"` 直接路由至 `"about"` 关于页，旧 `"window"` 别名由前端 `resolveSettingsRoute` 自动映射到 `"appearance"` 的对应子分组），否则后端视为非法参数并回退默认分区。
 
 > 分区合法性与路由映射只有一处入口：`src/core/petFeatures.ts` 的 `isValidSettingsSection` / `resolveSettingsRoute`（前端）与 `normalize_settings_section`（后端）。不要再在别处各写一份白名单——这是「直达链接能进但内容不渲染」这类 bug 的常见来源。
 
@@ -452,6 +455,7 @@ export const PET_ASSET_BUNDLES: Record<string, PetAssetBundle> = {
 | `src-tauri/src/catalog.rs` | 运行期优先读取外置 `resources/petCatalog.json`（内置 JSON 兜底）并缓存；解析角色声明的专属功能归属 | `PetCatalog`、`PetCatalogEntry`、`PetCategoryEntry`、`PetThemeCatalog`、`init_catalog_from_app`、`pet_catalog`、`default_pet_id`、`is_valid_pet_id`、`resolve_pet_id`、`find_pet`、`pet_declares_feature`、`pet_feature_ids`、`default_system_prompt_for_pet`、`tray_tooltip_for_pet`、`pets_grouped_by_category` |
 | `src-tauri/src/pet_features.rs` | 角色专属功能的静态注册表：功能标识、设置分区、字段类型与取值范围、默认值、补丁校验与合并策略 | `FieldKind`、`FeatureFieldSpec`、`PetFeatureSpec`、`PET_FEATURE_SPECS`、`find_feature`、`feature_ids`、`validate_patch`、`sanitize_values`、`merge_patch`、`default_values`、`resolved_values`、`resolved_for_pet` |
 | `src-tauri/src/chat_history.rs` | 按角色隔离的 AI 聊天记录持久化（`<app_config_dir>/chat_history/<pet_id>.json`）：追加去重裁剪在同一临界区完成、原子写入、广播单调递增修订号；读取区分「文件不存在 / 读取失败 / 内容损坏」 | `ChatMessage`、`ChatHistoryChangedEvent`、`ChatHistoryAppendResult`、`ChatHistoryState`、`sanitize_pet_id`、`load_chat_history`、`save_chat_history`、`append_chat_messages`、`clear_chat_history` |
+| `src-tauri/src/companion.rs` | 按角色隔离的陪伴档案与里程碑持久化（`<app_config_dir>/companion_profile.json`）：本地日期统计、好感成长与 5 阶等级/8 项里程碑、单调修订号广播、对话回合并发安全记账 | `CompanionState`、`CompanionProfileSnapshot`、`CompanionEventInput`、`get_companion_profile`、`record_companion_event`、`reset_companion_profile`、`record_chat_turn_internal` |
 | `src-tauri/src/game_compat.rs` | Windows 全屏/无边框游戏检测、`WS_EX_NOACTIVATE` 防抢焦点与游戏上方保活控制 | `is_borderless_fullscreen_rect`、`is_system_overlay_class`、`detect_fullscreen_game`、`set_window_no_activate`、`ensure_window_above_foreground` |
 | `src-tauri/src/llm.rs` | OpenAI 兼容接口流式 SSE / 非流式 JSON 对话、多模态图片负载、请求取消、连通性测试与气泡摘要广播 | `ChatRequestMessage`、`ChatImagePayload`、`ChatDeltaEvent`、`LlmTestResult`、`LlmChatState`、`normalize_chat_completions_url`、`sanitize_error_message`、`summarize_reply_for_bubble`、`build_single_message_value`、`is_plain_base64`、`compose_screen_view_system_prompt`、`SCREEN_VIEW_INSTRUCTION`、`enforce_screen_view_authorization`、`send_llm_chat`、`cancel_llm_chat`、`test_llm_connection` |
 | `src-tauri/src/screen_capture.rs` | 「查看屏幕」能力：Windows GDI 截取宠物所在显示器画面并编码为 base64 PNG（本机内存处理，不落盘；按字节预算自动降采样）；提供不采集画面的显示器标识查询供缓存校验 | `ScreenCaptureResult`、`CaptureError`、`MAX_CAPTURE_PIXELS`、`MAX_CAPTURE_PNG_BYTES`、`is_capture_size_allowed`、`format_display_id`、`current_display_id`、`base64_encode`、`capture_screen` |
@@ -499,7 +503,7 @@ export const PET_ASSET_BUNDLES: Record<string, PetAssetBundle> = {
 
 | 场景 | 运行方式 | 覆盖内容 |
 | --- | --- | --- |
-| `settings-preview` | `npm.cmd run dev` 后连 headless Edge/Chrome | Studio 7+1 分区渲染（7 公共工作区 + 专属功能）、侧栏折叠收起/展开与图标尺寸检查、关于页与近期更新弹窗、全局快速搜索定位、旧深链别名兼容（`window`）与 `about` 直达、窄屏 `660×480` 展开与收起态侧边栏独立滚动不裁切、开关写入 `localStorage` 的两层结构 |
+| `settings-preview` | `npm.cmd run dev` 后连 headless Edge/Chrome | Studio 9+1 分区渲染（9 公共工作区 + 专属功能）、侧栏折叠收起/展开与图标尺寸检查、关于页与近期更新弹窗、全局快速搜索定位、旧深链别名兼容（`window`）与 `about` 直达、窄屏 `660×480` 展开与收起态侧边栏独立滚动不裁切、开关写入 `localStorage` 的两层结构 |
 | `feature-isolation` | 同上 | **角色专属设置的隔离闭环**：改 → 切角色分区消失且配置保留 → 切回恢复且取值保留 |
 | `pet-preview` | 同上 | 浏览器预览模式下主窗口 `data-window="pet"` 与宠物贴图元素渲染 |
 | `real-runtime` | release 构建 + WebView2 远程调试 | 真实 IPC：配置迁移、目录版本、查看屏幕三重授权、窗口来源校验、当前角色投影与 Studio 设置页导航 |

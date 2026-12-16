@@ -25,6 +25,12 @@ export interface UseFrostBellOptions {
   petId: PetId;
   enabled: boolean;
   bellSoundEnabled: boolean;
+  /** 全局音效总音量百分比（作为铃音清音音量上限） */
+  soundVolumePercent?: number;
+  /** 是否处于全屏游戏静音状态 */
+  soundMuted?: boolean;
+  /** 完成一轮凝霜守望专注后回调 */
+  onFocusCompleted?: () => void;
   blessingCategory: string;
   focusMinutes: number;
   quietDuringFocus: boolean;
@@ -47,6 +53,9 @@ export function useFrostBell(options: UseFrostBellOptions) {
     petId,
     enabled,
     bellSoundEnabled,
+    soundVolumePercent = 100,
+    soundMuted = false,
+    onFocusCompleted,
     blessingCategory,
     focusMinutes,
     quietDuringFocus,
@@ -74,6 +83,9 @@ export function useFrostBell(options: UseFrostBellOptions) {
   const enabledRef = useRef(enabled);
   const petIdRef = useRef(petId);
   const soundEnabledRef = useRef(bellSoundEnabled);
+  const soundVolumeRef = useRef(soundVolumePercent);
+  const soundMutedRef = useRef(soundMuted);
+  const onFocusCompletedRef = useRef(onFocusCompleted);
   const categoryRef = useRef<FrostBellCategory>(normalizeFrostBellCategory(blessingCategory));
   const focusMinutesRef = useRef(focusMinutes);
   const todayRecordRef = useRef(todayRecord);
@@ -86,6 +98,9 @@ export function useFrostBell(options: UseFrostBellOptions) {
   enabledRef.current = enabled;
   petIdRef.current = petId;
   soundEnabledRef.current = bellSoundEnabled;
+  soundVolumeRef.current = soundVolumePercent;
+  soundMutedRef.current = soundMuted;
+  onFocusCompletedRef.current = onFocusCompleted;
   categoryRef.current = normalizeFrostBellCategory(blessingCategory);
   focusMinutesRef.current = Math.max(5, Math.min(90, Math.round(focusMinutes)));
   todayRecordRef.current = todayRecord;
@@ -157,7 +172,10 @@ export function useFrostBell(options: UseFrostBellOptions) {
     wakeUpRef.current();
 
     if (soundEnabledRef.current) {
-      playFrostBellChime("ring");
+      playFrostBellChime("ring", {
+        volumePercent: soundVolumeRef.current,
+        muted: soundMutedRef.current,
+      });
     }
 
     const record = drawAndSaveTalisman();
@@ -197,7 +215,10 @@ export function useFrostBell(options: UseFrostBellOptions) {
     setFocusActive(true);
 
     if (soundEnabledRef.current) {
-      playFrostBellChime("focusStart");
+      playFrostBellChime("focusStart", {
+        volumePercent: soundVolumeRef.current,
+        muted: soundMutedRef.current,
+      });
     }
     startRitualWindow(2_600);
     triggerBellRitualRef.current(
@@ -249,9 +270,13 @@ export function useFrostBell(options: UseFrostBellOptions) {
         setFocusTotalSeconds(0);
         setFocusRemainingSeconds(0);
         setCompletedFocusCount((prev) => prev + 1);
+        onFocusCompletedRef.current?.();
 
         if (soundEnabledRef.current) {
-          playFrostBellChime("focusComplete");
+          playFrostBellChime("focusComplete", {
+            volumePercent: soundVolumeRef.current,
+            muted: soundMutedRef.current,
+          });
         }
         const record = drawAndSaveTalisman();
         startRitualWindow(4_200);

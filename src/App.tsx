@@ -27,6 +27,16 @@ import {
 } from "./core/petFeatures";
 import { formatCountdownClock } from "./core/frostBell";
 import { useFrostBell } from "./core/useFrostBell";
+import {
+  createEmptyPetCompanionStats,
+  detectCompanionUpgrade,
+  getCompanionBondProgress,
+  getLocalDateKey,
+  getUnlockedBonusLines,
+} from "./core/companion";
+import { playPetSound } from "./core/petAudio";
+import { formatCountdownCapsule } from "./core/reminders";
+import { useReminders } from "./core/useReminders";
 import { useCursorLook } from "./core/useCursorLook";
 import { useProactiveChat } from "./core/useProactiveChat";
 import { useBubbleChatMirror, type ActiveBubbleChatRequest } from "./core/useBubbleChatMirror";
@@ -67,12 +77,16 @@ import {
   type AppSettings,
   type ChatMessage,
   type ChatRequestMessage,
+  type CompanionProfile,
+  type CompanionProfileSnapshot,
   type ContextMenuLayout,
   type InteractiveRect,
   type MoveStepOutcome,
   type PetAssetConfig,
   type PetForm,
   type PetId,
+  type ReminderSettings,
+  type SoundSettings,
   type WalkSpeed,
 } from "./core/types";
 import {
@@ -90,6 +104,8 @@ import {
   clampWindowPosition,
   emitPixelFormRuntimeState,
   exitApp,
+  getCompanionProfile,
+  getPetVisibility,
   getSettings,
   getContextMenuPlacement,
   getPetEdgeProximity,
@@ -98,6 +114,7 @@ import {
   isTauriRuntime,
   openChatWindow,
   openSettingsWindow,
+  recordCompanionEvent,
   resetPetPosition,
   saveCurrentPetPosition,
   sendLlmChat,
@@ -116,6 +133,7 @@ import {
   subscribeBubbleChatClosed,
   subscribeChatDelta,
   subscribeChatReplyBubble,
+  subscribeCompanionProfileChanged,
   subscribeGameCompatChanged,
   subscribeMainWindowResized,
   subscribePetVisibilityChanged,
@@ -209,6 +227,20 @@ export function App() {
   const [llmConfigured, setLlmConfigured] = useState<boolean>(false);
   const [screenViewEnabled, setScreenViewEnabled] = useState<boolean>(
     DEFAULT_APP_SETTINGS.llm.screenViewEnabled
+  );
+  const [soundSettings, setSoundSettings] = useState<SoundSettings>(
+    DEFAULT_APP_SETTINGS.sound
+  );
+  const [reminderSettings, setReminderSettings] = useState<ReminderSettings>(
+    DEFAULT_APP_SETTINGS.reminders
+  );
+  const [petVisible, setPetVisible] = useState<boolean>(true);
+  const [companionProfile, setCompanionProfile] = useState<CompanionProfile>({
+    schemaVersion: 1,
+    pets: {},
+  });
+  const [trackedCompanionPetId, setTrackedCompanionPetId] = useState<PetId>(
+    DEFAULT_APP_SETTINGS.petId
   );
   const [gameCompatActive, setGameCompatActive] = useState<boolean>(false);
   /**
@@ -371,6 +403,51 @@ export function App() {
 
   const [frostQuietActive, setFrostQuietActive] = useState<boolean>(false);
 
+  /** 轻量音效、可见性、陪伴档案统计与气泡播报实时镜像（供回调函数安全读取） */
+  const soundSettingsRef = useRef<SoundSettings>(soundSettings);
+  const petVisibleRef = useRef<boolean>(petVisible);
+  const companionInitializedRef = useRef<boolean>(false);
+  const lastCompanionRevisionRef = useRef<number>(-1);
+  const prevStatsByPetRef = useRef<Record<string, ReturnType<typeof createEmptyPetCompanionStats>>>({});
+  const touchedDatesRef = useRef<Set<string>>(new Set());
+  const pendingInteractionRef = useRef<{ petId: PetId; count: number } | null>(null);
+  const interactionFlushTimerRef = useRef<number | null>(null);
+  const sayAmbientLineRef = useRef<(text: string, durationMs?: number) => void>(() => {});
+  const applyCompanionSnapshotRef = useRef<
+    (snapshot: CompanionProfileSnapshot, allowCelebration: boolean) => void
+  >(() => {});
+  const queueInteractionStatRef = useRef<(targetPetId: PetId) => void>(() => {});
+  const recordCompanionImmediateRef = useRef<
+    (targetPetId: PetId, event: "headPat" | "focusCompleted") => void
+  >(() => {});
+
+  const trackedCompanionStats =
+    companionProfile.pets[trackedCompanionPetId] ?? createEmptyPetCompanionStats();
+  const trackedBondLevel = getCompanionBondProgress(trackedCompanionStats).level;
+  const companionExtraLines = {
+    idle: getUnlockedBonusLines(trackedCompanionPetId, trackedBondLevel, "idle"),
+    pat: getUnlockedBonusLines(trackedCompanionPetId, trackedBondLevel, "pat"),
+  };
+  const companionExtraProactiveLines = getUnlockedBonusLines(
+    trackedCompanionPetId,
+    trackedBondLevel,
+    "proactive"
+  );
+
+  const handleStateMachineInteraction = useCallback(
+    (kind: "click" | "angry" | "pat" | "fly" | "dock") => {
+      playPetSound(kind, soundSettingsRef.current, {
+        mutedByGameCompat: gameCompatActiveRef.current,
+      });
+      if (kind === "click" || kind === "angry") {
+        queueInteractionStatRef.current(currentPetIdRef.current);
+      } else if (kind === "pat") {
+        recordCompanionImmediateRef.current(currentPetIdRef.current, "headPat");
+      }
+    },
+    []
+  );
+
   const {
     petId,
     profile,
@@ -420,9 +497,12 @@ export function App() {
       "autoTransform"
     ),
     autoFlyEnabled: getPetFeatureBoolean({ petFeatures }, "pixel-form", "autoFly"),
+    extraLines: companionExtraLines,
+    onInteractionOutcome: handleStateMachineInteraction,
   });
   beginFormTransitionRef.current = beginFormTransition;
   clearDockRef.current = clearDock;
+  sayAmbientLineRef.current = sayAmbientLine;
 
   const petRef = useRef<HTMLDivElement | null>(null);
   const bubbleRef = useRef<HTMLDivElement | null>(null);
@@ -578,6 +658,122 @@ export function App() {
   passthroughLockedRef.current = passthroughLocked;
   edgeBehaviorRef.current = edgeBehavior;
   gameCompatActiveRef.current = gameCompatActive;
+  soundSettingsRef.current = soundSettings;
+  petVisibleRef.current = petVisible;
+
+  const applyCompanionSnapshot = useCallback(
+    (snapshot: CompanionProfileSnapshot, allowCelebration: boolean) => {
+      if (snapshot.revision <= lastCompanionRevisionRef.current) {
+        return;
+      }
+      lastCompanionRevisionRef.current = snapshot.revision;
+      const activePet = currentPetIdRef.current;
+      const nextStats = snapshot.profile.pets[activePet];
+      const prevStats = prevStatsByPetRef.current[activePet] ?? null;
+      if (allowCelebration && companionInitializedRef.current && nextStats) {
+        const petName = getPetProfile(activePet).name;
+        const upgrade = detectCompanionUpgrade(petName, prevStats, nextStats);
+        if (upgrade) {
+          playPetSound("milestone", soundSettingsRef.current, {
+            mutedByGameCompat: gameCompatActiveRef.current,
+          });
+          sayAmbientLineRef.current(upgrade.celebrationLine, 4_500);
+        }
+      }
+      prevStatsByPetRef.current = { ...snapshot.profile.pets };
+      companionInitializedRef.current = true;
+      setCompanionProfile(snapshot.profile);
+    },
+    []
+  );
+  applyCompanionSnapshotRef.current = applyCompanionSnapshot;
+
+  const flushPendingInteractions = useCallback(() => {
+    if (interactionFlushTimerRef.current !== null) {
+      window.clearTimeout(interactionFlushTimerRef.current);
+      interactionFlushTimerRef.current = null;
+    }
+    const pending = pendingInteractionRef.current;
+    pendingInteractionRef.current = null;
+    if (!pending || pending.count <= 0) {
+      return;
+    }
+    void recordCompanionEvent({
+      petId: pending.petId,
+      event: "interaction",
+      amount: pending.count,
+    })
+      .then((snapshot) => {
+        if (!unmountedRef.current) {
+          applyCompanionSnapshotRef.current(snapshot, true);
+        }
+      })
+      .catch(() => {
+        // 统计落盘失败不阻断桌面互动
+      });
+  }, []);
+
+  queueInteractionStatRef.current = (targetPetId: PetId) => {
+    const existing = pendingInteractionRef.current;
+    if (existing && existing.petId !== targetPetId) {
+      flushPendingInteractions();
+    }
+    const currentCount =
+      pendingInteractionRef.current?.petId === targetPetId
+        ? pendingInteractionRef.current.count
+        : 0;
+    pendingInteractionRef.current = {
+      petId: targetPetId,
+      count: Math.min(50, currentCount + 1),
+    };
+    if (interactionFlushTimerRef.current !== null) {
+      window.clearTimeout(interactionFlushTimerRef.current);
+    }
+    interactionFlushTimerRef.current = window.setTimeout(() => {
+      flushPendingInteractions();
+    }, 1_200);
+  };
+
+  recordCompanionImmediateRef.current = (
+    targetPetId: PetId,
+    event: "headPat" | "focusCompleted"
+  ) => {
+    void recordCompanionEvent({ petId: targetPetId, event })
+      .then((snapshot) => {
+        if (!unmountedRef.current) {
+          applyCompanionSnapshotRef.current(snapshot, true);
+        }
+      })
+      .catch(() => {
+        // 统计落盘失败不打断核心体验
+      });
+  };
+
+  const handleRecordFocusCompleted = useCallback(() => {
+    recordCompanionImmediateRef.current(currentPetIdRef.current, "focusCompleted");
+  }, []);
+
+  const ensureCompanionTouchToday = useCallback((targetPetId: PetId) => {
+    const dateKey = getLocalDateKey();
+    const cacheKey = `${targetPetId}:${dateKey}`;
+    if (touchedDatesRef.current.has(cacheKey)) {
+      return;
+    }
+    touchedDatesRef.current.add(cacheKey);
+    void recordCompanionEvent({
+      petId: targetPetId,
+      event: "touchToday",
+      dateKey,
+    })
+      .then((snapshot) => {
+        if (!unmountedRef.current) {
+          applyCompanionSnapshotRef.current(snapshot, true);
+        }
+      })
+      .catch(() => {
+        touchedDatesRef.current.delete(cacheKey);
+      });
+  }, []);
 
   // 启动时读取系统双击时限：双击判定必须跟随系统设置，写死窗口会误伤慢速双击
   useEffect(() => {
@@ -623,7 +819,17 @@ export function App() {
   useEffect(() => {
     let cancelled = false;
     let unlisten: () => void = () => {};
+    if (isTauriRuntime()) {
+      void getPetVisibility()
+        .then((visible) => {
+          if (!cancelled) {
+            setPetVisible(visible);
+          }
+        })
+        .catch(() => {});
+    }
     void subscribePetVisibilityChanged((visible) => {
+      setPetVisible(visible);
       if (visible) {
         lastInteractionAtRef.current = Date.now();
         return;
@@ -655,6 +861,7 @@ export function App() {
     menuOpenRef,
     bubbleChatOpenRef,
     sayAmbientLine,
+    extraProactiveLines: companionExtraProactiveLines,
   });
 
   const handleFrostBellStopWalk = useCallback(() => {
@@ -671,6 +878,9 @@ export function App() {
     petId,
     enabled: supportsFrostBellRuntime,
     bellSoundEnabled: frostBellSoundEnabled,
+    soundVolumePercent: soundSettings.volume,
+    soundMuted: gameCompatActive,
+    onFocusCompleted: handleRecordFocusCompleted,
     blessingCategory: frostBlessingCategory,
     focusMinutes: frostFocusMinutes,
     quietDuringFocus: frostQuietDuringFocus,
@@ -687,6 +897,91 @@ export function App() {
   useEffect(() => {
     setFrostQuietActive(frostBell.quietModeActive);
   }, [frostBell.quietModeActive]);
+
+  const reminders = useReminders({
+    petId,
+    reminderSettings,
+    soundSettings,
+    gameCompatActive,
+    bubbleChatOpen,
+    frostQuietActive,
+    dragging: state === "drag",
+    petHidden: !petVisible,
+    onCountdownCompleted: handleRecordFocusCompleted,
+    sayAmbientLine,
+  });
+
+  // 角色切换时同步当前追踪的陪伴档案 ID、刷新在途点击并在新角色下登记今日相伴
+  useEffect(() => {
+    setTrackedCompanionPetId(petId);
+    flushPendingInteractions();
+    if (companionInitializedRef.current) {
+      ensureCompanionTouchToday(petId);
+    }
+  }, [ensureCompanionTouchToday, flushPendingInteractions, petId]);
+
+  // 陪伴档案初始化、跨窗口事件订阅与每分钟在线时长统计
+  useEffect(() => {
+    let disposed = false;
+    let unlistenCompanion: () => void = () => {};
+
+    void getCompanionProfile()
+      .then((snapshot) => {
+        if (disposed) {
+          return;
+        }
+        applyCompanionSnapshot(snapshot, false);
+        ensureCompanionTouchToday(currentPetIdRef.current);
+      })
+      .catch(() => {
+        if (!disposed) {
+          ensureCompanionTouchToday(currentPetIdRef.current);
+        }
+      });
+
+    void subscribeCompanionProfileChanged((snapshot) => {
+      if (!disposed) {
+        applyCompanionSnapshot(snapshot, true);
+      }
+    }).then((stop) => {
+      if (disposed) {
+        stop();
+      } else {
+        unlistenCompanion = stop;
+      }
+    });
+
+    const minuteTimer = window.setInterval(() => {
+      if (
+        disposed ||
+        !petVisibleRef.current ||
+        document.hidden ||
+        gameCompatActiveRef.current
+      ) {
+        return;
+      }
+      void recordCompanionEvent({
+        petId: currentPetIdRef.current,
+        event: "companionMinutes",
+        amount: 1,
+      })
+        .then((snapshot) => {
+          if (!disposed) {
+            applyCompanionSnapshot(snapshot, true);
+          }
+        })
+        .catch(() => {
+          // 时长上报失败跳过本次，下分钟继续累计
+        });
+    }, 60_000);
+
+    return () => {
+      disposed = true;
+      unlistenCompanion();
+      window.clearInterval(minuteTimer);
+      flushPendingInteractions();
+    };
+  }, [applyCompanionSnapshot, ensureCompanionTouchToday, flushPendingInteractions]);
 
   const cancelBubbleDeltaFlush = useCallback(() => {
     if (bubbleDeltaRafRef.current !== null) {
@@ -815,6 +1110,8 @@ export function App() {
       setFlipHorizontal(nextSettings.flipHorizontal);
       setAutoWalkEnabled(nextSettings.autoWalkEnabled);
       setWalkSpeed(nextSettings.walkSpeed);
+      setSoundSettings(nextSettings.sound ?? DEFAULT_APP_SETTINGS.sound);
+      setReminderSettings(nextSettings.reminders ?? DEFAULT_APP_SETTINGS.reminders);
       setLlmEnabled(nextSettings.llm.enabled);
       setScreenViewEnabled(nextSettings.llm.screenViewEnabled);
       // 角色专属功能设置：只保留当前角色自己的切片
@@ -1086,6 +1383,7 @@ export function App() {
   }, [
     syncInteractiveRects,
     bubbleText,
+    reminders.activeReminder,
     startupWarning,
     bubbleNoticeText,
     bubbleChatOpen,
@@ -1254,7 +1552,7 @@ export function App() {
       observer.disconnect();
       window.removeEventListener("resize", syncInteractiveRects);
     };
-  }, [syncInteractiveRects, bubbleText, startupWarning, bubbleNoticeText, bubbleChatOpen, menuState.open]);
+  }, [syncInteractiveRects, bubbleText, reminders.activeReminder, startupWarning, bubbleNoticeText, bubbleChatOpen, menuState.open]);
 
   useEffect(() => {
     let disposed = false;
@@ -3341,6 +3639,12 @@ export function App() {
     });
   };
 
+  const handleOpenRemindersSettings = () => {
+    void openSettingsWindow("reminders").catch((error: unknown) => {
+      notifyCommandFailure("打开提醒与联动设置", error);
+    });
+  };
+
   const handleHidePet = () => {
     void togglePetVisibility().catch((error: unknown) => {
       notifyCommandFailure("隐藏宠物", error);
@@ -3401,6 +3705,9 @@ export function App() {
           ref={bubbleRef}
           text={bubbleText}
           onDismiss={dismissBubble}
+          reminderNotice={reminders.activeReminder}
+          onAcknowledgeReminder={reminders.acknowledgeReminder}
+          onSnoozeReminder={reminders.snoozeReminder}
           chatOpen={bubbleChatOpen}
           petName={profile.name}
           llmConfigured={llmConfigured}
@@ -3452,6 +3759,17 @@ export function App() {
         frostFocusCountdownText={
           frostBell.focusActive ? formatCountdownClock(frostBell.focusRemainingSeconds) : null
         }
+        customCountdownActive={
+          reminders.countdown.active &&
+          !(supportsFrostBellRuntime && frostBell.focusActive) &&
+          !bubbleChatOpen &&
+          !menuState.open
+        }
+        customCountdownText={
+          reminders.countdown.active
+            ? formatCountdownCapsule(reminders.countdown.remainingSeconds)
+            : null
+        }
         onSingleShotEnd={() => {
           if (formPhase !== "none") {
             finishFormTransition(formToken, true);
@@ -3498,6 +3816,12 @@ export function App() {
         frostFocusRemainingText={formatCountdownClock(frostBell.focusRemainingSeconds)}
         onRingFrostBell={frostBell.ringBell}
         onToggleFrostFocus={frostBell.toggleFocus}
+        countdownActive={reminders.countdown.active}
+        countdownRemainingText={formatCountdownCapsule(reminders.countdown.remainingSeconds)}
+        countdownNote={reminders.countdown.note}
+        onStartCountdown={(minutes) => reminders.startCountdown(minutes)}
+        onCancelCountdown={reminders.cancelCountdown}
+        onOpenRemindersSettings={handleOpenRemindersSettings}
         onSwitchPet={handleSwitchPet}
         onToggleAlwaysOnTop={handleToggleAlwaysOnTop}
         onTogglePassthrough={handleTogglePassthrough}

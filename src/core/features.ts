@@ -38,7 +38,7 @@ export const STUDIO_NAV_GROUPS: StudioNavGroup[] = [
 ];
 
 /**
- * 新版 Studio 设置窗口一级工作区清单（7 个紧凑工作区；专属功能动态插在角色库后）
+ * 新版 Studio 设置窗口一级工作区清单（9 个工作区；专属功能动态插在陪伴档案后）
  */
 export const STUDIO_NAV_ITEMS: StudioNavItem[] = [
   {
@@ -46,6 +46,12 @@ export const STUDIO_NAV_ITEMS: StudioNavItem[] = [
     group: "character",
     label: "角色库",
     subtitle: "浏览、筛选并切换桌面陪伴角色",
+  },
+  {
+    id: "companion",
+    group: "character",
+    label: "陪伴档案",
+    subtitle: "查看相伴历程、亲密阶段、成长徽章与解锁彩蛋台词",
   },
   {
     id: "appearance",
@@ -58,6 +64,12 @@ export const STUDIO_NAV_ITEMS: StudioNavItem[] = [
     group: "workspace",
     label: "行为与互动",
     subtitle: "配置桌面漫步、台词气泡、打盹与互动反馈",
+  },
+  {
+    id: "reminders",
+    group: "workspace",
+    label: "提醒与联动",
+    subtitle: "管理轻量互动音效、日常陪伴提醒、桌面倒计时与后续联动",
   },
   {
     id: "llm",
@@ -98,6 +110,11 @@ export const SETTINGS_NAV_ITEMS: SettingsNavItem[] = [
     subtitle: "浏览、筛选并切换桌面陪伴角色",
   },
   {
+    id: "companion",
+    label: "陪伴档案",
+    subtitle: "查看相伴历程、亲密阶段与成长里程碑",
+  },
+  {
     id: "appearance",
     label: "外观",
     subtitle: "调节桌面缩放尺寸、透明度与朝向表现",
@@ -111,6 +128,11 @@ export const SETTINGS_NAV_ITEMS: SettingsNavItem[] = [
     id: "behavior",
     label: "行为与互动",
     subtitle: "配置桌面漫步、台词气泡、打盹与互动反馈",
+  },
+  {
+    id: "reminders",
+    label: "提醒与联动",
+    subtitle: "管理轻量互动音效、日常提醒与桌面倒计时",
   },
   {
     id: "shortcuts",

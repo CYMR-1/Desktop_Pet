@@ -7,10 +7,12 @@ import type { StudioSectionId } from "../../../core/types";
 import { AboutPanel } from "../panels/AboutPanel";
 import { AppearancePanel } from "../panels/AppearancePanel";
 import { BehaviorPanel } from "../panels/BehaviorPanel";
+import { CompanionPanel } from "../panels/CompanionPanel";
 import { GeneralPanel } from "../panels/GeneralPanel";
 import { LlmPanel } from "../panels/LlmPanel";
 import { PetFeaturePanel } from "../panels/PetFeaturePanel";
 import { PetsPanel } from "../panels/PetsPanel";
+import { RemindersPanel } from "../panels/RemindersPanel";
 import { ShortcutsPanel } from "../panels/ShortcutsPanel";
 
 export interface SettingsSearchEntry {
@@ -36,6 +38,42 @@ export const SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     label: "切换桌面角色",
     description: "浏览、筛选并切换桌面陪伴角色",
     keywords: ["pet", "character", "switch", "gallery", "宠物", "角色", "切换", "标签", "隐藏角色", "收起分类", "分类", "排序", "正序", "倒序", "爱弥斯", "绯雪", "胡桃", "奥黛塔"],
+  },
+  {
+    id: "companion-bond-context",
+    section: "companion",
+    sectionLabel: "陪伴档案",
+    settingId: "companion-bond-context",
+    label: "AI 对话融入亲密语境",
+    description: "在 AI 对话请求中附带当前角色的相伴天数与亲密阶段参考",
+    keywords: ["companion", "bond", "intimacy", "context", "陪伴", "亲密", "默契", "语境", "档案"],
+  },
+  {
+    id: "companion-milestones",
+    section: "companion",
+    sectionLabel: "陪伴档案",
+    settingId: "companion-milestones",
+    label: "成长里程碑",
+    description: "查看相伴天数、摸头、对话与专注等 8 项徽章进度",
+    keywords: ["milestone", "badge", "achievement", "里程碑", "徽章", "成长", "天数"],
+  },
+  {
+    id: "companion-bonus-lines",
+    section: "companion",
+    sectionLabel: "陪伴档案",
+    settingId: "companion-bonus-lines",
+    label: "专属彩蛋台词册",
+    description: "随亲密等级解锁角色专属彩蛋台词",
+    keywords: ["bonus", "lines", "unlock", "彩蛋", "台词", "解锁"],
+  },
+  {
+    id: "companion-reset",
+    section: "companion",
+    sectionLabel: "陪伴档案",
+    settingId: "companion-reset",
+    label: "清空陪伴档案",
+    description: "单独清空当前角色或全部角色的相伴统计数据",
+    keywords: ["companion", "reset", "clear", "清空档案", "重置陪伴"],
   },
   {
     id: "feature-pixel-autoTransform",
@@ -302,6 +340,87 @@ export const SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     label: "空闲定时主动搭话",
     description: "超过设定分钟数未互动时轻声提醒（1–60 分钟）",
     keywords: ["proactive", "reminder", "chat", "主动搭话", "久坐提醒", "问候"],
+  },
+  {
+    id: "sound-enabled",
+    section: "reminders",
+    sectionLabel: "提醒与联动",
+    settingId: "sound-enabled",
+    label: "启用桌面音效",
+    description: "开启纯 Web Audio 合成的轻量互动与提醒提示音",
+    keywords: ["sound", "audio", "mute", "音效", "声音", "静音"],
+  },
+  {
+    id: "sound-volume",
+    section: "reminders",
+    sectionLabel: "提醒与联动",
+    settingId: "sound-volume",
+    label: "音效总音量与试听",
+    description: "调整合成提示音音量（同时作为绯雪神铃音量上限）",
+    keywords: ["volume", "sound", "test", "音量", "试听", "声音大小"],
+  },
+  {
+    id: "sound-interaction",
+    section: "reminders",
+    sectionLabel: "提醒与联动",
+    settingId: "sound-interaction",
+    label: "互动动作轻音",
+    description: "点击、摸头、起飞与靠边停靠时播放简短轻音",
+    keywords: ["sound", "click", "pat", "互动音效", "摸头音效"],
+  },
+  {
+    id: "sound-reminder",
+    section: "reminders",
+    sectionLabel: "提醒与联动",
+    settingId: "sound-reminder",
+    label: "提醒与里程碑提示音",
+    description: "日常提醒到期与里程碑解锁时播放提示铃音",
+    keywords: ["sound", "reminder", "milestone", "提醒音", "里程碑音效"],
+  },
+  {
+    id: "reminder-countdown",
+    section: "reminders",
+    sectionLabel: "提醒与联动",
+    settingId: "reminder-countdown",
+    label: "桌面倒计时",
+    description: "快捷开启 5/15/25 分钟或自定义分钟与备注的桌面倒计时",
+    keywords: ["countdown", "timer", "pomodoro", "倒计时", "计时器", "番茄"],
+  },
+  {
+    id: "reminder-water",
+    section: "reminders",
+    sectionLabel: "提醒与联动",
+    settingId: "reminder-water",
+    label: "喝水提醒",
+    description: "定时用当前角色口吻提醒起身补水",
+    keywords: ["water", "drink", "reminder", "喝水", "饮水", "提醒"],
+  },
+  {
+    id: "reminder-eye-rest",
+    section: "reminders",
+    sectionLabel: "提醒与联动",
+    settingId: "reminder-eye-rest",
+    label: "护眼远眺提醒",
+    description: "连续看屏一段时间后提醒远眺放松双眼",
+    keywords: ["eye", "rest", "vision", "护眼", "远眺", "休息眼睛"],
+  },
+  {
+    id: "reminder-hourly",
+    section: "reminders",
+    sectionLabel: "提醒与联动",
+    settingId: "reminder-hourly",
+    label: "整点报时",
+    description: "每逢整点轻声报时（受夜间静音时段保护）",
+    keywords: ["hourly", "chime", "clock", "整点", "报时"],
+  },
+  {
+    id: "reminder-quiet-hours",
+    section: "reminders",
+    sectionLabel: "提醒与联动",
+    settingId: "reminder-quiet-hours",
+    label: "夜间静音时段",
+    description: "在指定夜间时间段自动暂停循环提醒与整点报时",
+    keywords: ["quiet", "night", "dnd", "静音时段", "夜间免打扰"],
   },
   {
     id: "llm-enabled",
@@ -657,6 +776,17 @@ export function SectionIcon({ section }: { section: StudioSectionId }) {
           <rect x="11" y="11" width="5.75" height="5.75" rx="1.4" stroke="currentColor" strokeWidth="1.6" />
         </svg>
       );
+    case "companion":
+      return (
+        <svg className="settings-nav-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+          <path
+            d="M10 16.2s-5.75-3.45-5.75-7.65a3.35 3.35 0 0 1 5.75-2.3 3.35 3.35 0 0 1 5.75 2.3c0 4.2-5.75 7.65-5.75 7.65Z"
+            stroke="currentColor"
+            strokeWidth="1.6"
+            strokeLinejoin="round"
+          />
+        </svg>
+      );
     case "appearance":
       return (
         <svg className="settings-nav-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
@@ -676,6 +806,19 @@ export function SectionIcon({ section }: { section: StudioSectionId }) {
         <svg className="settings-nav-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
           <path
             d="M3.25 10.5h2.9l1.6-4.4 2.75 7.8 2-3.4h4.25"
+            stroke="currentColor"
+            strokeWidth="1.6"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      );
+    case "reminders":
+      return (
+        <svg className="settings-nav-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+          <circle cx="10" cy="10.5" r="6.25" stroke="currentColor" strokeWidth="1.6" />
+          <path
+            d="M10 7.25v3.5l2.25 1.5M7.25 2.75h5.5"
             stroke="currentColor"
             strokeWidth="1.6"
             strokeLinecap="round"
@@ -785,6 +928,8 @@ export function renderSectionContent({
   switch (section) {
     case "pets":
       return <PetsPanel />;
+    case "companion":
+      return <CompanionPanel highlightedSettingId={highlightedSettingId} />;
     case "appearance":
       return (
         <AppearancePanel
@@ -794,6 +939,8 @@ export function renderSectionContent({
       );
     case "behavior":
       return <BehaviorPanel highlightedSettingId={highlightedSettingId} />;
+    case "reminders":
+      return <RemindersPanel highlightedSettingId={highlightedSettingId} />;
     case "llm":
       return <LlmPanel highlightedSettingId={highlightedSettingId} />;
     case "shortcuts":

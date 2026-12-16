@@ -29,6 +29,8 @@ export interface ProactiveChatOptions {
   bubbleChatOpenRef: RefObject<boolean>;
   /** 只说一句情境台词，不改变行为状态 */
   sayAmbientLine: (text: string, durationMs?: number) => void;
+  /** 已解锁的角色陪伴彩蛋台词（经 ref 实时读取） */
+  extraProactiveLines?: string[];
 }
 
 export function useProactiveChat({
@@ -40,9 +42,12 @@ export function useProactiveChat({
   menuOpenRef,
   bubbleChatOpenRef,
   sayAmbientLine,
+  extraProactiveLines,
 }: ProactiveChatOptions): void {
   /** 上一条主动搭话台词，避免短时间重复 */
   const lastProactiveLineRef = useRef<string | null>(null);
+  const extraProactiveLinesRef = useRef<string[] | undefined>(extraProactiveLines);
+  extraProactiveLinesRef.current = extraProactiveLines;
 
   // 记录用户最近一次真实操作，作为「空闲定时主动搭话」的计时起点
   useEffect(() => {
@@ -101,7 +106,8 @@ export function useProactiveChat({
       const { text } = pickProactiveLine(
         getPetProfile(currentPetIdRef.current),
         new Date(),
-        lastProactiveLineRef.current
+        lastProactiveLineRef.current,
+        extraProactiveLinesRef.current
       );
       lastProactiveLineRef.current = text;
       sayAmbientLine(text, proactiveMessageDurationMs(bubbleDurationSeconds));

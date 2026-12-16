@@ -335,11 +335,23 @@ function getAudioContextConstructor(): AudioContextCtor | null {
 /**
  * 合成清冽古雅的神铃清音（纯 Web Audio API，无外置音频依赖）
  *
- * 音色取金属泛音比（1 : 2.756 : 5.4），低增益短衰，不刺耳。
+ * 音色取金属泛音比（1 : 2.756 : 5.4），低增益短衰，不刺耳；
+ * 传入 `volumePercent` 时以全局音效总音量为上限缩放响度，兼容全屏游戏静音。
  */
 export function playFrostBellChime(
-  mode: "ring" | "focusStart" | "focusComplete"
+  mode: "ring" | "focusStart" | "focusComplete",
+  options?: { volumePercent?: number; muted?: boolean }
 ): void {
+  if (options?.muted) {
+    return;
+  }
+  const volumeScale =
+    options?.volumePercent === undefined
+      ? 1
+      : Math.min(1, Math.max(0, Number.isFinite(options.volumePercent) ? options.volumePercent / 100 : 1));
+  if (volumeScale <= 0) {
+    return;
+  }
   const Ctor = getAudioContextConstructor();
   if (!Ctor) {
     return;
@@ -349,6 +361,7 @@ export function playFrostBellChime(
     const now = ctx.currentTime;
 
     const strike = (startOffset: number, baseFreq: number, duration: number, peakGain: number) => {
+      const scaledPeak = Math.max(0.0002, peakGain * volumeScale);
       const partials: Array<[number, number]> = [
         [1, 1.0],
         [2.756, 0.36],
@@ -360,7 +373,7 @@ export function playFrostBellChime(
         osc.type = "sine";
         osc.frequency.setValueAtTime(baseFreq * ratio, now + startOffset);
         gain.gain.setValueAtTime(0.0001, now + startOffset);
-        gain.gain.exponentialRampToValueAtTime(peakGain * weight, now + startOffset + 0.015);
+        gain.gain.exponentialRampToValueAtTime(scaledPeak * weight, now + startOffset + 0.015);
         gain.gain.exponentialRampToValueAtTime(
           0.0001,
           now + startOffset + duration / Math.max(1, ratio * 0.55)

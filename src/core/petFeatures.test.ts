@@ -109,6 +109,8 @@ describe("角色专属设置分区", () => {
     expect(getFeatureIdFromSection("general")).toBeNull();
 
     expect(isValidSettingsSection("general")).toBe(true);
+    expect(isValidSettingsSection("companion")).toBe(true);
+    expect(isValidSettingsSection("reminders")).toBe(true);
     expect(isValidSettingsSection("feature:pixel-form")).toBe(true);
     expect(isValidSettingsSection("feature:frost-bell")).toBe(true);
     // 未登记的功能分区不算合法，避免直达链接把用户带进不存在的页面
@@ -284,15 +286,17 @@ describe("角色目录一致性闸门", () => {
 });
 
 describe("新版 Studio 信息架构与零破坏路由映射", () => {
-  it("Studio 导航包含 7 个工作区与 3 个分组，专属功能紧跟角色库之后", () => {
+  it("Studio 导航包含 9 个工作区与 3 个分组，专属功能紧跟陪伴档案之后", () => {
     const aemeath = getPetProfile("aemeath");
     const hutao = getPetProfile("hutao");
 
     expect(STUDIO_NAV_GROUPS.map((g) => g.id)).toEqual(["character", "workspace", "system"]);
     expect(STUDIO_NAV_ITEMS.map((item) => item.id)).toEqual([
       "pets",
+      "companion",
       "appearance",
       "behavior",
+      "reminders",
       "llm",
       "shortcuts",
       "general",
@@ -302,8 +306,10 @@ describe("新版 Studio 信息架构与零破坏路由映射", () => {
     const hutaoItems = getVisibleStudioNavItems(hutao).map((item) => item.id);
     expect(hutaoItems).toEqual([
       "pets",
+      "companion",
       "appearance",
       "behavior",
+      "reminders",
       "llm",
       "shortcuts",
       "general",
@@ -313,9 +319,11 @@ describe("新版 Studio 信息架构与零破坏路由映射", () => {
     const aemeathItems = getVisibleStudioNavItems(aemeath).map((item) => item.id);
     expect(aemeathItems).toEqual([
       "pets",
+      "companion",
       "feature:pixel-form",
       "appearance",
       "behavior",
+      "reminders",
       "llm",
       "shortcuts",
       "general",
@@ -324,10 +332,15 @@ describe("新版 Studio 信息架构与零破坏路由映射", () => {
 
     const aemeathGroups = getVisibleStudioNavGroups(aemeath);
     expect(aemeathGroups[0]?.id).toBe("character");
-    expect(aemeathGroups[0]?.items.map((i) => i.id)).toEqual(["pets", "feature:pixel-form"]);
+    expect(aemeathGroups[0]?.items.map((i) => i.id)).toEqual([
+      "pets",
+      "companion",
+      "feature:pixel-form",
+    ]);
     expect(aemeathGroups[1]?.items.map((i) => i.id)).toEqual([
       "appearance",
       "behavior",
+      "reminders",
       "llm",
       "shortcuts",
     ]);
