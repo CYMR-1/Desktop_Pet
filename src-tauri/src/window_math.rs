@@ -469,6 +469,72 @@ pub fn compute_menu_resize_position(
     )
 }
 
+/// 计算菜单面板在任意状态转换（展开、收起、同侧刷新或跨侧切换）后的窗口左上角物理位置
+///
+/// `prev_panel` 与 `next_panel` 分别为变更前、后的 `(面板所在侧, 面板物理宽度)`。
+/// 契约：**角色内容区域在屏幕上的位置保持不变**。
+/// - 两侧均为 `None`：退回底部中心锚点（与既有缩放一致）；
+/// - 单侧展开 / 收起 / 同侧刷新：沿非 `None` 侧固定角色对侧边缘；
+/// - 跨侧切换（`Left <-> Right`）：窗口总宽不变时仍按左侧净空宽度差与名义宽度变化平移 `x`，
+///   防止跨侧切换时角色横向瞬移。
+pub fn compute_menu_panel_transition_position(
+    current_x: i32,
+    current_y: i32,
+    old_size: (u32, u32),
+    new_size: (u32, u32),
+    prev_panel: (MenuPanelSide, u32),
+    next_panel: (MenuPanelSide, u32),
+) -> (i32, i32) {
+    let (prev_side, prev_width_px) = prev_panel;
+    let (next_side, next_width_px) = next_panel;
+
+    if prev_side == MenuPanelSide::None && next_side == MenuPanelSide::None {
+        return compute_anchored_resize_position(current_x, current_y, old_size, new_size);
+    }
+
+    if prev_side == next_side
+        || prev_side == MenuPanelSide::None
+        || next_side == MenuPanelSide::None
+    {
+        let anchor_side = if next_side != MenuPanelSide::None {
+            next_side
+        } else {
+            prev_side
+        };
+        return compute_menu_resize_position(
+            current_x,
+            current_y,
+            old_size,
+            new_size,
+            anchor_side,
+        );
+    }
+
+    let prev_w = i64::from(prev_width_px).min(i64::from(old_size.0));
+    let next_w = i64::from(next_width_px).min(i64::from(new_size.0));
+    let prev_left_pad = if prev_side == MenuPanelSide::Left {
+        prev_w
+    } else {
+        0
+    };
+    let next_left_pad = if next_side == MenuPanelSide::Left {
+        next_w
+    } else {
+        0
+    };
+    let prev_nominal_w = i64::from(old_size.0) - prev_w;
+    let next_nominal_w = i64::from(new_size.0) - next_w;
+    let delta_nominal_w = next_nominal_w - prev_nominal_w;
+    let delta_h = i64::from(new_size.1) - i64::from(old_size.1);
+
+    let next_x = i64::from(current_x) + prev_left_pad - next_left_pad - delta_nominal_w / 2;
+    let next_y = i64::from(current_y) - delta_h;
+    (
+        i32::try_from(next_x).unwrap_or(current_x),
+        i32::try_from(next_y).unwrap_or(current_y),
+    )
+}
+
 /// 判断夹紧结果是否真的造成位置变化（用于抑制「已贴边仍反复写坐标」的抖动）
 ///
 /// 只有当目标坐标与当前坐标的差值超过吸附容差时才认为需要移动。
@@ -510,10 +576,11 @@ pub fn visual_correction_to_work_area(visual: PhysicalBounds, work_area: Physica
 mod tests {
     use super::{
         clamp_position_to_work_area, compute_anchored_resize_position, compute_content_center_range,
-        compute_dock_snap, compute_menu_resize_position, compute_move_step, compute_walk_step,
-        compute_walk_step_by_window, detect_near_edge, is_correction_sane, is_point_in_rects,
-        should_apply_position_change, visual_correction_to_work_area, visual_rect_physical, DockSide,
-        InteractiveRect, MenuPanelSide, PhysicalBounds, EDGE_SNAP_TOLERANCE_PX,
+        compute_dock_snap, compute_menu_panel_transition_position, compute_menu_resize_position,
+        compute_move_step, compute_walk_step, compute_walk_step_by_window, detect_near_edge,
+        is_correction_sane, is_point_in_rects, should_apply_position_change,
+        visual_correction_to_work_area, visual_rect_physical, DockSide, InteractiveRect,
+        MenuPanelSide, PhysicalBounds, EDGE_SNAP_TOLERANCE_PX,
     };
 
     #[test]
@@ -577,6 +644,88 @@ mod tests {
         assert_eq!(
             compute_menu_resize_position(808, 620, expanded, normal, MenuPanelSide::Left),
             (1000, 620)
+        );
+    }
+
+    #[test]
+    fn menu_panel_transition_position_keeps_character_anchored_across_all_transitions() {
+        let normal = (260u32, 404u32);
+        let expanded = (452u32, 404u32);
+
+        // None -> Left：右边缘固定，左边缘左移 192
+        assert_eq!(
+            compute_menu_panel_transition_position(
+                1000,
+                620,
+                normal,
+                expanded,
+                (MenuPanelSide::None, 0),
+                (MenuPanelSide::Left, 192)
+            ),
+            (808, 620)
+        );
+
+        // Left -> Left（连续右键同侧重入）：零位移
+        assert_eq!(
+            compute_menu_panel_transition_position(
+                808,
+                620,
+                expanded,
+                expanded,
+                (MenuPanelSide::Left, 192),
+                (MenuPanelSide::Left, 192)
+            ),
+            (808, 620)
+        );
+
+        // Left -> None（收起）：右边缘固定，左边缘右移回 1000
+        assert_eq!(
+            compute_menu_panel_transition_position(
+                808,
+                620,
+                expanded,
+                normal,
+                (MenuPanelSide::Left, 192),
+                (MenuPanelSide::None, 0)
+            ),
+            (1000, 620)
+        );
+
+        // Left <-> Right（跨侧切换，窗口总宽不变 delta_w == 0）：按净空迁移平移 ±192 锚定角色
+        assert_eq!(
+            compute_menu_panel_transition_position(
+                808,
+                620,
+                expanded,
+                expanded,
+                (MenuPanelSide::Left, 192),
+                (MenuPanelSide::Right, 192)
+            ),
+            (1000, 620)
+        );
+        assert_eq!(
+            compute_menu_panel_transition_position(
+                1000,
+                620,
+                expanded,
+                expanded,
+                (MenuPanelSide::Right, 192),
+                (MenuPanelSide::Left, 192)
+            ),
+            (808, 620)
+        );
+
+        // None -> None：退回底部中心锚点
+        assert_eq!(
+            compute_menu_panel_transition_position(
+                1000,
+                700,
+                (260, 330),
+                (320, 440),
+                (MenuPanelSide::None, 0),
+                (MenuPanelSide::None, 0)
+            ),
+            compute_anchored_resize_position(1000, 700, (260, 330), (320, 440))
         );
     }
 

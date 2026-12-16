@@ -1,9 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
+  EMPTY_MENU_STAGE_PANEL,
   MENU_PET_GAP,
   MENU_VIEWPORT_PADDING,
+  MENU_VIEWPORT_SETTLE_TOLERANCE_PX,
+  canClearMenuStageNow,
   clampMenuPosition,
+  isSameMenuStagePanel,
+  normalizeMenuStagePanel,
   resolveMenuPosition,
+  shouldDismissMenuOnPointerDown,
   type MenuPositionInput,
 } from "./menuLayout";
 
@@ -127,5 +133,117 @@ describe("clampMenuPosition", () => {
       left: 468 - 176 - MENU_VIEWPORT_PADDING,
       top: 420 - 370 - MENU_VIEWPORT_PADDING,
     });
+  });
+});
+
+describe("shouldDismissMenuOnPointerDown 菜单关闭裁决", () => {
+  it("右侧边缘菜单已展开时，再次在宠物非透明本体右键按下不触发关闭", () => {
+    expect(
+      shouldDismissMenuOnPointerDown({
+        button: 2,
+        hasMenuElement: true,
+        isTargetInsideMenu: false,
+        isTargetInsidePet: true,
+        isPointOnPetBody: true,
+      })
+    ).toBe(false);
+  });
+
+  it("在宠物透明留白处右键按下时，立即关闭菜单", () => {
+    expect(
+      shouldDismissMenuOnPointerDown({
+        button: 2,
+        hasMenuElement: true,
+        isTargetInsideMenu: false,
+        isTargetInsidePet: true,
+        isPointOnPetBody: false,
+      })
+    ).toBe(true);
+  });
+
+  it("左键或中键按在宠物本体上时关闭菜单", () => {
+    expect(
+      shouldDismissMenuOnPointerDown({
+        button: 0,
+        hasMenuElement: true,
+        isTargetInsideMenu: false,
+        isTargetInsidePet: true,
+        isPointOnPetBody: true,
+      })
+    ).toBe(true);
+    expect(
+      shouldDismissMenuOnPointerDown({
+        button: 1,
+        hasMenuElement: true,
+        isTargetInsideMenu: false,
+        isTargetInsidePet: true,
+        isPointOnPetBody: true,
+      })
+    ).toBe(true);
+  });
+
+  it("点在菜单内部或菜单尚未挂载时不关闭", () => {
+    expect(
+      shouldDismissMenuOnPointerDown({
+        button: 0,
+        hasMenuElement: true,
+        isTargetInsideMenu: true,
+        isTargetInsidePet: false,
+        isPointOnPetBody: false,
+      })
+    ).toBe(false);
+    expect(
+      shouldDismissMenuOnPointerDown({
+        button: 2,
+        hasMenuElement: false,
+        isTargetInsideMenu: false,
+        isTargetInsidePet: false,
+        isPointOnPetBody: false,
+      })
+    ).toBe(false);
+  });
+
+  it("点在菜单与宠物之外的气泡或空白区时关闭菜单", () => {
+    expect(
+      shouldDismissMenuOnPointerDown({
+        button: 2,
+        hasMenuElement: true,
+        isTargetInsideMenu: false,
+        isTargetInsidePet: false,
+        isPointOnPetBody: false,
+      })
+    ).toBe(true);
+  });
+});
+
+describe("舞台内边距幂等与视口收缩清理边界", () => {
+  it("normalizeMenuStagePanel 与 isSameMenuStagePanel 保证连续同侧配置幂等", () => {
+    const first = normalizeMenuStagePanel("left", 260);
+    const repeat = normalizeMenuStagePanel("left", 260.004);
+    expect(first).toEqual({ side: "left", nominalWidth: 260 });
+    expect(isSameMenuStagePanel(first, repeat)).toBe(true);
+    expect(isSameMenuStagePanel(first, normalizeMenuStagePanel("right", 260))).toBe(false);
+
+    expect(normalizeMenuStagePanel("none", 260)).toBe(EMPTY_MENU_STAGE_PANEL);
+    expect(normalizeMenuStagePanel("left", 0)).toBe(EMPTY_MENU_STAGE_PANEL);
+    expect(normalizeMenuStagePanel("left", Number.NaN)).toBe(EMPTY_MENU_STAGE_PANEL);
+  });
+
+  it("canClearMenuStageNow 在 Tauri 视口尚未从 452px 缩回 260px 前拒绝过早清样式", () => {
+    const leftPanel = normalizeMenuStagePanel("left", 260);
+
+    // 后端刚 resolve、WebView2 仍停留在扩窗宽度 452px 时不可清空
+    expect(canClearMenuStageNow(leftPanel, 452, true)).toBe(false);
+    expect(canClearMenuStageNow(leftPanel, 263, true)).toBe(false);
+
+    // 视口缩回常态宽度（含 2px DPI 舍入容差）后允许立即清空
+    expect(
+      canClearMenuStageNow(leftPanel, 260 + MENU_VIEWPORT_SETTLE_TOLERANCE_PX, true)
+    ).toBe(true);
+    expect(canClearMenuStageNow(leftPanel, 260, true)).toBe(true);
+
+    // 浏览器预览模式或未展开态无需等待视口收缩
+    expect(canClearMenuStageNow(leftPanel, 452, false)).toBe(true);
+    expect(canClearMenuStageNow(EMPTY_MENU_STAGE_PANEL, 452, true)).toBe(true);
   });
 });

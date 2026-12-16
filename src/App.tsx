@@ -38,7 +38,16 @@ import {
   unionRects,
 } from "./core/overlayLayout";
 import { planFlightStep, type FlightBounds, type FlightVector } from "./core/flightController";
-import { type MenuAnchorRect, type MenuPanelSide } from "./core/menuLayout";
+import {
+  EMPTY_MENU_STAGE_PANEL,
+  canClearMenuStageNow,
+  isSameMenuStagePanel,
+  normalizeMenuStagePanel,
+  shouldDismissMenuOnPointerDown,
+  type MenuAnchorRect,
+  type MenuPanelSide,
+  type MenuStagePanelState,
+} from "./core/menuLayout";
 import {
   EMPTY_BUBBLE_MIRROR,
   type BubbleMirrorState,
@@ -269,32 +278,142 @@ export function App() {
    */
   const pendingBubbleSyncRef = useRef<Promise<void> | null>(null);
 
+  /** 当前已写入舞台 DOM 的菜单让位状态，用于幂等去重与收起时确认视口是否已缩回 */
+  const appliedMenuStageRef = useRef<{
+    stage: HTMLElement | null;
+    panel: MenuStagePanelState;
+  }>({
+    stage: null,
+    panel: EMPTY_MENU_STAGE_PANEL,
+  });
+  /** 延迟清空舞台让位内边距的监听与兜底定时器清理句柄 */
+  const pendingMenuStageClearRef = useRef<(() => void) | null>(null);
+
+  const cancelPendingMenuStageClear = useCallback(() => {
+    const cleanup = pendingMenuStageClearRef.current;
+    if (cleanup) {
+      pendingMenuStageClearRef.current = null;
+      cleanup();
+    }
+  }, []);
+
   /**
    * 把「右键菜单让位规则」写入舞台内联样式
    *
    * 内边距由视口宽度推导（`100vw - 未展开菜单时的窗口宽度`）：窗口尺寸变化时浏览器会在
    * **同一次布局**里重算内边距，因此角色在屏幕上不会出现「先位移再回弹」的抖动。
-   * 这里刻意用内联样式而非 React 状态，保证它能在窗口扩宽之前同步生效。
+   * 这里刻意用内联样式而非 React 状态，保证它能在窗口扩宽之前同步生效；
+   * 且对相同 `(side, nominalWidth)` 保持严格幂等，避免重复右键时反复抹除再重写内边距。
    */
-  const applyMenuPanelToStage = useCallback((side: MenuPanelSide, nominalWidth: number) => {
-    const stage = stageRef.current;
-    if (!stage) {
-      return;
-    }
-    stage.style.removeProperty("padding-right");
-    stage.style.removeProperty("padding-left");
-    stage.style.removeProperty("--pet-region-width");
-    if (side === "none" || nominalWidth <= 0) {
-      return;
-    }
-    stage.style.setProperty("--pet-region-width", `${nominalWidth}px`);
-    const rule = "calc(12px + max(0px, 100vw - var(--pet-region-width)))";
-    if (side === "right") {
-      stage.style.paddingRight = rule;
-    } else {
-      stage.style.paddingLeft = rule;
-    }
-  }, []);
+  const applyMenuPanelToStage = useCallback(
+    (side: MenuPanelSide, nominalWidth: number) => {
+      const stage = stageRef.current;
+      if (!stage) {
+        return;
+      }
+      const next = normalizeMenuStagePanel(side, nominalWidth);
+      if (next.side !== "none") {
+        // 新的展开或同侧刷新会话立即作废任何尚未落地的收起清理
+        cancelPendingMenuStageClear();
+      }
+      if (
+        appliedMenuStageRef.current.stage === stage &&
+        isSameMenuStagePanel(appliedMenuStageRef.current.panel, next)
+      ) {
+        return;
+      }
+      appliedMenuStageRef.current = { stage, panel: next };
+      if (next.side === "none") {
+        cancelPendingMenuStageClear();
+        stage.style.removeProperty("padding-right");
+        stage.style.removeProperty("padding-left");
+        stage.style.removeProperty("--pet-region-width");
+        return;
+      }
+      stage.style.setProperty("--pet-region-width", `${next.nominalWidth}px`);
+      const rule = "calc(12px + max(0px, 100vw - var(--pet-region-width)))";
+      if (next.side === "right") {
+        stage.style.paddingRight = rule;
+        stage.style.removeProperty("padding-left");
+      } else {
+        stage.style.paddingLeft = rule;
+        stage.style.removeProperty("padding-right");
+      }
+    },
+    [cancelPendingMenuStageClear]
+  );
+
+  /**
+   * 收起菜单后等待视口真正缩回常态宽度再移除舞台内联让位样式
+   *
+   * `setContextMenuOpen(false)` 在 Win32 侧完成扩缩后即 resolve，WebView2 视口重排往往
+   * 滞后 1~2 帧；若立即移除 `padding-left`，角色会在旧宽度下瞬间居中闪跳一帧。
+   */
+  const scheduleMenuStageClear = useCallback(
+    (session: number, allowTimeoutFallback: boolean, allowWhileMenuOpen = false) => {
+      const isCancelled = () =>
+        menuSessionRef.current !== session ||
+        (!allowWhileMenuOpen && menuOpenDesiredRef.current);
+      if (isCancelled()) {
+        return;
+      }
+      cancelPendingMenuStageClear();
+      const currentPanel = appliedMenuStageRef.current.panel;
+      if (currentPanel.side === "none") {
+        return;
+      }
+      if (canClearMenuStageNow(currentPanel, window.innerWidth, isTauriRuntime())) {
+        applyMenuPanelToStage("none", 0);
+        return;
+      }
+
+      let cleaned = false;
+      let timer: number | null = null;
+      const cleanup = () => {
+        if (cleaned) {
+          return;
+        }
+        cleaned = true;
+        window.removeEventListener("resize", handleResize);
+        if (timer !== null) {
+          window.clearTimeout(timer);
+          timer = null;
+        }
+        if (pendingMenuStageClearRef.current === cleanup) {
+          pendingMenuStageClearRef.current = null;
+        }
+      };
+
+      const handleResize = () => {
+        if (isCancelled()) {
+          cleanup();
+          return;
+        }
+        if (
+          canClearMenuStageNow(
+            appliedMenuStageRef.current.panel,
+            window.innerWidth,
+            true
+          )
+        ) {
+          cleanup();
+          applyMenuPanelToStage("none", 0);
+        }
+      };
+
+      window.addEventListener("resize", handleResize);
+      if (allowTimeoutFallback) {
+        timer = window.setTimeout(() => {
+          cleanup();
+          if (!isCancelled()) {
+            applyMenuPanelToStage("none", 0);
+          }
+        }, 160);
+      }
+      pendingMenuStageClearRef.current = cleanup;
+    },
+    [applyMenuPanelToStage, cancelPendingMenuStageClear]
+  );
 
   /** 读取角色当前可见轮廓（窗口内逻辑像素），供右键菜单紧贴角色摆放 */
   const resolvePetAnchorRect = useCallback((): MenuAnchorRect | null => {
@@ -936,6 +1055,25 @@ export function App() {
       ? petAlphaMaskRef.current
       : null;
   }, []);
+
+  /**
+   * 屏幕坐标是否落在角色实际轮廓内
+   *
+   * 统一使用 `measureLayoutBox`（与后端热区口径一致，不受 CSS transform / 视线微动影响）；
+   * 遮罩尚未就绪时不静默吞掉点击，待首帧遮罩采样完成后再按像素轮廓精细裁决。
+   */
+  const isPointOnPet = useCallback(
+    (x: number, y: number): boolean => {
+      const mask = currentAlphaMask();
+      const visual = petRef.current?.querySelector<HTMLElement>("img, video") ?? null;
+      const box = measureLayoutBox(visual);
+      if (!mask || !box) {
+        return true;
+      }
+      return isPointInPetMask(mask, box, x, y, petFlippedRef.current);
+    },
+    [currentAlphaMask]
+  );
 
   /** 收集所有可见交互元件坐标并上报 Rust 后端控制穿透 */
   const syncInteractiveRects = useCallback(() => {
@@ -1890,8 +2028,9 @@ export function App() {
         formReturnDockTimerRef.current = null;
       }
       cancelDockAlign();
+      cancelPendingMenuStageClear();
     };
-  }, [cancelDockAlign]);
+  }, [cancelDockAlign, cancelPendingMenuStageClear]);
 
   // 当切入不允许停靠的场景或将边缘行为改为 "bounce" 时清理停靠状态；
   // 仅关闭自主漫步或切换到 "random" 时保留当前停靠姿态
@@ -2445,6 +2584,7 @@ export function App() {
     stopFlying();
   }, [lockPosition, state, stopFlying]);
 
+  // Effect A：同步右键菜单开合与窗口净空尺寸（按 requestSeq 序列化会话，同侧连续右键幂等不抖动）
   useEffect(() => {
     if (!menuState.open) {
       const session = (menuSessionRef.current += 1);
@@ -2452,16 +2592,18 @@ export function App() {
       setMenuLayout(null);
       // 收起顺序很关键：先清掉菜单渲染，再让后端收缩窗口。
       // 让位内边距由视口宽度推导，窗口一缩小它就自动归零（同一次布局完成），
-      // 最后再清掉内联样式即可，全程角色不会位移。
+      // 最后等视口真正缩回常态宽度再清掉内联样式，避免多帧重排导致角色横向闪烁。
       void (async () => {
+        let collapsed = false;
         try {
           await setContextMenuOpen(false);
+          collapsed = true;
         } catch {
           // 收缩失败最多让窗口多留一块透明区域，关闭菜单本身不受影响
         }
         // 期间若已重新打开菜单或开启了更新的会话，净空归新会话所有，绝不能在这里清掉
         if (menuSessionRef.current === session && !menuOpenDesiredRef.current) {
-          applyMenuPanelToStage("none", 0);
+          scheduleMenuStageClear(session, collapsed);
         }
       })();
       return;
@@ -2469,7 +2611,6 @@ export function App() {
 
     let disposed = false;
     const session = (menuSessionRef.current += 1);
-    let unlistenBlur: () => void = () => {};
     const isStaleSession = () =>
       disposed || menuSessionRef.current !== session || !menuOpenDesiredRef.current;
 
@@ -2497,13 +2638,15 @@ export function App() {
         if (isStaleSession()) {
           // 只有当前确实不再期望打开菜单时才收窗；若新会话已重新打开，绝不能把新会话的净空缩回
           if (!menuOpenDesiredRef.current) {
+            let collapsed = false;
             try {
               await setContextMenuOpen(false);
+              collapsed = true;
             } catch {
               // 忽略：窗口大小最多多留一块透明区域
             }
             if (!menuOpenDesiredRef.current) {
-              applyMenuPanelToStage("none", 0);
+              scheduleMenuStageClear(menuSessionRef.current, collapsed);
             }
           }
           return;
@@ -2515,24 +2658,69 @@ export function App() {
         ) {
           applyMenuPanelToStage(layout.side, placement.nominalWidth);
         }
-        setMenuLayout(layout);
+        setMenuLayout((prev) =>
+          prev &&
+          prev.side === layout.side &&
+          Math.abs(prev.panelWidth - layout.panelWidth) <= 0.01
+            ? prev
+            : layout
+        );
       } catch {
         if (isStaleSession()) {
           return;
         }
         // 后端不可用时退回「按光标位置显示」的旧行为；同时把可能已展开的净空收回
-        applyMenuPanelToStage("none", 0);
         setMenuLayout({ side: "none", panelWidth: 0 });
         try {
           await setContextMenuOpen(false);
         } catch {
           // 忽略：失败时最多残留一块透明区域
         }
+        if (!isStaleSession()) {
+          scheduleMenuStageClear(session, true, true);
+        }
       }
     })();
 
+    return () => {
+      disposed = true;
+    };
+  }, [
+    applyMenuPanelToStage,
+    menuState.open,
+    menuState.requestSeq,
+    scheduleMenuStageClear,
+  ]);
+
+  // Effect B：菜单打开期间挂载全局关闭监听（仅随 menuState.open 开关，不在连续右键时重复拆装）
+  useEffect(() => {
+    if (!menuState.open) {
+      return;
+    }
+
+    let disposed = false;
+    let unlistenBlur: () => void = () => {};
+
     const handleGlobalPointerDown = (event: PointerEvent) => {
-      if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
+      const target = event.target as Node | null;
+      const menuEl = menuRef.current;
+      const petEl = petRef.current;
+      const isTargetInsideMenu = Boolean(menuEl && target && menuEl.contains(target));
+      const isTargetInsidePet = Boolean(petEl && target && petEl.contains(target));
+      const isPointOnPetBody =
+        event.button === 2 && isTargetInsidePet
+          ? isPointOnPet(event.clientX, event.clientY)
+          : false;
+
+      if (
+        shouldDismissMenuOnPointerDown({
+          button: event.button,
+          hasMenuElement: Boolean(menuEl),
+          isTargetInsideMenu,
+          isTargetInsidePet,
+          isPointOnPetBody,
+        })
+      ) {
         closeMenu();
       }
     };
@@ -2574,7 +2762,7 @@ export function App() {
       window.removeEventListener("blur", handleWindowBlur);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
-  }, [applyMenuPanelToStage, closeMenu, menuState.open, menuState.requestSeq]);
+  }, [closeMenu, isPointOnPet, menuState.open]);
 
   /** 取消尚未结算的双击（开始拖拽、打开菜单或聊天时优先响应更明确的交互） */
   const cancelPendingDoubleClick = () => {
@@ -2583,22 +2771,6 @@ export function App() {
       doubleClickSettleTimerRef.current = null;
     }
     clickSequenceRef.current = INITIAL_PET_CLICK_SEQUENCE;
-  };
-
-  /**
-   * 屏幕坐标是否落在角色实际轮廓内
-   *
-   * 统一使用 `measureLayoutBox`（与后端热区口径一致，不受 CSS transform / 视线微动影响）；
-   * 遮罩尚未就绪时不静默吞掉点击，待首帧遮罩采样完成后再按像素轮廓精细裁决。
-   */
-  const isPointOnPet = (x: number, y: number): boolean => {
-    const mask = currentAlphaMask();
-    const visual = petRef.current?.querySelector<HTMLElement>("img, video") ?? null;
-    const box = measureLayoutBox(visual);
-    if (!mask || !box) {
-      return true;
-    }
-    return isPointInPetMask(mask, box, x, y, petFlippedRef.current);
   };
 
   /**

@@ -14,9 +14,10 @@
 use tauri::{AppHandle, Manager, State, WebviewWindow};
 
 use crate::window_math::MenuPanelSide;
+use crate::window_size::apply_main_window_scale_for_menu_transition;
 use crate::{
-    apply_main_window_scale, compute_main_window_logical_size, ensure_window_label,
-    refresh_main_window_no_activate, PetWindowState, MENU_PANEL_EDGE_MARGIN, MENU_PANEL_WIDTH,
+    compute_main_window_logical_size, ensure_window_label, refresh_main_window_no_activate,
+    PetWindowState, MENU_PANEL_EDGE_MARGIN, MENU_PANEL_WIDTH,
 };
 
 /// 右键菜单展开布局（返回给前端）
@@ -78,12 +79,46 @@ fn choose_menu_panel_side(
     let room_right = work_right - nominal_right - margin_px;
     let room_left = nominal_left - work_left - margin_px;
 
+    // 面板当前已展开在左侧且左侧净空仍充足时保持左侧粘性，
+    // 防止连续右键期间因临界 1~2px 夹紧波动而翻侧横跳。
+    if prev_side == MenuPanelSide::Left && safe_prev_px > 0 && room_left >= panel_px {
+        return MenuPanelSide::Left;
+    }
+
     if room_right >= panel_px {
         MenuPanelSide::Right
     } else if room_left >= panel_px {
         MenuPanelSide::Left
     } else {
         MenuPanelSide::None
+    }
+}
+
+/// 计算打开菜单时的面板切换计划（同侧幂等复用，不重复触发缩扩）
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct MenuOpenPlan {
+    side: MenuPanelSide,
+    panel_width: f64,
+    needs_resize: bool,
+}
+
+fn plan_menu_open_transition(
+    prev_side: MenuPanelSide,
+    prev_width: f64,
+    next_side: MenuPanelSide,
+    next_width: f64,
+) -> MenuOpenPlan {
+    let normalized_next_width = if next_side == MenuPanelSide::None {
+        0.0
+    } else {
+        next_width
+    };
+    let needs_resize =
+        next_side != prev_side || (normalized_next_width - prev_width).abs() > f64::EPSILON;
+    MenuOpenPlan {
+        side: next_side,
+        panel_width: normalized_next_width,
+        needs_resize,
     }
 }
 
@@ -171,8 +206,8 @@ pub(crate) fn collapse_menu_panel(app: &AppHandle, window: &WebviewWindow) -> bo
         // `WS_EX_NOACTIVATE` 防抢焦点与游戏上方保活都会永久失效，只能重启恢复。
         guard.menu_open = false;
         guard.menu_panel_width = 0.0;
+        guard.menu_panel_side = MenuPanelSide::None;
         if prev_side == MenuPanelSide::None || prev_width <= 0.0 {
-            guard.menu_panel_side = MenuPanelSide::None;
             return false;
         }
         guard.menu_generation = guard.menu_generation.saturating_add(1);
@@ -185,22 +220,24 @@ pub(crate) fn collapse_menu_panel(app: &AppHandle, window: &WebviewWindow) -> bo
         )
     };
 
-    // 按旧面板侧把窗口收回常态尺寸（apply 内部固定对侧边缘，角色不会横向跳动）。
+    // 按旧面板侧把窗口收回常态尺寸（转换位置计算会固定对侧边缘，角色不会横向跳动）。
     // 若收起期间有并发请求重新展开了新菜单（menu_generation 已变化或 menu_open 为 true），
-    // 绝不能把新菜单的 menu_panel_side 清回 None。
-    let restored = apply_main_window_scale(window, scale, bubble_chat_open);
+    // 绝不能把新菜单的 menu_panel_side 回滚到旧侧向。
+    let restored = apply_main_window_scale_for_menu_transition(
+        window,
+        scale,
+        bubble_chat_open,
+        (panel_side, panel_width),
+        (MenuPanelSide::None, 0.0),
+    );
 
     let mut guard = match state.inner.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     };
-    if guard.menu_generation == collapse_gen && !guard.menu_open {
-        if restored {
-            guard.menu_panel_side = MenuPanelSide::None;
-        } else {
-            guard.menu_panel_side = panel_side;
-            guard.menu_panel_width = panel_width;
-        }
+    if guard.menu_generation == collapse_gen && !guard.menu_open && !restored {
+        guard.menu_panel_side = panel_side;
+        guard.menu_panel_width = panel_width;
     }
     restored
 }
@@ -261,7 +298,7 @@ pub(crate) fn set_context_menu_open(
 
     let layout = if open {
         let (side, panel_width) = resolve_menu_panel_layout(&window, prev_side, prev_width);
-        let needs_resize = side != prev_side || (panel_width - prev_width).abs() > f64::EPSILON;
+        let plan = plan_menu_open_transition(prev_side, prev_width, side, panel_width);
         let open_gen = {
             let mut guard = match state.inner.lock() {
                 Ok(guard) => guard,
@@ -269,13 +306,21 @@ pub(crate) fn set_context_menu_open(
             };
             guard.menu_generation = guard.menu_generation.saturating_add(1);
             guard.menu_open = true;
-            if needs_resize {
-                guard.menu_panel_side = side;
-                guard.menu_panel_width = panel_width;
+            if plan.needs_resize {
+                guard.menu_panel_side = plan.side;
+                guard.menu_panel_width = plan.panel_width;
             }
             guard.menu_generation
         };
-        if needs_resize && !apply_main_window_scale(&window, scale, bubble_chat_open) {
+        if plan.needs_resize
+            && !apply_main_window_scale_for_menu_transition(
+                &window,
+                scale,
+                bubble_chat_open,
+                (prev_side, prev_width),
+                (plan.side, plan.panel_width),
+            )
+        {
             let mut guard = match state.inner.lock() {
                 Ok(guard) => guard,
                 Err(poisoned) => poisoned.into_inner(),
@@ -288,8 +333,8 @@ pub(crate) fn set_context_menu_open(
             return Err("调整右键菜单窗口尺寸失败".to_string());
         }
         ContextMenuLayout {
-            side: side.as_str().to_string(),
-            panel_width,
+            side: plan.side.as_str().to_string(),
+            panel_width: plan.panel_width,
         }
     } else {
         collapse_menu_panel(&app, &window);
@@ -305,7 +350,7 @@ pub(crate) fn set_context_menu_open(
 
 #[cfg(test)]
 mod tests {
-    use super::choose_menu_panel_side;
+    use super::{choose_menu_panel_side, plan_menu_open_transition, MenuOpenPlan};
     use crate::window_math::MenuPanelSide;
 
     #[test]
@@ -325,6 +370,89 @@ mod tests {
         assert_eq!(
             choose_menu_panel_side(10, 462, 0, 600, 192, 10, MenuPanelSide::Left, 192),
             MenuPanelSide::Left
+        );
+    }
+
+    #[test]
+    fn right_edge_repeated_right_clicks_stay_sticky_left_across_dpi_and_overhang() {
+        // 1920 工作区右侧停靠/贴边（包含透明留白探出 work_right 的情况），覆盖 1.0x/1.25x/1.5x/2.0x DPI
+        for dpi in [1.0_f64, 1.25, 1.5, 2.0] {
+            let work_right = (1920.0 * dpi).round() as i64;
+            let nominal_w = (260.0 * dpi).round() as i64;
+            let panel_px = (192.0 * dpi).round() as i64;
+            let margin_px = (10.0 * dpi).round() as i64;
+            let overhang = (14.0 * dpi).round() as i64;
+
+            // 首次打开：名义窗口右侧探出 work_right 14px，右侧无空间，判定展开到 Left
+            let nominal_right = work_right + overhang;
+            let nominal_left = nominal_right - nominal_w;
+            let first = choose_menu_panel_side(
+                nominal_left,
+                nominal_right,
+                0,
+                work_right,
+                panel_px,
+                margin_px,
+                MenuPanelSide::None,
+                0,
+            );
+            assert_eq!(first, MenuPanelSide::Left);
+
+            // 展开 Left 后窗口左边界向左扩宽 panel_px：连续第二次、第三次右键必须稳定保持 Left
+            let expanded_left = nominal_left - panel_px;
+            let repeated = choose_menu_panel_side(
+                expanded_left,
+                nominal_right,
+                0,
+                work_right,
+                panel_px,
+                margin_px,
+                MenuPanelSide::Left,
+                panel_px,
+            );
+            assert_eq!(repeated, MenuPanelSide::Left);
+        }
+
+        // 临界边界粘性：已展开 Left 且左侧空间充足时，即使名义窗口被微调向内使得右侧恰好够放，
+        // 仍保持 Left 不翻侧；仅当左侧空间确实不足时才允许切到 Right。
+        assert_eq!(
+            choose_menu_panel_side(500, 952, 0, 1160, 192, 10, MenuPanelSide::Left, 192),
+            MenuPanelSide::Left
+        );
+        assert_eq!(
+            choose_menu_panel_side(0, 452, 0, 1000, 192, 10, MenuPanelSide::Left, 192),
+            MenuPanelSide::Right
+        );
+    }
+
+    #[test]
+    fn plan_menu_open_transition_skips_resize_when_side_and_width_unchanged() {
+        // 右侧边缘连续右键重入：Left(192) -> Left(192) 不触发任何窗口缩扩
+        assert_eq!(
+            plan_menu_open_transition(MenuPanelSide::Left, 192.0, MenuPanelSide::Left, 192.0),
+            MenuOpenPlan {
+                side: MenuPanelSide::Left,
+                panel_width: 192.0,
+                needs_resize: false,
+            }
+        );
+
+        // 首次展开、跨侧切换与退回 None 必须执行窗口尺寸同步
+        assert!(
+            plan_menu_open_transition(MenuPanelSide::None, 0.0, MenuPanelSide::Left, 192.0)
+                .needs_resize
+        );
+        assert!(
+            plan_menu_open_transition(MenuPanelSide::Left, 192.0, MenuPanelSide::Right, 192.0)
+                .needs_resize
+        );
+        assert_eq!(
+            plan_menu_open_transition(MenuPanelSide::Left, 192.0, MenuPanelSide::None, 192.0),
+            MenuOpenPlan {
+                side: MenuPanelSide::None,
+                panel_width: 0.0,
+                needs_resize: true,
+            }
         );
     }
 }
