@@ -1,11 +1,11 @@
 # Desktop Pet
 
-基于 **Tauri 2 + React 19 + TypeScript + Vite 8** 构建的 **Windows** 轻量级透明置顶桌面宠物应用（当前版本 **v0.19.3**）。
+基于 **Tauri 2 + React 19 + TypeScript + Vite 8** 构建的 **Windows** 轻量级透明置顶桌面宠物应用（当前版本 **v0.20.0**）。
 
 - **轻巧透明、不挡操作**：无边框置顶窗口隐藏任务栏图标，按角色实体像素实时计算命中热区，透明留白自动穿透回桌面。
 - **多角色与专属玩法**：内置 4 位角色及独立人设与台词，支持像素形态自主飞行、每日摇铃祈福与专注倒计时，并可按目录架构扩展新角色。
 - **AI 对话与授权看屏**：支持桌面气泡原地直聊与独立对话窗口，兼容 OpenAI 接口流式输出，支持按角色隔离会话历史与默认关闭的授权「查看屏幕」。
-- **游戏兼容与 Studio 工作台**：支持 `WS_EX_NOACTIVATE` 防抢焦点及全屏游戏策略；配备 Studio 7+1 设置工作台、全局快捷键、系统托盘与后台静默更新检查下载。
+- **游戏兼容与 Studio 工作台**：支持 `WS_EX_NOACTIVATE` 防抢焦点及全屏游戏策略；配备 Studio 9+1 设置工作台（含陪伴档案、轻量音效、日常提醒与系统环境联动）、全局快捷键、系统托盘与后台静默更新检查下载。
 
 ---
 
@@ -30,6 +30,7 @@
 ```text
 %APPDATA%\com.cymr.desktop-pet\
 ├── settings.json               # 应用设置、快捷键、DPAPI 加密的 API Key、按角色隔离人设与专属配置（schemaVersion = 3）
+├── companion_profile.json      # 按角色隔离的相伴档案、亲密等级、里程碑与解锁统计
 ├── chat_history\
 │   └── <petId>.json            # 按角色隔离的 AI 对话记录（每角色最多保留最近 60 条）
 └── updates\                    # 关于页手动或后台自动下载的更新安装包（下载中为 .part 临时文件）
@@ -83,9 +84,9 @@
 - **分类右键菜单与系统托盘**：桌面右键菜单在宠物左/右侧水平扩出净空（不遮挡角色，且不改变窗口高度导致上下闪烁），内含「更换角色」紧凑分类切换视图与「打开角色库...」入口；系统托盘依据 `petCatalog.json` 按作品分类生成「切换宠物」子菜单，实时同步置顶、穿透、锁位、漫步状态与托盘悬浮提示，左键点击托盘图标可快速显示 / 隐藏宠物。
 - **单实例与窗口复用**：内置单实例校验防止重复启动（再次启动会自动唤醒主窗口）；支持开机自启（无需管理员权限）、启动隐藏到托盘、记住上次位置；设置与对话窗口关闭时仅执行 `hide()` 隐藏复用，避免销毁阻塞。
 
-### 5. Studio 7+1 设置工作台与自动更新
+### 5. Studio 9+1 设置工作台与自动更新
 
-- **Studio 7+1 架构**：无边框设置窗口（默认 `960×620`，最小 `920×540`），采用自绘可拖拽 / 双击最大化标题栏；固定提供 7 个公共工作区（`角色库`、`外观与窗口`、`行为与互动`、`AI 与人设`、`快捷键`、`通用与维护`、`关于`），并在「角色库」后按当前角色动态插入专属功能区。启动时会核验前后端目录版本一致性，不一致时自动停用专属功能写入并给出提示。
+- **Studio 9+1 架构**：无边框设置窗口（默认 `960×620`，最小 `920×540`），采用自绘可拖拽 / 双击最大化标题栏；固定提供 9 个公共工作区（`角色库`、`陪伴档案`、`外观与窗口`、`行为与互动`、`提醒与联动`、`AI 与人设`、`快捷键`、`通用与维护`、`关于`），并在「陪伴档案」后按当前角色动态插入专属功能区。启动时会核验前后端目录版本一致性，不一致时自动停用专属功能写入并给出提示。
 - **主题与检索体验**：支持「跟随系统 / 深色 / 浅色」三态主题切换（`settingsTheme`）并依据当前角色主题色动态计算 WCAG 对比度令牌；左侧边栏支持折叠收起；支持 `Ctrl + K` 全局中英文关键词搜索直达设置项并高亮定位；后台采用三通道并发保存引擎与顶部浮动状态提示。
 - **角色库工具**：顶部「当前陪伴」概览条展示当前立绘与标签；工具栏支持分类横向筛选、分类首字母 `A-Z / Z-A` 排序（「其他」始终置尾）、图标展开式搜索框；各分类支持独立「隐藏 / 展开」折叠并记住状态；卡片标签支持横向滚动，悬停或聚焦卡片弹出自适应位置的完整简介浮层。
 - **关于页与自动更新**：独立「关于」页提供版本号展示、应用内「近期更新」弹窗（解析最近 6 个版本记录）、项目主页 / 更新日志 / 使用指南链接与手动「检查更新」。检测到新版后支持带进度条流式下载至 `updates/` 并一键「立即安装」或「打开目录」；开启「自动下载更新」（`autoDownloadUpdates`）后，程序启动延时 3 秒在后台静默检查并自动下载安装包（关闭开关会立即中止后台下载并清理 `.part` 文件），所有更新均**不会自动强制安装**。
@@ -172,6 +173,7 @@ Desktop_Pet/
 │   │   ├── settings/                      # Studio 设置工作台（chrome / panels / primitives / registry / store / styles / shortcutItems.ts）
 │   │   ├── ChatWindow.tsx                 # 独立 AI 对话窗口
 │   │   ├── PetContextMenu.tsx             # 宠物右键控制菜单与紧凑角色切换视图
+│   │   ├── MenuWindow.tsx                 # 独立透明置顶右键菜单弹窗入口（?window=menu）
 │   │   ├── PetGallery.tsx                 # 角色库筛选、排序、折叠、搜索与卡片悬停简介
 │   │   ├── PetSprite.tsx                  # 宠物视觉渲染、颈部锚点对位与焦点/光效层
 │   │   ├── SettingsWindow.tsx             # Studio 设置工作台外壳与主题/Ctrl+K 协调
@@ -184,7 +186,7 @@ Desktop_Pet/
 │   │   ├── bubbleMirror.ts                # 气泡聊天与对话窗增量镜像辅助
 │   │   ├── chatHistory.ts                 # 按角色隔离会话历史文件读写与跨窗口同步
 │   │   ├── edgeDocking.ts                 # 全屏幕边缘贴边概率与冷却调度
-│   │   ├── features.ts                    # Studio 7 个公共工作区与分组清单
+│   │   ├── features.ts                    # Studio 9 个公共工作区与分组清单
 │   │   ├── flightController.ts            # 像素形态自主飞行运动规划
 │   │   ├── frostBell.ts                   # 绯雪 20 签护符抽取与凝霜守望核心逻辑
 │   │   ├── menuLayout.ts                  # 右键菜单几何定位与夹紧
@@ -210,22 +212,24 @@ Desktop_Pet/
 │   │   └── *.test.ts                      # Vitest 单元测试套件（与对应模块同目录存放）
 │   ├── styles/                            # 主窗口样式（global.css）与独立对话窗口样式（chat.css）
 │   ├── App.tsx                            # 主宠物窗口组合根
-│   └── main.tsx                           # 三窗口路由（main / settings / chat）按需懒加载入口
+│   └── main.tsx                           # 四窗口路由（main / settings / chat / menu）按需懒加载入口
 ├── src-tauri/
-│   ├── capabilities/                      # Tauri 2 按窗口最小权限声明（main.json / settings.json / chat.json）
+│   ├── capabilities/                      # Tauri 2 按窗口最小权限声明（main.json / settings.json / chat.json / menu.json）
 │   ├── icons/                             # Windows 应用图标（含 icon.svg 与 icon.ico）
 │   ├── src/
 │   │   ├── about.rs                       # 更新检查、白名单流式下载与后台自动下载状态机
 │   │   ├── assets.rs                      # petasset:// 自定义协议与外置资源安全读取
 │   │   ├── catalog.rs                     # 运行期加载外置 petCatalog.json（内置兜底）
 │   │   ├── chat_history.rs                # chat_history/<petId>.json 原子持久化
+│   │   ├── companion.rs                   # companion_profile.json 陪伴档案与里程碑持久化
+│   │   ├── env_context.rs                 # Windows 原生 SMTC 播放与前景进程基名低频采样（纯内存）
 │   │   ├── game_compat.rs                 # Windows 全屏游戏检测、WS_EX_NOACTIVATE 与置顶保活
 │   │   ├── hit_test.rs                    # 后台光标命中轮询与游戏兼容轮询调度
 │   │   ├── interaction_commands.rs        # 显隐、拖拽态、置顶、穿透与截屏等交互命令
 │   │   ├── lib.rs                         # 组合根、setup 初始化、窗口鉴权与命令装配
 │   │   ├── llm.rs                         # OpenAI 兼容 SSE / JSON 对话、多模态校验与连通性测试
 │   │   ├── main.rs                        # Windows 桌面端启动入口
-│   │   ├── menu_panel.rs                  # 右键菜单水平净空扩窗与收回
+│   │   ├── menu_panel.rs                  # 独立右键菜单弹窗生命周期、屏幕定位与动作转发
 │   │   ├── motion.rs                      # 漫步步进、飞行步进、边缘靠近检测与归位
 │   │   ├── pet_features.rs                # 角色专属功能静态注册表与字段校验
 │   │   ├── position.rs                    # 物理 / 逻辑坐标换算与工作区边界夹紧
