@@ -50,6 +50,13 @@ interface PetContextMenuProps {
   frostFocusRemainingText?: string;
   onRingFrostBell?: () => void;
   onToggleFrostFocus?: () => void;
+  /** 通用单一活跃桌面倒计时状态与控制 */
+  countdownActive?: boolean;
+  countdownRemainingText?: string;
+  countdownNote?: string;
+  onStartCountdown?: (minutes: number) => void;
+  onCancelCountdown?: () => void;
+  onOpenRemindersSettings?: () => void;
   onSwitchPet: (petId: PetId) => void;
   onToggleAlwaysOnTop: () => void;
   onTogglePassthrough: () => void;
@@ -66,10 +73,11 @@ interface PetContextMenuProps {
   onClose: () => void;
 }
 
-type MenuView = "main" | "pets";
+type MenuView = "main" | "pets" | "countdown";
 
 const MENU_ESTIMATED_WIDTH = 176;
 const MENU_ESTIMATED_HEIGHT = 384;
+const COUNTDOWN_PRESET_MINUTES = [5, 15, 25] as const;
 
 /** 以当前视口尺寸调用纯定位函数（区分独立弹窗与主窗口内联降级模式） */
 function computeMenuPosition(
@@ -139,6 +147,12 @@ export const PetContextMenu = forwardRef<HTMLDivElement, PetContextMenuProps>(
       frostFocusRemainingText = "",
       onRingFrostBell,
       onToggleFrostFocus,
+      countdownActive = false,
+      countdownRemainingText = "",
+      countdownNote = "",
+      onStartCountdown,
+      onCancelCountdown,
+      onOpenRemindersSettings,
       onSwitchPet,
       onToggleAlwaysOnTop,
       onTogglePassthrough,
@@ -309,6 +323,7 @@ export const PetContextMenu = forwardRef<HTMLDivElement, PetContextMenuProps>(
       pixelForm,
       supportsFrostBell,
       frostFocusActive,
+      countdownActive,
     ]);
 
     // 布局坐标或子视图变化后立即同步穿透热区
@@ -528,6 +543,24 @@ export const PetContextMenu = forwardRef<HTMLDivElement, PetContextMenuProps>(
 
             <button
               type="button"
+              className="context-menu-item context-menu-pet-entry"
+              onClick={() => setView("countdown")}
+              role="menuitem"
+              aria-haspopup="menu"
+            >
+              <span>倒计时提醒</span>
+              <span className="context-menu-entry-right">
+                <span className="context-menu-badge">
+                  {countdownActive ? countdownRemainingText || "计时中" : "快捷"}
+                </span>
+                <span className="context-menu-arrow" aria-hidden="true">
+                  ▸
+                </span>
+              </span>
+            </button>
+
+            <button
+              type="button"
               className="context-menu-item"
               onClick={() => {
                 onOpenSettings();
@@ -564,6 +597,73 @@ export const PetContextMenu = forwardRef<HTMLDivElement, PetContextMenuProps>(
             >
               <span>退出程序</span>
             </button>
+          </>
+        ) : view === "countdown" ? (
+          <>
+            <div className="context-menu-subview-header">
+              <button
+                type="button"
+                className="context-menu-back-btn"
+                onClick={() => setView("main")}
+              >
+                ‹ 返回
+              </button>
+              <span className="context-menu-subview-title">倒计时提醒</span>
+            </div>
+
+            {countdownActive && (
+              <>
+                <button
+                  type="button"
+                  className="context-menu-item is-danger"
+                  onClick={() => {
+                    onCancelCountdown?.();
+                    onClose();
+                  }}
+                  role="menuitem"
+                >
+                  <span>停止当前倒计时</span>
+                  <span className="context-menu-badge">
+                    {countdownRemainingText || countdownNote || "停止"}
+                  </span>
+                </button>
+                <div className="context-menu-divider" />
+              </>
+            )}
+
+            {COUNTDOWN_PRESET_MINUTES.map((minutes) => (
+              <button
+                key={minutes}
+                type="button"
+                className="context-menu-item"
+                onClick={() => {
+                  onStartCountdown?.(minutes);
+                  onClose();
+                }}
+                role="menuitem"
+              >
+                <span>{minutes} 分钟倒计时</span>
+                <span className="context-menu-badge">{minutes}m</span>
+              </button>
+            ))}
+
+            <div className="context-menu-footer">
+              <div className="context-menu-divider" />
+              <button
+                type="button"
+                className="context-menu-item context-menu-library-btn"
+                onClick={() => {
+                  onOpenRemindersSettings?.();
+                  onClose();
+                }}
+                role="menuitem"
+              >
+                <span>自定义与提醒设置...</span>
+                <span className="context-menu-arrow" aria-hidden="true">
+                  ▸
+                </span>
+              </button>
+            </div>
           </>
         ) : (
           <>

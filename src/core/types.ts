@@ -19,9 +19,11 @@ export type PetRendererKind = "image" | "spritesheet" | "live2d";
 export type SettingsSection =
   | "general"
   | "pets"
+  | "companion"
   | "appearance"
   | "window"
   | "behavior"
+  | "reminders"
   | "shortcuts"
   | "llm"
   | "about"
@@ -30,11 +32,13 @@ export type SettingsSection =
 /** 新版 Studio 设置页侧边栏分组标识 */
 export type StudioNavGroupId = "character" | "workspace" | "system";
 
-/** 新版 Studio 设置页一级工作区标识（7 个公共工作区 + 动态专属功能区） */
+/** 新版 Studio 设置页一级工作区标识（9 个公共工作区 + 动态专属功能区） */
 export type StudioSectionId =
   | "pets"
+  | "companion"
   | "appearance"
   | "behavior"
+  | "reminders"
   | "llm"
   | "shortcuts"
   | "general"
@@ -555,6 +559,9 @@ export interface ContextMenuSnapshot {
   frostFocusActive: boolean;
   frostFocusMinutes: number;
   frostFocusRemainingText: string;
+  countdownActive: boolean;
+  countdownRemainingText: string;
+  countdownNote: string;
   theme: ContextMenuTheme;
 }
 
@@ -582,6 +589,9 @@ export type ContextMenuAction =
   | { type: "togglePixelFlight" }
   | { type: "ringFrostBell" }
   | { type: "toggleFrostFocus" }
+  | { type: "startCountdown"; minutes: number }
+  | { type: "cancelCountdown" }
+  | { type: "openRemindersSettings" }
   | { type: "switchPet"; petId: PetId }
   | { type: "toggleAlwaysOnTop" }
   | { type: "togglePassthrough" }
@@ -667,6 +677,106 @@ export interface ScreenCaptureResult {
   capturedAt: number;
 }
 
+/** 轻量互动音效配置 */
+export interface SoundSettings {
+  /** 全局音效总开关（默认关闭） */
+  enabled: boolean;
+  /** 总音量（0–100，兼作绯雪神铃音量上限） */
+  volume: number;
+  /** 互动动作轻音开关 */
+  interactionSounds: boolean;
+  /** 日常提醒、倒计时与里程碑提示音开关 */
+  reminderSounds: boolean;
+}
+
+/** 日常陪伴提醒与倒计时配置 */
+export interface ReminderSettings {
+  waterEnabled: boolean;
+  waterIntervalMinutes: number;
+  eyeRestEnabled: boolean;
+  eyeRestIntervalMinutes: number;
+  hourlyChimeEnabled: boolean;
+  quietHoursEnabled: boolean;
+  quietStartHour: number;
+  quietEndHour: number;
+  defaultCountdownMinutes: number;
+  defaultCountdownNote: string;
+}
+
+/** 陪伴档案配置 */
+export interface CompanionSettings {
+  /** 是否将当前角色的相伴天数与亲密阶段融入 AI 系统提示词 */
+  aiBondContextEnabled: boolean;
+}
+
+/** 单个角色的陪伴统计档案 */
+export interface PetCompanionStats {
+  activeDates: string[];
+  interactionCount: number;
+  patCount: number;
+  chatTurns: number;
+  focusCompletedCount: number;
+  totalCompanionMinutes: number;
+  lastActiveAt: number | null;
+}
+
+/** 全部角色的陪伴档案根节点 */
+export interface CompanionProfile {
+  schemaVersion: number;
+  pets: Record<PetId, PetCompanionStats>;
+}
+
+/** 陪伴档案快照 */
+export interface CompanionProfileSnapshot {
+  profile: CompanionProfile;
+  revision: number;
+}
+
+/** 陪伴事件类型 */
+export type CompanionEventKind =
+  | "touchToday"
+  | "interaction"
+  | "headPat"
+  | "chatTurn"
+  | "focusCompleted"
+  | "companionMinutes";
+
+/** 记录陪伴事件请求 */
+export interface RecordCompanionEventRequest {
+  petId: PetId;
+  event: CompanionEventKind;
+  amount?: number;
+  dateKey?: string;
+}
+
+/** 日常提醒种类 */
+export type ReminderKind = "water" | "eyeRest" | "hourly" | "countdown";
+
+/** 正在桌面气泡展示的提醒条目 */
+export interface ActiveReminderNotice {
+  id: string;
+  kind: ReminderKind;
+  title: string;
+  line: string;
+  note?: string;
+  durationMinutes?: number;
+  triggeredAt: number;
+}
+
+/** 通用单一活跃自定义倒计时运行态 */
+export interface CustomCountdownState {
+  active: boolean;
+  totalSeconds: number;
+  remainingSeconds: number;
+  note: string;
+  endAt: number | null;
+}
+
+/** 设置窗口发往主窗口的倒计时控制指令 */
+export type CountdownCommand =
+  | { action: "start"; minutes: number; note?: string }
+  | { action: "cancel" };
+
 /** 对外脱敏后的大模型对话配置（绝不包含明文 apiKey） */
 export interface PublicLlmSettings {
   enabled: boolean;
@@ -712,6 +822,9 @@ export interface AppSettings {
   /** 空闲多少秒后主动搭话一次（0 表示关闭，默认关闭以免打扰） */
   proactiveChatSeconds: number;
   shortcuts: ShortcutSettings;
+  sound: SoundSettings;
+  reminders: ReminderSettings;
+  companion: CompanionSettings;
   llm: PublicLlmSettings;
   /**
    * 当前角色专属功能的生效设置：`featureId → 字段表`
@@ -761,6 +874,9 @@ export interface AppSettingsPatch {
   edgeBehavior?: EdgeBehavior;
   proactiveChatSeconds?: number;
   shortcuts?: ShortcutSettings;
+  sound?: Partial<SoundSettings>;
+  reminders?: Partial<ReminderSettings>;
+  companion?: Partial<CompanionSettings>;
 }
 
 /** 大模型配置独立保存载荷 */
@@ -835,6 +951,27 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
       ringFrostBell: "Alt+Shift+B",
       toggleFrostFocus: "Alt+Shift+G",
     },
+  },
+  sound: {
+    enabled: false,
+    volume: 45,
+    interactionSounds: true,
+    reminderSounds: true,
+  },
+  reminders: {
+    waterEnabled: false,
+    waterIntervalMinutes: 60,
+    eyeRestEnabled: false,
+    eyeRestIntervalMinutes: 45,
+    hourlyChimeEnabled: false,
+    quietHoursEnabled: true,
+    quietStartHour: 23,
+    quietEndHour: 8,
+    defaultCountdownMinutes: 15,
+    defaultCountdownNote: "",
+  },
+  companion: {
+    aiBondContextEnabled: false,
   },
   llm: {
     enabled: false,

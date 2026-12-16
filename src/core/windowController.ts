@@ -23,10 +23,15 @@ import {
   type ChatMessage,
   type ChatReplyBubbleEvent,
   type ChatRequestMessage,
+  type CompanionProfile,
+  type CompanionProfileSnapshot,
+  type CompanionSettings,
   type ContextMenuAction,
   type ContextMenuPopupState,
   type ContextMenuSnapshot,
+  type CountdownCommand,
   type CursorLookEvent,
+  type CustomCountdownState,
   type DockSnapOutcome,
   type FrostBellCommandAction,
   type FrostBellRuntimeState,
@@ -42,11 +47,14 @@ import {
   type PixelFormCommandAction,
   type PixelFormRuntimeState,
   type PublicLlmSettings,
+  type RecordCompanionEventRequest,
+  type ReminderSettings,
   type ScreenCaptureResult,
   type SettingsPayload,
   type SettingsSection,
   type ShortcutActionId,
   type ShortcutStatusItem,
+  type SoundSettings,
   type ViewportSize,
   type WalkStepResult,
 } from "./types";
@@ -149,6 +157,74 @@ function sanitizePreviewShortcutBindings(
       typeof rawBindings?.toggleFrostFocus === "string"
         ? rawBindings.toggleFrostFocus
         : defaults.toggleFrostFocus,
+  };
+}
+
+function clampPreviewInt(value: unknown, min: number, max: number, fallback: number): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return fallback;
+  }
+  return Math.min(max, Math.max(min, Math.round(value)));
+}
+
+function sanitizePreviewSoundSettings(
+  rawSound: Partial<SoundSettings> | undefined
+): SoundSettings {
+  const defaults = DEFAULT_APP_SETTINGS.sound;
+  return {
+    enabled: Boolean(rawSound?.enabled ?? defaults.enabled),
+    volume: clampPreviewInt(rawSound?.volume, 0, 100, defaults.volume),
+    interactionSounds: Boolean(rawSound?.interactionSounds ?? defaults.interactionSounds),
+    reminderSounds: Boolean(rawSound?.reminderSounds ?? defaults.reminderSounds),
+  };
+}
+
+function sanitizePreviewReminderSettings(
+  rawReminders: Partial<ReminderSettings> | undefined
+): ReminderSettings {
+  const defaults = DEFAULT_APP_SETTINGS.reminders;
+  return {
+    waterEnabled: Boolean(rawReminders?.waterEnabled ?? defaults.waterEnabled),
+    waterIntervalMinutes: clampPreviewInt(
+      rawReminders?.waterIntervalMinutes,
+      15,
+      240,
+      defaults.waterIntervalMinutes
+    ),
+    eyeRestEnabled: Boolean(rawReminders?.eyeRestEnabled ?? defaults.eyeRestEnabled),
+    eyeRestIntervalMinutes: clampPreviewInt(
+      rawReminders?.eyeRestIntervalMinutes,
+      15,
+      180,
+      defaults.eyeRestIntervalMinutes
+    ),
+    hourlyChimeEnabled: Boolean(
+      rawReminders?.hourlyChimeEnabled ?? defaults.hourlyChimeEnabled
+    ),
+    quietHoursEnabled: Boolean(rawReminders?.quietHoursEnabled ?? defaults.quietHoursEnabled),
+    quietStartHour: clampPreviewInt(rawReminders?.quietStartHour, 0, 23, defaults.quietStartHour),
+    quietEndHour: clampPreviewInt(rawReminders?.quietEndHour, 0, 23, defaults.quietEndHour),
+    defaultCountdownMinutes: clampPreviewInt(
+      rawReminders?.defaultCountdownMinutes,
+      1,
+      180,
+      defaults.defaultCountdownMinutes
+    ),
+    defaultCountdownNote:
+      typeof rawReminders?.defaultCountdownNote === "string"
+        ? rawReminders.defaultCountdownNote.trim().slice(0, 40)
+        : defaults.defaultCountdownNote,
+  };
+}
+
+function sanitizePreviewCompanionSettings(
+  rawCompanion: Partial<CompanionSettings> | undefined
+): CompanionSettings {
+  const defaults = DEFAULT_APP_SETTINGS.companion;
+  return {
+    aiBondContextEnabled: Boolean(
+      rawCompanion?.aiBondContextEnabled ?? defaults.aiBondContextEnabled
+    ),
   };
 }
 
@@ -296,6 +372,9 @@ function readLocalPreviewSettings(): AppSettings {
         ...(parsed.shortcuts ?? {}),
         bindings: sanitizePreviewShortcutBindings(parsed.shortcuts?.bindings),
       },
+      sound: sanitizePreviewSoundSettings(parsed.sound),
+      reminders: sanitizePreviewReminderSettings(parsed.reminders),
+      companion: sanitizePreviewCompanionSettings(parsed.companion),
       llm: {
         ...sanitizedLlm,
         systemPrompt: projectPreviewSystemPrompt(byPetPrompts, resolvedPetId),
@@ -327,6 +406,9 @@ function persistPreviewSettings(
       ),
       gameCompatMode: Boolean(settings.gameCompatMode),
       gameCompatBehavior: sanitizePreviewGameCompatBehavior(settings.gameCompatBehavior),
+      sound: sanitizePreviewSoundSettings(settings.sound),
+      reminders: sanitizePreviewReminderSettings(settings.reminders),
+      companion: sanitizePreviewCompanionSettings(settings.companion),
       llm: {
         ...sanitizePreviewLlmSettings(settings.llm),
         systemPrompt: projectPreviewSystemPrompt(byPetPrompts, resolvedPetId),
@@ -1317,6 +1399,15 @@ export async function patchSettings(patch: AppSettingsPatch): Promise<AppSetting
             bindings: sanitizePreviewShortcutBindings(patch.shortcuts.bindings),
           }
         : current.shortcuts,
+      sound: patch.sound
+        ? sanitizePreviewSoundSettings({ ...current.sound, ...patch.sound })
+        : current.sound,
+      reminders: patch.reminders
+        ? sanitizePreviewReminderSettings({ ...current.reminders, ...patch.reminders })
+        : current.reminders,
+      companion: patch.companion
+        ? sanitizePreviewCompanionSettings({ ...current.companion, ...patch.companion })
+        : current.companion,
       revision: current.revision + 1,
     };
     persistPreviewSettings(next, byPetFeatures, byPetPrompts);
@@ -1897,6 +1988,258 @@ export async function subscribeFrostBellStateRequest(
     return () => {};
   }
   return safeListen("pet:frost-bell-state-request", () => {
+    onRequest();
+  });
+}
+
+const PREVIEW_COMPANION_STORAGE_KEY = "desktop-pet.preview-companion-profile";
+let previewCompanionRevision = 0;
+const previewCompanionListeners = new Set<(snapshot: CompanionProfileSnapshot) => void>();
+
+function readPreviewCompanionProfile(): CompanionProfile {
+  const empty: CompanionProfile = { schemaVersion: 1, pets: {} };
+  if (typeof window === "undefined") {
+    return empty;
+  }
+  try {
+    const raw = window.localStorage.getItem(PREVIEW_COMPANION_STORAGE_KEY);
+    if (!raw) {
+      return empty;
+    }
+    const parsed = JSON.parse(raw) as Partial<CompanionProfile>;
+    if (!parsed || typeof parsed.pets !== "object" || parsed.pets === null) {
+      return empty;
+    }
+    return {
+      schemaVersion: typeof parsed.schemaVersion === "number" ? parsed.schemaVersion : 1,
+      pets: { ...parsed.pets },
+    };
+  } catch {
+    return empty;
+  }
+}
+
+function writePreviewCompanionProfile(profile: CompanionProfile): CompanionProfileSnapshot {
+  previewCompanionRevision += 1;
+  if (typeof window !== "undefined") {
+    try {
+      window.localStorage.setItem(PREVIEW_COMPANION_STORAGE_KEY, JSON.stringify(profile));
+    } catch {
+      // 忽略浏览器预览存储受限异常
+    }
+  }
+  const snapshot: CompanionProfileSnapshot = {
+    profile,
+    revision: previewCompanionRevision,
+  };
+  for (const listener of [...previewCompanionListeners]) {
+    listener(snapshot);
+  }
+  return snapshot;
+}
+
+function resolvePreviewLocalDateKey(): string {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(
+    now.getDate()
+  ).padStart(2, "0")}`;
+}
+
+/** 读取全部角色的陪伴档案快照 */
+export async function getCompanionProfile(): Promise<CompanionProfileSnapshot> {
+  if (!isTauriRuntime()) {
+    return {
+      profile: readPreviewCompanionProfile(),
+      revision: previewCompanionRevision,
+    };
+  }
+  return invoke<CompanionProfileSnapshot>("get_companion_profile");
+}
+
+/** 记录一条角色陪伴事件并返回最新陪伴档案快照 */
+export async function recordCompanionEvent(
+  request: RecordCompanionEventRequest
+): Promise<CompanionProfileSnapshot> {
+  if (!isTauriRuntime()) {
+    const profile = readPreviewCompanionProfile();
+    const targetPetId = resolvePetId(request.petId);
+    const prev = profile.pets[targetPetId] ?? {
+      activeDates: [],
+      interactionCount: 0,
+      patCount: 0,
+      chatTurns: 0,
+      focusCompletedCount: 0,
+      totalCompanionMinutes: 0,
+      lastActiveAt: null,
+    };
+    const dateKey = request.dateKey ?? resolvePreviewLocalDateKey();
+    const activeDates = prev.activeDates.includes(dateKey)
+      ? [...prev.activeDates]
+      : [...prev.activeDates, dateKey].sort();
+    const nextStats = {
+      ...prev,
+      activeDates,
+      lastActiveAt: Date.now(),
+    };
+    if (request.event === "interaction") {
+      nextStats.interactionCount += Math.min(50, Math.max(1, Math.round(request.amount ?? 1)));
+    } else if (request.event === "headPat") {
+      nextStats.patCount += 1;
+    } else if (request.event === "chatTurn") {
+      nextStats.chatTurns += 1;
+    } else if (request.event === "focusCompleted") {
+      nextStats.focusCompletedCount += 1;
+    } else if (request.event === "companionMinutes") {
+      nextStats.totalCompanionMinutes += Math.min(
+        60,
+        Math.max(1, Math.round(request.amount ?? 1))
+      );
+    }
+    return writePreviewCompanionProfile({
+      ...profile,
+      pets: {
+        ...profile.pets,
+        [targetPetId]: nextStats,
+      },
+    });
+  }
+  return invoke<CompanionProfileSnapshot>("record_companion_event", { request });
+}
+
+/** 清空指定角色或全部角色的陪伴档案（独立于恢复默认设置） */
+export async function resetCompanionProfile(
+  petId?: PetId | null
+): Promise<CompanionProfileSnapshot> {
+  if (!isTauriRuntime()) {
+    const profile = readPreviewCompanionProfile();
+    if (petId && petId.trim().length > 0) {
+      const nextPets = { ...profile.pets };
+      delete nextPets[petId];
+      return writePreviewCompanionProfile({
+        ...profile,
+        pets: nextPets,
+      });
+    }
+    return writePreviewCompanionProfile({
+      schemaVersion: 1,
+      pets: {},
+    });
+  }
+  return invoke<CompanionProfileSnapshot>("reset_companion_profile", {
+    petId: petId ?? null,
+  });
+}
+
+/** 订阅跨窗口陪伴档案更新事件 */
+export async function subscribeCompanionProfileChanged(
+  onChange: (snapshot: CompanionProfileSnapshot) => void
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    previewCompanionListeners.add(onChange);
+    return () => {
+      previewCompanionListeners.delete(onChange);
+    };
+  }
+  return safeListen<CompanionProfileSnapshot>("pet:companion-profile-changed", (event) => {
+    onChange(event.payload);
+  });
+}
+
+const previewCountdownCmdListeners = new Set<(command: CountdownCommand) => void>();
+const previewCountdownStateListeners = new Set<(state: CustomCountdownState) => void>();
+const previewCountdownReqListeners = new Set<() => void>();
+
+/** 向主窗口发送通用桌面倒计时控制指令（设置窗口调用） */
+export async function emitCountdownCommand(command: CountdownCommand): Promise<boolean> {
+  if (!isTauriRuntime()) {
+    for (const listener of [...previewCountdownCmdListeners]) {
+      listener(command);
+    }
+    return true;
+  }
+  try {
+    await emitTo("main", "pet:countdown-command", command);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 订阅来自设置窗口的通用桌面倒计时控制指令（主窗口调用） */
+export async function subscribeCountdownCommand(
+  onCommand: (command: CountdownCommand) => void
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    previewCountdownCmdListeners.add(onCommand);
+    return () => {
+      previewCountdownCmdListeners.delete(onCommand);
+    };
+  }
+  return safeListen<CountdownCommand>("pet:countdown-command", (event) => {
+    if (event.payload && (event.payload.action === "start" || event.payload.action === "cancel")) {
+      onCommand(event.payload);
+    }
+  });
+}
+
+/** 广播主窗口当前通用桌面倒计时运行态（主窗口调用） */
+export async function emitCountdownState(state: CustomCountdownState): Promise<void> {
+  if (!isTauriRuntime()) {
+    for (const listener of [...previewCountdownStateListeners]) {
+      listener(state);
+    }
+    return;
+  }
+  try {
+    await emit("pet:countdown-state", state);
+  } catch {
+    // 同步失败不影响主窗口计时运行
+  }
+}
+
+/** 订阅通用桌面倒计时实时状态（设置窗口调用） */
+export async function subscribeCountdownState(
+  onState: (state: CustomCountdownState) => void
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    previewCountdownStateListeners.add(onState);
+    return () => {
+      previewCountdownStateListeners.delete(onState);
+    };
+  }
+  return safeListen<CustomCountdownState>("pet:countdown-state", (event) => {
+    if (event.payload && typeof event.payload.active === "boolean") {
+      onState(event.payload);
+    }
+  });
+}
+
+/** 请求主窗口立即上报一次当前倒计时运行态 */
+export async function requestCountdownState(): Promise<void> {
+  if (!isTauriRuntime()) {
+    for (const listener of [...previewCountdownReqListeners]) {
+      listener();
+    }
+    return;
+  }
+  try {
+    await emitTo("main", "pet:countdown-state-request", null);
+  } catch {
+    // 忽略主窗口未就绪异常
+  }
+}
+
+/** 订阅设置窗口发出的倒计时状态查询请求 */
+export async function subscribeCountdownStateRequest(
+  onRequest: () => void
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    previewCountdownReqListeners.add(onRequest);
+    return () => {
+      previewCountdownReqListeners.delete(onRequest);
+    };
+  }
+  return safeListen("pet:countdown-state-request", () => {
     onRequest();
   });
 }

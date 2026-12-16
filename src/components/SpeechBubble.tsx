@@ -1,8 +1,13 @@
 import { forwardRef, useEffect, useRef, type KeyboardEvent } from "react";
+import type { ActiveReminderNotice } from "../core/types";
 
 interface SpeechBubbleProps {
   text: string | null;
   onDismiss?: () => void;
+  /** 正在桌面展示的陪伴提醒条目 */
+  reminderNotice?: ActiveReminderNotice | null;
+  onAcknowledgeReminder?: () => void;
+  onSnoozeReminder?: () => void;
   chatOpen: boolean;
   petName: string;
   llmConfigured: boolean;
@@ -33,6 +38,9 @@ export const SpeechBubble = forwardRef<HTMLDivElement, SpeechBubbleProps>(
     {
       text,
       onDismiss,
+      reminderNotice = null,
+      onAcknowledgeReminder,
+      onSnoozeReminder,
       chatOpen,
       petName,
       llmConfigured,
@@ -103,6 +111,51 @@ export const SpeechBubble = forwardRef<HTMLDivElement, SpeechBubbleProps>(
             >
               💬
             </button>
+          </div>
+        );
+      }
+
+      if (reminderNotice) {
+        return (
+          <div
+            ref={ref}
+            className="speech-bubble is-reminder"
+            role="status"
+            aria-live="polite"
+            onPointerDown={(event) => event.stopPropagation()}
+          >
+            <div className="speech-bubble-reminder-body">
+              <div className="speech-bubble-reminder-header">
+                <span className="speech-bubble-reminder-badge">
+                  {reminderNotice.title}
+                </span>
+              </div>
+              <span className="speech-bubble-text">{reminderNotice.line}</span>
+              <div className="speech-bubble-reminder-actions">
+                <button
+                  type="button"
+                  className="speech-bubble-pill-btn is-accent"
+                  onPointerDown={(event) => event.stopPropagation()}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onAcknowledgeReminder?.();
+                  }}
+                >
+                  知道了
+                </button>
+                <button
+                  type="button"
+                  className="speech-bubble-pill-btn"
+                  onPointerDown={(event) => event.stopPropagation()}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onSnoozeReminder?.();
+                  }}
+                >
+                  延后 5 分钟
+                </button>
+              </div>
+            </div>
           </div>
         );
       }

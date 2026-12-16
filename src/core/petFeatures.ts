@@ -355,7 +355,7 @@ export function getVisibleSettingsNavItems(
 }
 
 /**
- * 新版 Studio 设置窗口当前角色可见的导航项（7 个工作区 + 动态专属功能紧跟角色库后）
+ * 新版 Studio 设置窗口当前角色可见的导航项（9 个工作区 + 动态专属功能紧跟陪伴档案后）
  */
 export function getVisibleStudioNavItems(
   profile: PetProfile,
@@ -370,15 +370,19 @@ export function getVisibleStudioNavItems(
     })
   );
 
-  const petsIndex = STUDIO_NAV_ITEMS.findIndex((item) => item.id === "pets");
-  if (petsIndex < 0) {
+  const companionIndex = STUDIO_NAV_ITEMS.findIndex((item) => item.id === "companion");
+  const insertAfterIndex =
+    companionIndex >= 0
+      ? companionIndex
+      : STUDIO_NAV_ITEMS.findIndex((item) => item.id === "pets");
+  if (insertAfterIndex < 0) {
     return [...featureItems, ...STUDIO_NAV_ITEMS];
   }
 
   return [
-    ...STUDIO_NAV_ITEMS.slice(0, petsIndex + 1),
+    ...STUDIO_NAV_ITEMS.slice(0, insertAfterIndex + 1),
     ...featureItems,
-    ...STUDIO_NAV_ITEMS.slice(petsIndex + 1),
+    ...STUDIO_NAV_ITEMS.slice(insertAfterIndex + 1),
   ];
 }
 

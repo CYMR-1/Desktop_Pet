@@ -18,7 +18,7 @@ export function MenuWindow() {
   const [menuState, setMenuState] = useState<ContextMenuPopupState | null>(null);
   const [viewport, setViewport] = useState<{ width: number; height: number }>(() => ({
     width: typeof window !== "undefined" ? window.innerWidth : 216,
-    height: typeof window !== "undefined" ? window.innerHeight : 496,
+    height: typeof window !== "undefined" ? window.innerHeight : 532,
   }));
 
   useEffect(() => {
@@ -142,6 +142,12 @@ export function MenuWindow() {
         frostFocusRemainingText={snapshot.frostFocusRemainingText}
         onRingFrostBell={() => emitAction({ type: "ringFrostBell" })}
         onToggleFrostFocus={() => emitAction({ type: "toggleFrostFocus" })}
+        countdownActive={snapshot.countdownActive}
+        countdownRemainingText={snapshot.countdownRemainingText}
+        countdownNote={snapshot.countdownNote}
+        onStartCountdown={(minutes) => emitAction({ type: "startCountdown", minutes })}
+        onCancelCountdown={() => emitAction({ type: "cancelCountdown" })}
+        onOpenRemindersSettings={() => emitAction({ type: "openRemindersSettings" })}
         onSwitchPet={(petId) => emitAction({ type: "switchPet", petId })}
         onToggleAlwaysOnTop={() => emitAction({ type: "toggleAlwaysOnTop" })}
         onTogglePassthrough={() => emitAction({ type: "togglePassthrough" })}

@@ -2,6 +2,7 @@ pub mod about;
 pub mod assets;
 pub mod catalog;
 pub mod chat_history;
+pub mod companion;
 pub mod game_compat;
 pub mod llm;
 pub mod pet_features;
@@ -342,8 +343,8 @@ pub(crate) fn ensure_window_label(
 pub fn normalize_settings_section(section: Option<&str>) -> Option<String> {
     let trimmed = section?.trim();
     match trimmed {
-        "general" | "pets" | "appearance" | "window" | "behavior" | "shortcuts" | "llm"
-        | "about" => return Some(trimmed.to_string()),
+        "general" | "pets" | "companion" | "appearance" | "window" | "behavior" | "reminders"
+        | "shortcuts" | "llm" | "about" => return Some(trimmed.to_string()),
         _ => {}
     }
 
@@ -599,6 +600,9 @@ pub fn run() {
             // 优先初始化外置宠物目录，确保后续默认配置与人设读取使用外置目录数据
             catalog::init_catalog_from_app(app.handle());
 
+            let initial_companion_profile = companion::load_companion_profile_from_disk(app.handle());
+            app.manage(companion::CompanionState::new(initial_companion_profile));
+
             let loaded_settings = load_settings_from_disk(app.handle());
             let mut initial_settings = loaded_settings.settings;
             if let Ok(autostart_enabled) = app.autolaunch().is_enabled() {
@@ -741,6 +745,9 @@ pub fn run() {
             chat_history::clear_chat_history,
             chat_history::append_chat_messages,
             chat_history::migrate_chat_history,
+            companion::get_companion_profile,
+            companion::record_companion_event,
+            companion::reset_companion_profile,
             shortcuts::get_shortcut_statuses,
             shortcuts::set_shortcuts_paused,
             window_lifecycle::exit_app,
@@ -792,6 +799,10 @@ mod tests {
             Some("pets".to_string())
         );
         assert_eq!(
+            normalize_settings_section(Some("companion")),
+            Some("companion".to_string())
+        );
+        assert_eq!(
             normalize_settings_section(Some("appearance")),
             Some("appearance".to_string())
         );
@@ -802,6 +813,10 @@ mod tests {
         assert_eq!(
             normalize_settings_section(Some("behavior")),
             Some("behavior".to_string())
+        );
+        assert_eq!(
+            normalize_settings_section(Some("reminders")),
+            Some("reminders".to_string())
         );
         assert_eq!(
             normalize_settings_section(Some("shortcuts")),

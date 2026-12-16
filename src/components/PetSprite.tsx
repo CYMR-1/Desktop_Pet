@@ -34,6 +34,9 @@ interface PetSpriteProps {
   frostFocusActive?: boolean;
   /** 绯雪专属「铃音祈福」：倒计时胶囊文本（如 24:59） */
   frostFocusCountdownText?: string | null;
+  /** 通用单一活跃桌面倒计时状态与文本（与凝霜守望互斥共用底部胶囊位） */
+  customCountdownActive?: boolean;
+  customCountdownText?: string | null;
   /** 单次播放片段自然播完后回调，由状态机推进下一步 */
   onSingleShotEnd?: () => void;
   /** 视频 / 图片加载或解码失败，由状态机兜底回到安全形态 */
@@ -236,6 +239,8 @@ export const PetSprite = forwardRef<HTMLDivElement, PetSpriteProps>(
       frostAuraActive = false,
       frostFocusActive = false,
       frostFocusCountdownText = null,
+      customCountdownActive = false,
+      customCountdownText = null,
       onSingleShotEnd,
       onMediaError,
       onPointerDown,
@@ -297,11 +302,19 @@ export const PetSprite = forwardRef<HTMLDivElement, PetSpriteProps>(
       >
         {renderPetVisual(asset, profile, flipped, mediaCallbacks)}
         {frostAuraActive && renderFrostBellEffects(state === "bell")}
-        {frostFocusActive && frostFocusCountdownText && (
+        {frostFocusActive && frostFocusCountdownText ? (
           <div className="pet-frost-focus-pill" aria-hidden="true">
             <span className="pet-frost-focus-dot" />
             <span>{frostFocusCountdownText}</span>
           </div>
+        ) : (
+          customCountdownActive &&
+          customCountdownText && (
+            <div className="pet-frost-focus-pill is-reminder" aria-hidden="true">
+              <span className="pet-frost-focus-dot" />
+              <span>{customCountdownText}</span>
+            </div>
+          )
         )}
         {state === "pat" && renderHeadPatEffects()}
       </div>

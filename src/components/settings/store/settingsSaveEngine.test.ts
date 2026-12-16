@@ -399,6 +399,50 @@ describe("SettingsSaveEngine 并发设置会话与三通道保存引擎", () => 
 
     engine.dispose();
   });
+
+  it("7) 连续防抖合并 sound、reminders 与 companion 局部补丁时不丢失同组字段", async () => {
+    const initial = makeSettings({ revision: 1 });
+    const env = createMockEnv(initial);
+    const engine = new SettingsSaveEngine(env.transport, { debounceMs: 120 });
+    await engine.initialize();
+
+    engine.patchDebounced({ sound: { enabled: true } });
+    engine.patchDebounced({ sound: { volume: 72 } });
+    engine.patchDebounced({ reminders: { waterEnabled: true } });
+    engine.patchDebounced({ reminders: { waterIntervalMinutes: 90 } });
+    engine.patchDebounced({ companion: { aiBondContextEnabled: true } });
+
+    const view = engine.getState().settings;
+    expect(view.sound).toEqual({
+      enabled: true,
+      volume: 72,
+      interactionSounds: true,
+      reminderSounds: true,
+    });
+    expect(view.reminders.waterEnabled).toBe(true);
+    expect(view.reminders.waterIntervalMinutes).toBe(90);
+    expect(view.reminders.quietHoursEnabled).toBe(true);
+    expect(view.companion.aiBondContextEnabled).toBe(true);
+
+    vi.advanceTimersByTime(120);
+    expect(env.patchDeferreds).toHaveLength(1);
+    expect(env.patchDeferreds[0].patch).toEqual({
+      sound: { enabled: true, volume: 72 },
+      reminders: { waterEnabled: true, waterIntervalMinutes: 90 },
+      companion: { aiBondContextEnabled: true },
+    });
+
+    env.patchDeferreds[0].deferred.resolve(
+      makeSettings({
+        revision: 2,
+        sound: view.sound,
+        reminders: view.reminders,
+        companion: view.companion,
+      })
+    );
+    await flushMicrotasks();
+    engine.dispose();
+  });
 });
 
 describe("ShortcutPauseCoordinator 串行暂停恢复与状态匹配", () => {

@@ -28,8 +28,8 @@ pub(crate) const MENU_WINDOW_SHADOW_PAD: f64 = 12.0;
 /// 独立菜单窗口逻辑宽度（足够容纳切换角色子视图 192px 卡片与两侧 12px 阴影边距）
 pub(crate) const MENU_WINDOW_LOGICAL_WIDTH: f64 =
     MENU_PANEL_WIDTH + MENU_WINDOW_SHADOW_PAD * 2.0;
-/// 独立菜单窗口逻辑高度（覆盖含角色专属功能在内的完整主菜单及上下阴影边距）
-pub(crate) const MENU_WINDOW_LOGICAL_HEIGHT: f64 = 496.0;
+/// 独立菜单窗口逻辑高度（覆盖含角色专属功能与倒计时入口在内的完整主菜单及上下阴影边距）
+pub(crate) const MENU_WINDOW_LOGICAL_HEIGHT: f64 = 532.0;
 /// 菜单卡片与角色可见轮廓之间的水平间距（逻辑像素）
 pub(crate) const MENU_PET_GAP: f64 = 6.0;
 /// 判断显示器某一侧是否够放菜单卡片时的安全边距（逻辑像素）
@@ -64,6 +64,12 @@ pub struct ContextMenuSnapshot {
     pub frost_focus_active: bool,
     pub frost_focus_minutes: u32,
     pub frost_focus_remaining_text: String,
+    #[serde(default)]
+    pub countdown_active: bool,
+    #[serde(default)]
+    pub countdown_remaining_text: String,
+    #[serde(default)]
+    pub countdown_note: String,
     pub theme: ContextMenuTheme,
 }
 
@@ -97,6 +103,11 @@ pub enum ContextMenuAction {
     TogglePixelFlight,
     RingFrostBell,
     ToggleFrostFocus,
+    StartCountdown {
+        minutes: u32,
+    },
+    CancelCountdown,
+    OpenRemindersSettings,
     SwitchPet {
         #[serde(rename = "petId")]
         pet_id: String,
@@ -611,6 +622,19 @@ pub(crate) fn get_context_menu_state(
     Ok(guard.menu_state_snapshot.clone())
 }
 
+/// 校验独立菜单发回主窗口的动作载荷合法性
+fn validate_context_menu_action(action: &ContextMenuAction) -> Result<(), String> {
+    match action {
+        ContextMenuAction::SwitchPet { ref pet_id } if !catalog::is_valid_pet_id(pet_id) => {
+            Err(format!("未知角色 \"{pet_id}\""))
+        }
+        ContextMenuAction::StartCountdown { minutes } if !(1..=180).contains(minutes) => {
+            Err(format!("倒计时时长必须在 1 至 180 分钟之间（收到 {minutes}）"))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// 将独立菜单窗口的用户操作转发回主窗口执行
 #[tauri::command]
 pub(crate) fn dispatch_context_menu_action(
@@ -619,11 +643,7 @@ pub(crate) fn dispatch_context_menu_action(
     app: AppHandle,
 ) -> Result<(), String> {
     ensure_window_label(&window, &["menu"])?;
-    if let ContextMenuAction::SwitchPet { ref pet_id } = action {
-        if !catalog::is_valid_pet_id(pet_id) {
-            return Err(format!("未知角色 \"{pet_id}\""));
-        }
-    }
+    validate_context_menu_action(&action)?;
     let _ = app.emit_to("main", "pet:menu-action", action);
     Ok(())
 }
@@ -792,5 +812,23 @@ mod tests {
         );
         assert_eq!(placed.bounds.height, short_work.height);
         assert_eq!(placed.bounds.y, short_work.y);
+    }
+
+    #[test]
+    fn validate_context_menu_action_checks_countdown_range_and_pet_id() {
+        use super::{validate_context_menu_action, ContextMenuAction};
+
+        assert!(validate_context_menu_action(&ContextMenuAction::StartCountdown { minutes: 1 }).is_ok());
+        assert!(validate_context_menu_action(&ContextMenuAction::StartCountdown { minutes: 180 }).is_ok());
+        assert!(validate_context_menu_action(&ContextMenuAction::StartCountdown { minutes: 0 }).is_err());
+        assert!(validate_context_menu_action(&ContextMenuAction::StartCountdown { minutes: 181 }).is_err());
+        assert!(validate_context_menu_action(&ContextMenuAction::CancelCountdown).is_ok());
+        assert!(validate_context_menu_action(&ContextMenuAction::OpenRemindersSettings).is_ok());
+        assert!(
+            validate_context_menu_action(&ContextMenuAction::SwitchPet {
+                pet_id: "unknown-pet".to_string()
+            })
+            .is_err()
+        );
     }
 }

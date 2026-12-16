@@ -85,6 +85,22 @@ function cloneFeatureMap(source: FeatureMap | undefined): FeatureMap {
   return cloned;
 }
 
+function mergeNestedSlice<T extends object>(
+  older: Partial<T> | undefined,
+  newer: Partial<T> | undefined
+): Partial<T> | undefined {
+  if (older && newer) {
+    return { ...older, ...newer };
+  }
+  if (newer) {
+    return { ...newer };
+  }
+  if (older) {
+    return { ...older };
+  }
+  return undefined;
+}
+
 function mergeAppSettingsPatch(
   base: AppSettings,
   patch: AppSettingsPatch | null | undefined
@@ -105,6 +121,24 @@ function mergeAppSettingsPatch(
           },
         }
       : base.shortcuts,
+    sound: patch.sound
+      ? {
+          ...base.sound,
+          ...patch.sound,
+        }
+      : base.sound,
+    reminders: patch.reminders
+      ? {
+          ...base.reminders,
+          ...patch.reminders,
+        }
+      : base.reminders,
+    companion: patch.companion
+      ? {
+          ...base.companion,
+          ...patch.companion,
+        }
+      : base.companion,
   };
 }
 
@@ -123,6 +157,9 @@ function mergeDebouncedPatches(
             },
           }
         : {}),
+      ...(newer.sound ? { sound: { ...newer.sound } } : {}),
+      ...(newer.reminders ? { reminders: { ...newer.reminders } } : {}),
+      ...(newer.companion ? { companion: { ...newer.companion } } : {}),
     };
   }
   const mergedShortcuts =
@@ -145,10 +182,16 @@ function mergeDebouncedPatches(
               bindings: { ...older.shortcuts.bindings },
             }
           : undefined;
+  const mergedSound = mergeNestedSlice(older.sound, newer.sound);
+  const mergedReminders = mergeNestedSlice(older.reminders, newer.reminders);
+  const mergedCompanion = mergeNestedSlice(older.companion, newer.companion);
   return {
     ...older,
     ...newer,
     ...(mergedShortcuts ? { shortcuts: mergedShortcuts } : {}),
+    ...(mergedSound ? { sound: mergedSound } : {}),
+    ...(mergedReminders ? { reminders: mergedReminders } : {}),
+    ...(mergedCompanion ? { companion: mergedCompanion } : {}),
   };
 }
 
