@@ -3,6 +3,7 @@ pub mod assets;
 pub mod catalog;
 pub mod chat_history;
 pub mod companion;
+pub mod env_context;
 pub mod game_compat;
 pub mod llm;
 pub mod pet_features;
@@ -565,6 +566,9 @@ pub(crate) fn reconcile_game_compat_state(
                 behavior,
             },
         );
+        if let Some(env_state) = app.try_state::<env_context::EnvContextState>() {
+            env_state.notify_refresh();
+        }
     }
 }
 /// Tauri 应用入口
@@ -596,6 +600,7 @@ pub fn run() {
         .manage(shortcuts::ShortcutRuntimeState::default())
         .manage(chat_history::ChatHistoryState::default())
         .manage(about::AppUpdateState::default())
+        .manage(env_context::EnvContextState::default())
         .setup(|app| {
             // 优先初始化外置宠物目录，确保后续默认配置与人设读取使用外置目录数据
             catalog::init_catalog_from_app(app.handle());
@@ -705,6 +710,7 @@ pub fn run() {
             }
 
             start_cursor_hit_test_loop(app.handle().clone());
+            env_context::start_env_context_loop(app.handle().clone());
             // 延时执行空闲清扫（清理残留 *.part 临时文件），并在开启「自动下载更新」时于后台静默检查更新
             about::schedule_background_update_on_startup(app.handle().clone());
             Ok(())
@@ -748,6 +754,7 @@ pub fn run() {
             companion::get_companion_profile,
             companion::record_companion_event,
             companion::reset_companion_profile,
+            env_context::get_env_context_snapshot,
             shortcuts::get_shortcut_statuses,
             shortcuts::set_shortcuts_paused,
             window_lifecycle::exit_app,

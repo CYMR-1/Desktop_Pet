@@ -29,10 +29,13 @@ import {
   type ContextMenuAction,
   type ContextMenuPopupState,
   type ContextMenuSnapshot,
+  type ContextSettings,
   type CountdownCommand,
   type CursorLookEvent,
   type CustomCountdownState,
   type DockSnapOutcome,
+  type EnvContextSnapshot,
+  type ForegroundCategory,
   type FrostBellCommandAction,
   type FrostBellRuntimeState,
   type GameCompatBehavior,
@@ -228,6 +231,29 @@ function sanitizePreviewCompanionSettings(
   };
 }
 
+function sanitizePreviewContextSettings(
+  rawContext: Partial<ContextSettings> | undefined
+): ContextSettings {
+  const defaults = DEFAULT_APP_SETTINGS.context;
+  return {
+    musicRhythmEnabled: Boolean(
+      rawContext?.musicRhythmEnabled ?? defaults.musicRhythmEnabled
+    ),
+    musicCommentEnabled: Boolean(
+      rawContext?.musicCommentEnabled ?? defaults.musicCommentEnabled
+    ),
+    foregroundAwarenessEnabled: Boolean(
+      rawContext?.foregroundAwarenessEnabled ?? defaults.foregroundAwarenessEnabled
+    ),
+    foregroundThresholdMinutes: clampPreviewInt(
+      rawContext?.foregroundThresholdMinutes,
+      5,
+      60,
+      defaults.foregroundThresholdMinutes
+    ),
+  };
+}
+
 /**
  * 浏览器预览的「按角色嵌套」存储：`petId → featureId → 字段表`
  *
@@ -375,6 +401,7 @@ function readLocalPreviewSettings(): AppSettings {
       sound: sanitizePreviewSoundSettings(parsed.sound),
       reminders: sanitizePreviewReminderSettings(parsed.reminders),
       companion: sanitizePreviewCompanionSettings(parsed.companion),
+      context: sanitizePreviewContextSettings(parsed.context),
       llm: {
         ...sanitizedLlm,
         systemPrompt: projectPreviewSystemPrompt(byPetPrompts, resolvedPetId),
@@ -409,6 +436,7 @@ function persistPreviewSettings(
       sound: sanitizePreviewSoundSettings(settings.sound),
       reminders: sanitizePreviewReminderSettings(settings.reminders),
       companion: sanitizePreviewCompanionSettings(settings.companion),
+      context: sanitizePreviewContextSettings(settings.context),
       llm: {
         ...sanitizePreviewLlmSettings(settings.llm),
         systemPrompt: projectPreviewSystemPrompt(byPetPrompts, resolvedPetId),
@@ -1408,6 +1436,9 @@ export async function patchSettings(patch: AppSettingsPatch): Promise<AppSetting
       companion: patch.companion
         ? sanitizePreviewCompanionSettings({ ...current.companion, ...patch.companion })
         : current.companion,
+      context: patch.context
+        ? sanitizePreviewContextSettings({ ...current.context, ...patch.context })
+        : current.context,
       revision: current.revision + 1,
     };
     persistPreviewSettings(next, byPetFeatures, byPetPrompts);
@@ -2241,5 +2272,55 @@ export async function subscribeCountdownStateRequest(
   }
   return safeListen("pet:countdown-state-request", () => {
     onRequest();
+  });
+}
+
+const EMPTY_ENV_CONTEXT_SNAPSHOT: EnvContextSnapshot = {
+  media: { playing: false, title: "", artist: "" },
+  foregroundCategory: null,
+};
+
+function sanitizeForegroundCategory(raw: unknown): ForegroundCategory | null {
+  if (raw === "coding" || raw === "office" || raw === "creative" || raw === "media") {
+    return raw;
+  }
+  return null;
+}
+
+function sanitizeEnvContextSnapshot(
+  raw: Partial<EnvContextSnapshot> | null | undefined
+): EnvContextSnapshot {
+  if (!raw || typeof raw !== "object") {
+    return EMPTY_ENV_CONTEXT_SNAPSHOT;
+  }
+  const playing = Boolean(raw.media?.playing);
+  return {
+    media: {
+      playing,
+      title: playing && typeof raw.media?.title === "string" ? raw.media.title : "",
+      artist: playing && typeof raw.media?.artist === "string" ? raw.media.artist : "",
+    },
+    foregroundCategory: sanitizeForegroundCategory(raw.foregroundCategory),
+  };
+}
+
+/** 查询当前内存中的系统环境联动快照（SMTC 播放态与前景应用类别；预览模式返回空快照） */
+export async function getEnvContextSnapshot(): Promise<EnvContextSnapshot> {
+  if (!isTauriRuntime()) {
+    return EMPTY_ENV_CONTEXT_SNAPSHOT;
+  }
+  const snapshot = await invoke<EnvContextSnapshot>("get_env_context_snapshot");
+  return sanitizeEnvContextSnapshot(snapshot);
+}
+
+/** 订阅后端推送的系统环境联动变化通知（仅 main 与 settings 窗口消费） */
+export async function subscribeEnvContextChanged(
+  onSnapshot: (snapshot: EnvContextSnapshot) => void
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  return safeListen<EnvContextSnapshot>("pet:env-context-changed", (event) => {
+    onSnapshot(sanitizeEnvContextSnapshot(event.payload));
   });
 }

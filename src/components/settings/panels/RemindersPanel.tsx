@@ -1,11 +1,15 @@
 import { useEffect, useMemo, useState } from "react";
+import { FOREGROUND_CATEGORY_LABELS } from "../../../core/envContext";
 import { playPetSound } from "../../../core/petAudio";
 import { formatCountdownCapsule } from "../../../core/reminders";
-import type { CustomCountdownState } from "../../../core/types";
+import type { CustomCountdownState, EnvContextSnapshot } from "../../../core/types";
 import {
   emitCountdownCommand,
+  getEnvContextSnapshot,
+  isTauriRuntime,
   requestCountdownState,
   subscribeCountdownState,
+  subscribeEnvContextChanged,
 } from "../../../core/windowController";
 import {
   SettingGroup,
@@ -44,6 +48,18 @@ const HOUR_OPTIONS: readonly SelectOption[] = Array.from({ length: 24 }, (_, hou
   label: `${String(hour).padStart(2, "0")}:00`,
 }));
 
+const FOREGROUND_THRESHOLD_OPTIONS: readonly SelectOption[] = [
+  { value: 5, label: "5 分钟" },
+  { value: 15, label: "15 分钟" },
+  { value: 30, label: "30 分钟" },
+  { value: 45, label: "45 分钟" },
+];
+
+const EMPTY_ENV_SNAPSHOT: EnvContextSnapshot = {
+  media: { playing: false, title: "", artist: "" },
+  foregroundCategory: null,
+};
+
 const COUNTDOWN_PRESETS = [5, 15, 25] as const;
 
 const EMPTY_COUNTDOWN: CustomCountdownState = {
@@ -60,6 +76,7 @@ export function RemindersPanel({ highlightedSettingId = null }: RemindersPanelPr
   const { updateSettings, showToast } = useSettingsActions();
 
   const [countdown, setCountdown] = useState<CustomCountdownState>(EMPTY_COUNTDOWN);
+  const [envSnapshot, setEnvSnapshot] = useState<EnvContextSnapshot>(EMPTY_ENV_SNAPSHOT);
   const [minutesDraft, setMinutesDraft] = useState<string>(() =>
     String(settings.reminders.defaultCountdownMinutes)
   );
@@ -99,6 +116,44 @@ export function RemindersPanel({ highlightedSettingId = null }: RemindersPanelPr
       unlisten();
     };
   }, []);
+
+  const anyContextEnabled =
+    settings.context.musicRhythmEnabled || settings.context.foregroundAwarenessEnabled;
+
+  useEffect(() => {
+    if (!anyContextEnabled || !isTauriRuntime()) {
+      setEnvSnapshot(EMPTY_ENV_SNAPSHOT);
+      return;
+    }
+
+    let cancelled = false;
+    let unlisten: () => void = () => {};
+
+    void getEnvContextSnapshot()
+      .then((initial) => {
+        if (!cancelled) {
+          setEnvSnapshot(initial);
+        }
+      })
+      .catch(() => {});
+
+    void subscribeEnvContextChanged((nextSnapshot) => {
+      if (!cancelled) {
+        setEnvSnapshot(nextSnapshot);
+      }
+    }).then((stop) => {
+      if (cancelled) {
+        stop();
+      } else {
+        unlisten = stop;
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      unlisten();
+    };
+  }, [anyContextEnabled]);
 
   const waterOptions = useMemo(() => {
     const cur = settings.reminders.waterIntervalMinutes;
@@ -485,21 +540,113 @@ export function RemindersPanel({ highlightedSettingId = null }: RemindersPanelPr
 
       <SettingGroup
         title="系统环境联动"
-        description="后续阶段将开放系统媒体会话与前台场景感知能力"
+        description="开启本机放歌律动或前景应用情境感知，均默认关闭且纯本地运行"
       >
-        <div className="reminders-roadmap-item">
-          <div className="settings-row-info">
-            <div className="settings-label">播放音乐律动（SMTC）</div>
-            <div className="settings-desc">检测系统媒体播放时让宠物展示轻快听歌节奏与专属气泡</div>
-          </div>
-          <span className="settings-badge">第二阶段规划</span>
-        </div>
-        <div className="reminders-roadmap-item">
-          <div className="settings-row-info">
-            <div className="settings-label">前景应用情境感知</div>
-            <div className="settings-desc">仅本地读取前台进程短名称，在编码/创作时适度保持安静陪伴</div>
-          </div>
-          <span className="settings-badge">第二阶段规划</span>
+        <SettingRow
+          settingId="context-music-rhythm"
+          label="播放音乐律动（SMTC）"
+          description="读取系统媒体播放状态，在待机时为宠物叠加音符律动"
+          highlighted={highlightedSettingId === "context-music-rhythm"}
+        >
+          {({ descId }) => (
+            <SettingSwitch
+              label="开启播放音乐律动"
+              checked={settings.context.musicRhythmEnabled}
+              describedBy={descId}
+              onChange={(next) =>
+                updateSettings({ context: { musicRhythmEnabled: next } })
+              }
+            />
+          )}
+        </SettingRow>
+
+        <SettingRow
+          settingId="context-music-comment"
+          label="开播与切歌曲目点评"
+          description="放歌开始或切歌稳定后发出一句角色轻点评（带冷静期）"
+          highlighted={highlightedSettingId === "context-music-comment"}
+          disabled={!settings.context.musicRhythmEnabled}
+        >
+          {({ descId }) => (
+            <SettingSwitch
+              label="开启曲目点评气泡"
+              checked={settings.context.musicCommentEnabled}
+              describedBy={descId}
+              disabled={!settings.context.musicRhythmEnabled}
+              onChange={(next) =>
+                updateSettings({ context: { musicCommentEnabled: next } })
+              }
+            />
+          )}
+        </SettingRow>
+
+        <SettingRow
+          settingId="context-foreground-awareness"
+          label="前景应用情境感知"
+          description="仅本地读取进程基名并映射场景，不读标题、不落盘、不发 AI"
+          highlighted={highlightedSettingId === "context-foreground-awareness"}
+        >
+          {({ descId }) => (
+            <SettingSwitch
+              label="开启前景应用情境感知"
+              checked={settings.context.foregroundAwarenessEnabled}
+              describedBy={descId}
+              onChange={(next) =>
+                updateSettings({ context: { foregroundAwarenessEnabled: next } })
+              }
+            />
+          )}
+        </SettingRow>
+
+        <SettingRow
+          settingId="context-foreground-threshold"
+          label="情境关怀触发时长"
+          description="连续停留同一场景达到设定时长后触发一句角色轻关怀"
+          highlighted={highlightedSettingId === "context-foreground-threshold"}
+          disabled={!settings.context.foregroundAwarenessEnabled}
+        >
+          {({ descId }) => (
+            <SettingSelect
+              label="情境关怀触发时长"
+              value={settings.context.foregroundThresholdMinutes}
+              options={FOREGROUND_THRESHOLD_OPTIONS}
+              describedBy={descId}
+              disabled={!settings.context.foregroundAwarenessEnabled}
+              onChange={(raw) =>
+                updateSettings({ context: { foregroundThresholdMinutes: Number(raw) } })
+              }
+            />
+          )}
+        </SettingRow>
+
+        <div className="reminders-context-status" role="status" aria-live="polite">
+          {!isTauriRuntime() ? (
+            <span>浏览器预览模式下系统联动仅展示配置项，实时感知在桌面端生效</span>
+          ) : (
+            <>
+              <span className="reminders-context-status-item">
+                媒体：
+                {!settings.context.musicRhythmEnabled
+                  ? "未启用"
+                  : envSnapshot.media.playing
+                    ? envSnapshot.media.title
+                      ? `正在播放《${envSnapshot.media.title}》`
+                      : "正在播放媒体"
+                    : "未检测到播放"}
+              </span>
+              <span className="reminders-context-status-divider" aria-hidden="true">
+                ·
+              </span>
+              <span className="reminders-context-status-item">
+                前景场景：
+                {!settings.context.foregroundAwarenessEnabled
+                  ? "未启用"
+                  : envSnapshot.foregroundCategory
+                    ? FOREGROUND_CATEGORY_LABELS[envSnapshot.foregroundCategory]
+                    : "未匹配内置场景"}
+              </span>
+            </>
+          )}
         </div>
       </SettingGroup>
     </div>

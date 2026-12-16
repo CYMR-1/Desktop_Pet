@@ -249,6 +249,11 @@ where
             crate::about::cancel_background_download(app);
         }
     }
+    if is_latest {
+        if let Some(env_state) = app.try_state::<crate::env_context::EnvContextState>() {
+            env_state.notify_refresh();
+        }
+    }
     Ok(public_settings)
 }
 

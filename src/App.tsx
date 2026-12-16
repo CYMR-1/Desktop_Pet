@@ -36,6 +36,7 @@ import {
 } from "./core/companion";
 import { playPetSound } from "./core/petAudio";
 import { formatCountdownCapsule } from "./core/reminders";
+import { useEnvContext } from "./core/useEnvContext";
 import { useReminders } from "./core/useReminders";
 import { useCursorLook } from "./core/useCursorLook";
 import { useProactiveChat } from "./core/useProactiveChat";
@@ -86,6 +87,7 @@ import {
   type ContextMenuAction,
   type ContextMenuLayout,
   type ContextMenuSnapshot,
+  type ContextSettings,
   type InteractiveRect,
   type MoveStepOutcome,
   type PetAssetConfig,
@@ -245,6 +247,9 @@ export function App() {
   );
   const [reminderSettings, setReminderSettings] = useState<ReminderSettings>(
     DEFAULT_APP_SETTINGS.reminders
+  );
+  const [contextSettings, setContextSettings] = useState<ContextSettings>(
+    DEFAULT_APP_SETTINGS.context
   );
   const [petVisible, setPetVisible] = useState<boolean>(true);
   const [companionProfile, setCompanionProfile] = useState<CompanionProfile>({
@@ -820,6 +825,22 @@ export function App() {
     };
     // stopFlying 是稳定回调，不会引起重复订阅
   }, [stopFlying]);
+  const envContext = useEnvContext({
+    petId,
+    state,
+    formPhase,
+    contextSettings,
+    proactiveChatSeconds: frostQuietActive ? 0 : proactiveChatSeconds,
+    bubbleDurationSeconds,
+    gameCompatActive,
+    petHidden: !petVisible,
+    frostQuietActive,
+    dragging: state === "drag",
+    menuOpen: menuState.open,
+    bubbleChatOpen,
+    sayAmbientLine,
+  });
+
   useProactiveChat({
     proactiveChatSeconds: frostQuietActive ? 0 : proactiveChatSeconds,
     bubbleDurationSeconds,
@@ -830,6 +851,7 @@ export function App() {
     bubbleChatOpenRef,
     sayAmbientLine,
     extraProactiveLines: companionExtraProactiveLines,
+    resolveContextualLine: envContext.consumeForegroundCareLine,
   });
 
   const handleFrostBellStopWalk = useCallback(() => {
@@ -1148,6 +1170,7 @@ export function App() {
       setWalkSpeed(nextSettings.walkSpeed);
       setSoundSettings(nextSettings.sound ?? DEFAULT_APP_SETTINGS.sound);
       setReminderSettings(nextSettings.reminders ?? DEFAULT_APP_SETTINGS.reminders);
+      setContextSettings(nextSettings.context ?? DEFAULT_APP_SETTINGS.context);
       setLlmEnabled(nextSettings.llm.enabled);
       setScreenViewEnabled(nextSettings.llm.screenViewEnabled);
       // 角色专属功能设置：只保留当前角色自己的切片
@@ -3977,6 +4000,7 @@ export function App() {
             ? formatCountdownCapsule(reminders.countdown.remainingSeconds)
             : null
         }
+        musicRhythmActive={envContext.musicRhythmActive}
         onSingleShotEnd={() => {
           if (formPhase !== "none") {
             finishFormTransition(formToken, true);

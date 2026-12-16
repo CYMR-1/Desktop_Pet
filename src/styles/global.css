@@ -517,6 +517,10 @@ html[data-window="pet"] .speech-bubble-capsule-actions {
   animation: pet-idle-breathe 3.2s ease-in-out infinite;
 }
 
+.pet-state-idle.is-music-rhythm {
+  animation: pet-music-bob 1.15s ease-in-out infinite;
+}
+
 .pet-state-walk {
   animation: pet-walk-step 0.7s ease-in-out infinite;
 }
@@ -674,6 +678,52 @@ html[data-window="pet"] .speech-bubble-capsule-actions {
 
 .pet-frost-effects.is-ritual .pet-frost-particle {
   animation-duration: 2.2s;
+}
+
+/* 放歌律动音符漂浮层（纯 pointer-events: none，不改任何布局盒与点击命中热区） */
+.pet-music-effects {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.pet-music-note {
+  position: absolute;
+  width: calc(14px * var(--pet-scale, 1));
+  height: calc(14px * var(--pet-scale, 1));
+  color: var(--accent, #9ab4ff);
+  filter: drop-shadow(0 2px 5px rgba(0, 0, 0, 0.35));
+  opacity: 0;
+  animation: pet-music-note-float 2.6s ease-in-out infinite;
+}
+
+.pet-music-note svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.pet-music-note.n1 {
+  left: 16%;
+  top: 24%;
+  animation-delay: 0ms;
+}
+
+.pet-music-note.n2 {
+  left: 78%;
+  top: 20%;
+  width: calc(12px * var(--pet-scale, 1));
+  height: calc(12px * var(--pet-scale, 1));
+  animation-delay: 820ms;
+}
+
+.pet-music-note.n3 {
+  left: 72%;
+  top: 48%;
+  width: calc(13px * var(--pet-scale, 1));
+  height: calc(13px * var(--pet-scale, 1));
+  animation-delay: 1640ms;
 }
 
 .pet-frost-focus-pill {
@@ -1278,6 +1328,39 @@ html[data-window="pet"] .speech-bubble-capsule-actions {
   }
 }
 
+@keyframes pet-music-bob {
+  0%,
+  100% {
+    transform: translateY(0) scale(1);
+  }
+  25% {
+    transform: translateY(-2.5px) scale(1.01, 0.992);
+  }
+  50% {
+    transform: translateY(0) scale(1);
+  }
+  75% {
+    transform: translateY(-2px) scale(0.995, 1.008);
+  }
+}
+
+@keyframes pet-music-note-float {
+  0% {
+    opacity: 0;
+    transform: translateY(8px) rotate(-8deg) scale(0.76);
+  }
+  25% {
+    opacity: 0.92;
+  }
+  80% {
+    opacity: 0.72;
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-22px) rotate(10deg) scale(1.04);
+  }
+}
+
 /* 尊重系统「减少动态效果」偏好：关闭逐帧/形变动画与视线位移，保留静态姿态 */
 @media (prefers-reduced-motion: reduce) {
   .pet-image,
@@ -1287,6 +1370,7 @@ html[data-window="pet"] .speech-bubble-capsule-actions {
   }
 
   .pet-state-idle,
+  .pet-state-idle.is-music-rhythm,
   .pet-state-walk,
   .pet-state-drag,
   .pet-state-happy,
@@ -1304,12 +1388,14 @@ html[data-window="pet"] .speech-bubble-capsule-actions {
   .pet-pat-heart,
   .pet-frost-halo,
   .pet-frost-particle,
-  .pet-frost-focus-dot {
+  .pet-frost-focus-dot,
+  .pet-music-note {
     animation: none !important;
   }
 
   .pet-pat-heart,
-  .pet-frost-particle {
+  .pet-frost-particle,
+  .pet-music-note {
     opacity: 0.85;
   }
 }

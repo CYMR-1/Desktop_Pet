@@ -31,6 +31,8 @@ export interface ProactiveChatOptions {
   sayAmbientLine: (text: string, durationMs?: number) => void;
   /** 已解锁的角色陪伴彩蛋台词（经 ref 实时读取） */
   extraProactiveLines?: string[];
+  /** 可选上下文情境台词提供器（如前景应用持续停留关怀；返回非空文本时替代本次闲置台词） */
+  resolveContextualLine?: (petId: PetId) => string | null;
 }
 
 export function useProactiveChat({
@@ -43,11 +45,14 @@ export function useProactiveChat({
   bubbleChatOpenRef,
   sayAmbientLine,
   extraProactiveLines,
+  resolveContextualLine,
 }: ProactiveChatOptions): void {
   /** 上一条主动搭话台词，避免短时间重复 */
   const lastProactiveLineRef = useRef<string | null>(null);
   const extraProactiveLinesRef = useRef<string[] | undefined>(extraProactiveLines);
   extraProactiveLinesRef.current = extraProactiveLines;
+  const resolveContextualLineRef = useRef<typeof resolveContextualLine>(resolveContextualLine);
+  resolveContextualLineRef.current = resolveContextualLine;
 
   // 记录用户最近一次真实操作，作为「空闲定时主动搭话」的计时起点
   useEffect(() => {
@@ -101,6 +106,13 @@ export function useProactiveChat({
           chatOpen: bubbleChatOpenRef.current,
         })
       ) {
+        return;
+      }
+      const contextualLine = resolveContextualLineRef.current?.(currentPetIdRef.current) ?? null;
+      if (contextualLine) {
+        lastProactiveLineRef.current = contextualLine;
+        sayAmbientLine(contextualLine, proactiveMessageDurationMs(bubbleDurationSeconds));
+        lastInteractionAtRef.current = Date.now();
         return;
       }
       const { text } = pickProactiveLine(

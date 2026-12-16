@@ -139,6 +139,12 @@ function mergeAppSettingsPatch(
           ...patch.companion,
         }
       : base.companion,
+    context: patch.context
+      ? {
+          ...base.context,
+          ...patch.context,
+        }
+      : base.context,
   };
 }
 
@@ -185,6 +191,7 @@ function mergeDebouncedPatches(
   const mergedSound = mergeNestedSlice(older.sound, newer.sound);
   const mergedReminders = mergeNestedSlice(older.reminders, newer.reminders);
   const mergedCompanion = mergeNestedSlice(older.companion, newer.companion);
+  const mergedContext = mergeNestedSlice(older.context, newer.context);
   return {
     ...older,
     ...newer,
@@ -192,6 +199,7 @@ function mergeDebouncedPatches(
     ...(mergedSound ? { sound: mergedSound } : {}),
     ...(mergedReminders ? { reminders: mergedReminders } : {}),
     ...(mergedCompanion ? { companion: mergedCompanion } : {}),
+    ...(mergedContext ? { context: mergedContext } : {}),
   };
 }
 

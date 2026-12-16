@@ -37,6 +37,8 @@ interface PetSpriteProps {
   /** 通用单一活跃桌面倒计时状态与文本（与凝霜守望互斥共用底部胶囊位） */
   customCountdownActive?: boolean;
   customCountdownText?: string | null;
+  /** 本机放歌律动是否激活（仅待机且非过渡态展示音符氛围层） */
+  musicRhythmActive?: boolean;
   /** 单次播放片段自然播完后回调，由状态机推进下一步 */
   onSingleShotEnd?: () => void;
   /** 视频 / 图片加载或解码失败，由状态机兜底回到安全形态 */
@@ -224,6 +226,41 @@ function renderFrostBellEffects(isRitual: boolean) {
   );
 }
 
+/**
+ * 放歌律动的漂浮音符装饰层
+ * 纯 `pointer-events: none` 覆盖层，绝不改动贴图尺寸或 `measureLayoutBox` 布局盒
+ */
+function renderMusicNotesEffects() {
+  return (
+    <div className="pet-music-effects" aria-hidden="true">
+      <span className="pet-music-note n1">
+        <svg viewBox="0 0 20 20" focusable="false" aria-hidden="true">
+          <path
+            d="M14.5 3v9.2a2.7 2.7 0 1 1-1.6-2.46V5.7L8 7.05v6.95a2.7 2.7 0 1 1-1.6-2.46V5.5l8.1-2.5Z"
+            fill="currentColor"
+          />
+        </svg>
+      </span>
+      <span className="pet-music-note n2">
+        <svg viewBox="0 0 20 20" focusable="false" aria-hidden="true">
+          <path
+            d="M12.5 3.5v9a2.8 2.8 0 1 1-1.6-2.53V5.4l4.1 1.1v1.85l-2.5-.68Z"
+            fill="currentColor"
+          />
+        </svg>
+      </span>
+      <span className="pet-music-note n3">
+        <svg viewBox="0 0 20 20" focusable="false" aria-hidden="true">
+          <path
+            d="M14.5 3v9.2a2.7 2.7 0 1 1-1.6-2.46V5.7L8 7.05v6.95a2.7 2.7 0 1 1-1.6-2.46V5.5l8.1-2.5Z"
+            fill="currentColor"
+          />
+        </svg>
+      </span>
+    </div>
+  );
+}
+
 /** 宠物渲染组件：仅负责根据状态与渲染器类型展示对应视觉内容与交互载体 */
 export const PetSprite = forwardRef<HTMLDivElement, PetSpriteProps>(
   function PetSprite(
@@ -241,6 +278,7 @@ export const PetSprite = forwardRef<HTMLDivElement, PetSpriteProps>(
       frostFocusCountdownText = null,
       customCountdownActive = false,
       customCountdownText = null,
+      musicRhythmActive = false,
       onSingleShotEnd,
       onMediaError,
       onPointerDown,
@@ -275,13 +313,14 @@ export const PetSprite = forwardRef<HTMLDivElement, PetSpriteProps>(
       () => ({ onSingleShotEnd, onMediaError, poster }),
       [onSingleShotEnd, onMediaError, poster]
     );
+    const showMusicRhythm = musicRhythmActive && state === "idle";
 
     return (
       <div
         ref={ref}
         className={`pet-hit-area pet-form-${form} pet-state-${state} ${dockClass} ${segmentedDock ? "pet-dock-segmented" : ""} ${
           lockedPosition ? "is-position-locked" : ""
-        }`}
+        } ${showMusicRhythm ? "is-music-rhythm" : ""}`}
         onPointerDown={onPointerDown}
         onMouseDown={(event) => {
           // 阻止 Windows WebView2 中键点击弹出自动滚动圆标
@@ -302,6 +341,7 @@ export const PetSprite = forwardRef<HTMLDivElement, PetSpriteProps>(
       >
         {renderPetVisual(asset, profile, flipped, mediaCallbacks)}
         {frostAuraActive && renderFrostBellEffects(state === "bell")}
+        {showMusicRhythm && renderMusicNotesEffects()}
         {frostFocusActive && frostFocusCountdownText ? (
           <div className="pet-frost-focus-pill" aria-hidden="true">
             <span className="pet-frost-focus-dot" />
