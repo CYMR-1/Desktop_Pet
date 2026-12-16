@@ -178,6 +178,41 @@ pub struct CompanionSettingsPatch {
     pub ai_bond_context_enabled: Option<bool>,
 }
 
+/// 系统环境联动配置（第二阶段：SMTC 放歌律动 + 前景应用情境感知，均默认关闭）
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ContextSettings {
+    /// 是否启用本机放歌律动（SMTC）
+    pub music_rhythm_enabled: bool,
+    /// 放歌律动开启时，是否在开播或切歌时触发轻量角色点评气泡
+    pub music_comment_enabled: bool,
+    /// 是否启用前景应用情境感知（仅读取进程基名，不读窗口标题/不落盘/不发给 AI）
+    pub foreground_awareness_enabled: bool,
+    /// 同类前景场景持续多少分钟后触发一次轻关怀（5–60 分钟，默认 15 分钟）
+    pub foreground_threshold_minutes: u32,
+}
+
+impl Default for ContextSettings {
+    fn default() -> Self {
+        Self {
+            music_rhythm_enabled: false,
+            music_comment_enabled: true,
+            foreground_awareness_enabled: false,
+            foreground_threshold_minutes: 15,
+        }
+    }
+}
+
+/// 系统环境联动配置增量补丁
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ContextSettingsPatch {
+    pub music_rhythm_enabled: Option<bool>,
+    pub music_comment_enabled: Option<bool>,
+    pub foreground_awareness_enabled: Option<bool>,
+    pub foreground_threshold_minutes: Option<u32>,
+}
+
 /// 本地持久化大模型配置（仅保存在本机用户配置目录，禁止直接对外序列化广播）
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LlmSettings {
@@ -304,6 +339,7 @@ pub struct AppSettings {
     pub sound: SoundSettings,
     pub reminders: ReminderSettings,
     pub companion: CompanionSettings,
+    pub context: ContextSettings,
     pub llm: LlmSettings,
     /// 角色专属功能设置域：`petId → featureId → 字段表`
     ///
@@ -360,6 +396,7 @@ pub struct PublicAppSettings {
     pub sound: SoundSettings,
     pub reminders: ReminderSettings,
     pub companion: CompanionSettings,
+    pub context: ContextSettings,
     pub llm: PublicLlmSettings,
     /// 当前角色专属功能的生效设置（已按默认值补齐，**只含当前角色**）
     ///
@@ -403,6 +440,7 @@ pub struct AppSettingsPatch {
     pub sound: Option<SoundSettingsPatch>,
     pub reminders: Option<ReminderSettingsPatch>,
     pub companion: Option<CompanionSettingsPatch>,
+    pub context: Option<ContextSettingsPatch>,
 }
 
 /// 独立保存大模型配置与角色人设的更新载荷
@@ -469,6 +507,7 @@ impl Default for AppSettings {
             sound: SoundSettings::default(),
             reminders: ReminderSettings::default(),
             companion: CompanionSettings::default(),
+            context: ContextSettings::default(),
             llm: LlmSettings::default(),
             pet_features: BTreeMap::new(),
             pet_system_prompts: BTreeMap::new(),
@@ -575,6 +614,8 @@ impl AppSettings {
             .chars()
             .take(40)
             .collect();
+        self.context.foreground_threshold_minutes =
+            self.context.foreground_threshold_minutes.clamp(5, 60);
 
         self.llm.base_url = self.llm.base_url.trim().to_string();
         self.llm.model = self.llm.model.trim().to_string();
@@ -767,6 +808,7 @@ impl AppSettings {
             sound: self.sound.clone(),
             reminders: self.reminders.clone(),
             companion: self.companion.clone(),
+            context: self.context.clone(),
             llm: PublicLlmSettings {
                 enabled: self.llm.enabled,
                 base_url: self.llm.base_url.clone(),
@@ -911,6 +953,20 @@ impl AppSettings {
         if let Some(companion) = patch.companion {
             if let Some(ai_bond_context_enabled) = companion.ai_bond_context_enabled {
                 self.companion.ai_bond_context_enabled = ai_bond_context_enabled;
+            }
+        }
+        if let Some(context) = patch.context {
+            if let Some(music_rhythm_enabled) = context.music_rhythm_enabled {
+                self.context.music_rhythm_enabled = music_rhythm_enabled;
+            }
+            if let Some(music_comment_enabled) = context.music_comment_enabled {
+                self.context.music_comment_enabled = music_comment_enabled;
+            }
+            if let Some(foreground_awareness_enabled) = context.foreground_awareness_enabled {
+                self.context.foreground_awareness_enabled = foreground_awareness_enabled;
+            }
+            if let Some(foreground_threshold_minutes) = context.foreground_threshold_minutes {
+                self.context.foreground_threshold_minutes = foreground_threshold_minutes;
             }
         }
         self.sanitized()
@@ -1114,9 +1170,9 @@ mod tests {
     use super::{
         load_settings_from_disk_path, load_settings_from_disk_path_with_status,
         resolve_persisted_position, save_settings_to_disk_path, AppSettings, AppSettingsPatch,
-        CompanionSettings, CompanionSettingsPatch, LlmSettings, ReminderSettings,
-        ReminderSettingsPatch, ShortcutBindings, ShortcutSettings, SoundSettings,
-        SoundSettingsPatch, CORRUPT_SETTINGS_FILE_NAME, CURRENT_SCHEMA_VERSION,
+        CompanionSettings, CompanionSettingsPatch, ContextSettings, ContextSettingsPatch,
+        LlmSettings, ReminderSettings, ReminderSettingsPatch, ShortcutBindings, ShortcutSettings,
+        SoundSettings, SoundSettingsPatch, CORRUPT_SETTINGS_FILE_NAME, CURRENT_SCHEMA_VERSION,
     };
     use crate::catalog;
 
@@ -1187,6 +1243,12 @@ mod tests {
             companion: CompanionSettings {
                 ai_bond_context_enabled: true,
             },
+            context: ContextSettings {
+                music_rhythm_enabled: true,
+                music_comment_enabled: false,
+                foreground_awareness_enabled: true,
+                foreground_threshold_minutes: 999,
+            },
             llm: LlmSettings {
                 enabled: true,
                 base_url: "  https://api.example.com/v1  ".to_string(),
@@ -1235,6 +1297,10 @@ mod tests {
         assert_eq!(sanitized.reminders.default_countdown_minutes, 180);
         assert_eq!(sanitized.reminders.default_countdown_note.chars().count(), 40);
         assert!(sanitized.companion.ai_bond_context_enabled);
+        assert!(sanitized.context.music_rhythm_enabled);
+        assert!(!sanitized.context.music_comment_enabled);
+        assert!(sanitized.context.foreground_awareness_enabled);
+        assert_eq!(sanitized.context.foreground_threshold_minutes, 60);
         assert_eq!(sanitized.llm.base_url, "https://api.example.com/v1");
         assert_eq!(sanitized.llm.model, "gpt-4o-mini");
         assert_eq!(sanitized.llm.api_key, "sk-test");
@@ -2242,5 +2308,44 @@ mod tests {
         });
         assert!(patched_volume_only.sound.enabled);
         assert_eq!(patched_volume_only.sound.volume, 80);
+    }
+
+    #[test]
+    fn context_settings_default_clamp_and_patch_incrementally() {
+        let legacy_json = r#"{
+            "schemaVersion": 3,
+            "petId": "hutao"
+        }"#;
+        let parsed = serde_json::from_str::<AppSettings>(legacy_json)
+            .expect("旧配置缺少 context 字段时必须兼容")
+            .sanitized();
+        assert!(!parsed.context.music_rhythm_enabled);
+        assert!(parsed.context.music_comment_enabled);
+        assert!(!parsed.context.foreground_awareness_enabled);
+        assert_eq!(parsed.context.foreground_threshold_minutes, 15);
+        assert_eq!(parsed.to_public(1).context, parsed.context);
+
+        let patched = parsed.apply_patch(AppSettingsPatch {
+            context: Some(ContextSettingsPatch {
+                music_rhythm_enabled: Some(true),
+                foreground_threshold_minutes: Some(999),
+                ..ContextSettingsPatch::default()
+            }),
+            ..AppSettingsPatch::default()
+        });
+        assert!(patched.context.music_rhythm_enabled);
+        assert!(patched.context.music_comment_enabled);
+        assert!(!patched.context.foreground_awareness_enabled);
+        assert_eq!(patched.context.foreground_threshold_minutes, 60);
+
+        let min_clamped = patched.apply_patch(AppSettingsPatch {
+            context: Some(ContextSettingsPatch {
+                foreground_threshold_minutes: Some(1),
+                ..ContextSettingsPatch::default()
+            }),
+            ..AppSettingsPatch::default()
+        });
+        assert!(min_clamped.context.music_rhythm_enabled);
+        assert_eq!(min_clamped.context.foreground_threshold_minutes, 5);
     }
 }

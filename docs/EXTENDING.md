@@ -36,6 +36,7 @@
   - `src/core/petAudio.ts`：纯 Web Audio 合成轻量互动/提醒/里程碑音效与试听，遵循全屏游戏自动静音及主音量上限控制。
   - `src/core/companion.ts`：前端陪伴成长与里程碑纯函数、5 阶亲密阶段、8 项里程碑及各角色 32 条解锁专属彩蛋台词库。
   - `src/core/reminders.ts` & `src/core/useReminders.ts`：日常陪伴提醒（喝水/护眼/整点含夜间免打扰）、单实例自定义倒计时、全屏/拖拽/气泡聊天免打扰顺延与跨窗口同步。
+  - `src/core/envContext.ts` & `src/core/useEnvContext.ts`：第二阶段系统环境联动纯函数与主窗 Hook（SMTC 曲目点评防抖/冷静期、待机音符律动判定、前景应用 4 类场景连续停留关怀与 4 角色台词库）。
   - `src/core/aboutChangelog.ts`：解析 `CHANGELOG.md` 近期正式版本记录（`parseChangelogReleases`、`RECENT_CHANGELOG_RELEASES`），供关于页「近期更新」弹窗展示。
   - `src/core/usePetStateMachine.ts`：独立于 UI 与渲染层的行为状态机 Hook（提供 `sayLine` 支持外部台词气泡联动；待机微动作可用 `enableMicroActions` 关闭；`sayAmbientLine` 用于空闲主动搭话）。
   - `src/core/petGesture.ts`：点击手势的纯函数判定（单击 / 双击 / 狂点），供主窗口事件处理与单元测试复用。
@@ -46,6 +47,7 @@
   - `src/core/windowController.ts`：封装 Tauri 2 窗口控制、气泡聊天窗口尺寸联动（`setBubbleChatOpen`）、右键菜单净空联动（`setContextMenuOpen`，返回菜单该放在角色哪一侧）、AI 对话与历史/测试命令、全局快捷键状态控制、`pet:game-compat-changed` 等事件订阅及浏览器预览降级逻辑。
   - `src/core/menuLayout.ts`：右键菜单定位的纯几何逻辑（面板侧定位、视口夹紧、垂直夹紧），由 `menuLayout.test.ts` 覆盖。
   - `src/components/SpeechBubble.tsx` & `src/styles/global.css`：主宠物互动台词气泡与深色圆角胶囊风格的桌面气泡直接聊天双模式组件。
+  - `src/components/MenuWindow.tsx` & `src/components/PetContextMenu.tsx`：桌面端独立右键菜单弹窗（`?window=menu`）与主菜单/切换角色/快捷倒计时三视图，由后端定位并在关闭时隐藏复用；浏览器预览自动降级为内联菜单。
   - `src/components/ChatWindow.tsx` & `src/styles/chat.css`：独立 AI 对话窗口，支持流式 SSE 实时输出、中断生成、失败重试、与桌面气泡共用本机 `chat_history/<petId>.json` 会话历史及动态角色主题色。
   - `src/components/ShortcutRecorder.tsx`：基于 `event.code` 的组合键录制控件，支持录制期暂停全局热键、清除与冲突/错误提示。
 - **Rust 后端分层**：
@@ -456,6 +458,7 @@ export const PET_ASSET_BUNDLES: Record<string, PetAssetBundle> = {
 | `src-tauri/src/pet_features.rs` | 角色专属功能的静态注册表：功能标识、设置分区、字段类型与取值范围、默认值、补丁校验与合并策略 | `FieldKind`、`FeatureFieldSpec`、`PetFeatureSpec`、`PET_FEATURE_SPECS`、`find_feature`、`feature_ids`、`validate_patch`、`sanitize_values`、`merge_patch`、`default_values`、`resolved_values`、`resolved_for_pet` |
 | `src-tauri/src/chat_history.rs` | 按角色隔离的 AI 聊天记录持久化（`<app_config_dir>/chat_history/<pet_id>.json`）：追加去重裁剪在同一临界区完成、原子写入、广播单调递增修订号；读取区分「文件不存在 / 读取失败 / 内容损坏」 | `ChatMessage`、`ChatHistoryChangedEvent`、`ChatHistoryAppendResult`、`ChatHistoryState`、`sanitize_pet_id`、`load_chat_history`、`save_chat_history`、`append_chat_messages`、`clear_chat_history` |
 | `src-tauri/src/companion.rs` | 按角色隔离的陪伴档案与里程碑持久化（`<app_config_dir>/companion_profile.json`）：本地日期统计、好感成长与 5 阶等级/8 项里程碑、单调修订号广播、对话回合并发安全记账 | `CompanionState`、`CompanionProfileSnapshot`、`CompanionEventInput`、`get_companion_profile`、`record_companion_event`、`reset_companion_profile`、`record_chat_turn_internal` |
+| `src-tauri/src/env_context.rs` | 系统环境联动（第二阶段）：独立 1.5s 后台线程读取 Windows 原生 SMTC 播放态与前景进程基名（不读窗口标题、不落盘、不发 AI；全屏游戏或开关关闭时零调用/静默），并按变更推送 `pet:env-context-changed` | `EnvContextSnapshot`、`MediaPlaybackSnapshot`、`EnvContextState`、`extract_process_basename`、`classify_foreground_process`、`compute_effective_snapshot`、`get_env_context_snapshot` |
 | `src-tauri/src/game_compat.rs` | Windows 全屏/无边框游戏检测、`WS_EX_NOACTIVATE` 防抢焦点与游戏上方保活控制 | `is_borderless_fullscreen_rect`、`is_system_overlay_class`、`detect_fullscreen_game`、`set_window_no_activate`、`ensure_window_above_foreground` |
 | `src-tauri/src/llm.rs` | OpenAI 兼容接口流式 SSE / 非流式 JSON 对话、多模态图片负载、请求取消、连通性测试与气泡摘要广播 | `ChatRequestMessage`、`ChatImagePayload`、`ChatDeltaEvent`、`LlmTestResult`、`LlmChatState`、`normalize_chat_completions_url`、`sanitize_error_message`、`summarize_reply_for_bubble`、`build_single_message_value`、`is_plain_base64`、`compose_screen_view_system_prompt`、`SCREEN_VIEW_INSTRUCTION`、`enforce_screen_view_authorization`、`send_llm_chat`、`cancel_llm_chat`、`test_llm_connection` |
 | `src-tauri/src/screen_capture.rs` | 「查看屏幕」能力：Windows GDI 截取宠物所在显示器画面并编码为 base64 PNG（本机内存处理，不落盘；按字节预算自动降采样）；提供不采集画面的显示器标识查询供缓存校验 | `ScreenCaptureResult`、`CaptureError`、`MAX_CAPTURE_PIXELS`、`MAX_CAPTURE_PNG_BYTES`、`is_capture_size_allowed`、`format_display_id`、`current_display_id`、`base64_encode`、`capture_screen` |
@@ -468,7 +471,7 @@ export const PET_ASSET_BUNDLES: Record<string, PetAssetBundle> = {
 
 #### Tauri 2 规范与安全策略提醒
 
-- **按窗口拆分最小权限**：已按窗口职责将 capability 拆分为 `src-tauri/capabilities/main.json`（主宠物窗口，含拖拽与置顶查询）、`settings.json`（设置窗口）与 `chat.json`（AI 对话窗口）。后续若新增窗口操作、全局快捷键、文件读写或网络能力，必须按 **Tauri 2** 规范优先使用官方插件（`@tauri-apps/plugin-*`），在 `src-tauri/src/lib.rs` 注册插件与窗口来源校验，并在对应窗口的 capability 文件中声明最小权限。
+- **按窗口拆分最小权限**：已按窗口职责将 capability 拆分为 `src-tauri/capabilities/main.json`（主宠物窗口，含拖拽与置顶查询）、`settings.json`（设置窗口）、`chat.json`（AI 对话窗口）与 `menu.json`（独立右键菜单弹窗）。后续若新增窗口操作、全局快捷键、文件读写或网络能力，必须按 **Tauri 2** 规范优先使用官方插件（`@tauri-apps/plugin-*`），在 `src-tauri/src/lib.rs` 注册插件与窗口来源校验，并在对应窗口的 capability 文件中声明最小权限。
 - **生产 CSP 与严禁 Tauri v1 用法**：`src-tauri/tauri.conf.json` 已启用严格的 `app.security.csp` 策略（放行 `petasset` / `ipc` 等必需协议并禁用内联脚本与外域连接）；禁止使用 Tauri v1 `allowlist` 或导入 `appWindow`，窗口操作统一使用 `@tauri-apps/api/window` 的 `getCurrentWindow()`。
 - **流式对话的收尾必须双通道**：`chat` 窗口发起的对话会同时向请求窗口（`pet:chat-delta`）与桌面气泡（`pet:chat-bubble-stream`）推送内容。**任何**终止路径（正常结束、读取断流、SSE 解析失败、接口返回错误、180 秒总超时、用户取消）都必须给两个通道各发一次 `done=true`（可带 `error`），且同一 `request_id` 只发一次终止事件。后端统一用 `finish_chat_stream_once` 收尾，前端气泡用 `src/core/bubbleMirror.ts` 的 `reduceBubbleMirror` 纯函数管理状态转移，避免气泡卡在「正在生成」。新增流式分支时不要只调 `emit_chat_delta`。
 - **会话历史的并发提交**：气泡窗口与独立对话窗口共用同一份角色历史，**禁止**再「前端读取整份 → 追加 → 提交整份快照」（两端读到同一快照时最后一次保存会覆盖另一端消息）。统一调用 `append_chat_messages` 命令：后端在**同一临界区**内完成「读当前文件 → 按消息 id 去重 → 裁剪到 60 条/1 MB → 原子写盘 → 递增 revision → 广播完整记录」。广播事件带 `revision`（进程内按角色单调递增），两端口径一致并以修订号丢弃乱序到达的旧广播；清空同样在同一临界区内完成，因此排队中的迟到写入只会写入自身消息，不会复活已清空的记录。注意 revision 是进程内状态，重启后从 1 重新计数，前端不要跨进程比较大小。

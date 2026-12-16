@@ -5,7 +5,7 @@ import { AboutPanel } from "../panels/AboutPanel";
 import { CompanionPanel } from "../panels/CompanionPanel";
 import { PetFeaturePanel } from "../panels/PetFeaturePanel";
 import { RemindersPanel } from "../panels/RemindersPanel";
-import { renderSectionContent } from "./sectionRegistry";
+import { SEARCH_INDEX, renderSectionContent } from "./sectionRegistry";
 
 describe("renderSectionContent", () => {
   it("将 feature:frost-bell 分发到 PetFeaturePanel 而非图标分支", () => {
@@ -84,6 +84,17 @@ describe("renderSectionContent", () => {
     if (isValidElement<{ highlightedSettingId?: string | null }>(remindersEl)) {
       expect(remindersEl.type).toBe(RemindersPanel);
       expect(remindersEl.props.highlightedSettingId).toBe("reminder-water");
+    }
+
+    const contextIds = [
+      "context-music-rhythm",
+      "context-music-comment",
+      "context-foreground-awareness",
+      "context-foreground-threshold",
+    ];
+    for (const id of contextIds) {
+      const entry = SEARCH_INDEX.find((item) => item.settingId === id && item.section === "reminders");
+      expect(entry).toBeDefined();
     }
   });
 });

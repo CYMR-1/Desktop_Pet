@@ -269,16 +269,26 @@ html[data-window="settings"] {
     color: var(--text-primary);
   }
 
-  & .reminders-roadmap-item {
+  & .reminders-context-status {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 12px 16px;
-    border-bottom: 1px solid var(--border-subtle);
+    gap: 8px;
+    flex-wrap: wrap;
+    padding: 10px 16px;
+    font-size: 12px;
+    line-height: 1.4;
+    color: var(--text-muted);
+    background: var(--bg-subtle);
+  }
 
-    &:last-child {
-      border-bottom: none;
-    }
+  & .reminders-context-status-item {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  & .reminders-context-status-divider {
+    opacity: 0.55;
   }
 }

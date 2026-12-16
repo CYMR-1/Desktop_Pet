@@ -777,6 +777,30 @@ export type CountdownCommand =
   | { action: "start"; minutes: number; note?: string }
   | { action: "cancel" };
 
+/** 前景应用识别分类（仅内置 4 类本地陪伴场景，绝不含进程名或窗口标题） */
+export type ForegroundCategory = "coding" | "office" | "creative" | "media";
+
+/** 本机媒体播放快照（SMTC，纯内存） */
+export interface MediaPlaybackSnapshot {
+  playing: boolean;
+  title: string;
+  artist: string;
+}
+
+/** 后端推送的系统环境联动快照（纯内存） */
+export interface EnvContextSnapshot {
+  media: MediaPlaybackSnapshot;
+  foregroundCategory: ForegroundCategory | null;
+}
+
+/** 系统环境联动配置（第二阶段，默认均关闭） */
+export interface ContextSettings {
+  musicRhythmEnabled: boolean;
+  musicCommentEnabled: boolean;
+  foregroundAwarenessEnabled: boolean;
+  foregroundThresholdMinutes: number;
+}
+
 /** 对外脱敏后的大模型对话配置（绝不包含明文 apiKey） */
 export interface PublicLlmSettings {
   enabled: boolean;
@@ -825,6 +849,7 @@ export interface AppSettings {
   sound: SoundSettings;
   reminders: ReminderSettings;
   companion: CompanionSettings;
+  context: ContextSettings;
   llm: PublicLlmSettings;
   /**
    * 当前角色专属功能的生效设置：`featureId → 字段表`
@@ -877,6 +902,7 @@ export interface AppSettingsPatch {
   sound?: Partial<SoundSettings>;
   reminders?: Partial<ReminderSettings>;
   companion?: Partial<CompanionSettings>;
+  context?: Partial<ContextSettings>;
 }
 
 /** 大模型配置独立保存载荷 */
@@ -972,6 +998,12 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   },
   companion: {
     aiBondContextEnabled: false,
+  },
+  context: {
+    musicRhythmEnabled: false,
+    musicCommentEnabled: true,
+    foregroundAwarenessEnabled: false,
+    foregroundThresholdMinutes: 15,
   },
   llm: {
     enabled: false,

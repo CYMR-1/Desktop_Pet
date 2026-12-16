@@ -36,6 +36,14 @@ regex = "1"
 # 仅启用 PNG 编解码，用于「查看屏幕」截图编码（复用 tauri 已依赖的同版本 crate，不新增编译单元）
 image = { version = "0.25", default-features = false, features = ["png"] }
 
+[target.'cfg(windows)'.dependencies]
+# Windows 原生 SMTC 媒体会话读取（复用 tauri 已依赖的 windows 0.62，仅开启最小特性）
+windows = { version = "0.62", features = [
+  "Foundation",
+  "Media_Control",
+  "Win32_System_Com",
+] }
+
 [profile.release]
 opt-level = "s"
 lto = "thin"
