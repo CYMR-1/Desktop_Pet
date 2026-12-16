@@ -519,11 +519,10 @@ export interface PetProfile {
 }
 
 /**
- * 右键菜单展开布局
+ * 右键菜单展开布局（浏览器预览降级路径使用）
  *
- * 后端为了让菜单不遮住角色，会在角色旁边为菜单长出一块专属净空；
- * 前端据此决定菜单放在窗口哪一侧，并给角色区域加上对应的让位内边距。
- * 侧向取值与定位规则见 `src/core/menuLayout.ts`。
+ * 桌面真机环境下右键菜单已拆分为独立透明弹窗，主窗口不再扩宽让位；
+ * 仅浏览器预览降级保留内联让位布局。
  */
 export interface ContextMenuLayout {
   side: MenuPanelSide;
@@ -531,15 +530,75 @@ export interface ContextMenuLayout {
   panelWidth: number;
 }
 
-/**
- * 右键菜单展开前的「摆放预案」（纯查询，不改变窗口）
- *
- * 前端需要在窗口扩宽**之前**先落好 CSS 让位规则，才能让内边距与窗口尺寸变化
- * 在同一次布局中生效（否则角色会先位移再回弹）。
- */
-export interface ContextMenuPlacement extends ContextMenuLayout {
-  /** 未展开菜单时的窗口逻辑宽度，用于固定角色区域宽度 */
-  nominalWidth: number;
+/** 独立菜单窗口角色主题色令牌 */
+export interface ContextMenuTheme {
+  accent: string;
+  accentHover: string;
+  accentSoft: string;
+  accentBorder: string;
+}
+
+/** 主窗口同步给独立菜单窗口的只读状态快照 */
+export interface ContextMenuSnapshot {
+  currentPetId: PetId;
+  alwaysOnTop: boolean;
+  passthroughLocked: boolean;
+  lockPosition: boolean;
+  autoWalkEnabled: boolean;
+  llmEnabled: boolean;
+  supportsPixelForm: boolean;
+  pixelForm: PetForm;
+  pixelFormPhase: PetFormPhase;
+  pixelFlying: boolean;
+  supportsFrostBell: boolean;
+  frostRitualActive: boolean;
+  frostFocusActive: boolean;
+  frostFocusMinutes: number;
+  frostFocusRemainingText: string;
+  theme: ContextMenuTheme;
+}
+
+/** 独立菜单窗口完整展示态（水合与实时同步共用） */
+export interface ContextMenuPopupState {
+  open: boolean;
+  side: MenuPanelSide;
+  cursorY: number;
+  requestSeq: number;
+  snapshot: ContextMenuSnapshot;
+}
+
+/** 主窗口发起打开独立菜单弹窗的请求载荷 */
+export interface OpenContextMenuRequest {
+  petRect: InteractiveRect | null;
+  cursorX: number;
+  cursorY: number;
+  requestSeq: number;
+  snapshot: ContextMenuSnapshot;
+}
+
+/** 独立菜单窗口发回主窗口执行的封闭动作枚举 */
+export type ContextMenuAction =
+  | { type: "togglePixelForm" }
+  | { type: "togglePixelFlight" }
+  | { type: "ringFrostBell" }
+  | { type: "toggleFrostFocus" }
+  | { type: "switchPet"; petId: PetId }
+  | { type: "toggleAlwaysOnTop" }
+  | { type: "togglePassthrough" }
+  | { type: "toggleLockPosition" }
+  | { type: "toggleAutoWalk" }
+  | { type: "resetPosition" }
+  | { type: "openChat" }
+  | { type: "openBubbleChat" }
+  | { type: "openPetLibrary" }
+  | { type: "openSettings" }
+  | { type: "hidePet" }
+  | { type: "exitApp" };
+
+/** 逻辑视口尺寸（用于校验上报轮廓是否与后端窗口同步） */
+export interface ViewportSize {
+  width: number;
+  height: number;
 }
 
 /** 上报给 Rust 后端的交互热区（窗口内逻辑像素坐标） */

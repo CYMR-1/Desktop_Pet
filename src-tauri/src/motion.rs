@@ -479,20 +479,25 @@ pub(crate) fn dock_pet_to_edge(
     let pos = main_win.outer_position().map_err(|err| err.to_string())?;
     let inner_size = main_win.inner_size().map_err(|err| err.to_string())?;
 
-    // 停靠贴图的轮廓与漫步贴图不同：把这份轮廓存为当前碰撞基准，
-    // 否则随后的撞边 / 夹紧仍会用漫步态轮廓。
+    // 停靠贴图的轮廓与漫步贴图不同：把这份轮廓同步为当前碰撞与内容并集基准，
+    // 否则随后的撞边 / 夹紧仍会用旧的 idle/walk 轮廓，导致贴边角色被往屏幕内拉回。
     {
         let pet_state = app.state::<PetWindowState>();
         let mut guard = match pet_state.inner.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        guard.visual_bounds_key = Some(LayoutKey {
+        let layout_key = LayoutKey {
             width: inner_size.width,
             height: inner_size.height,
             scale_factor: safe_scale,
-        });
+        };
+        guard.visual_bounds_key = Some(layout_key);
         guard.visual_bounds = Some(bounds.clone());
+        if !guard.bubble_chat_open && !guard.menu_open {
+            guard.content_bounds_key = Some(layout_key);
+            guard.content_bounds = Some(bounds.clone());
+        }
     }
 
     let mapping = resolve_visual_mapping(&main_win, safe_scale, bounds)?;

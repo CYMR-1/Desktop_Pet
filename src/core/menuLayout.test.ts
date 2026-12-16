@@ -4,11 +4,13 @@ import {
   MENU_PET_GAP,
   MENU_VIEWPORT_PADDING,
   MENU_VIEWPORT_SETTLE_TOLERANCE_PX,
+  MENU_WINDOW_SHADOW_PADDING,
   canClearMenuStageNow,
   clampMenuPosition,
   isSameMenuStagePanel,
   normalizeMenuStagePanel,
   resolveMenuPosition,
+  resolveStandaloneMenuPosition,
   shouldDismissMenuOnPointerDown,
   type MenuPositionInput,
 } from "./menuLayout";
@@ -245,5 +247,61 @@ describe("舞台内边距幂等与视口收缩清理边界", () => {
     // 浏览器预览模式或未展开态无需等待视口收缩
     expect(canClearMenuStageNow(leftPanel, 452, false)).toBe(true);
     expect(canClearMenuStageNow(EMPTY_MENU_STAGE_PANEL, 452, true)).toBe(true);
+  });
+});
+
+describe("resolveStandaloneMenuPosition 独立菜单弹窗定位", () => {
+  it("panelSide=left 时主视图(176px)与切换角色视图(192px)右缘始终恒定贴近角色", () => {
+    const mainCard = resolveStandaloneMenuPosition({
+      cursorY: 40,
+      width: 176,
+      height: 384,
+      viewportWidth: 216,
+      viewportHeight: 440,
+      panelSide: "left",
+    });
+    expect(mainCard.left).toBe(216 - 176 - MENU_WINDOW_SHADOW_PADDING);
+    expect(mainCard.left + 176).toBe(216 - MENU_WINDOW_SHADOW_PADDING);
+    expect(mainCard.top).toBe(40);
+
+    const pickerCard = resolveStandaloneMenuPosition({
+      cursorY: 40,
+      width: 192,
+      height: 384,
+      viewportWidth: 216,
+      viewportHeight: 440,
+      panelSide: "left",
+    });
+    expect(pickerCard.left).toBe(MENU_WINDOW_SHADOW_PADDING);
+    expect(pickerCard.left + 192).toBe(216 - MENU_WINDOW_SHADOW_PADDING);
+    // 切换视图时卡片右缘坐标严格保持一致，不会盖住或远离角色
+    expect(pickerCard.left + 192).toBe(mainCard.left + 176);
+  });
+
+  it("panelSide=right/none 时左对齐 12px 阴影边距，纵向贴底安全夹紧", () => {
+    const rightCard = resolveStandaloneMenuPosition({
+      cursorY: 300,
+      width: 176,
+      height: 384,
+      viewportWidth: 216,
+      viewportHeight: 440,
+      panelSide: "right",
+    });
+    expect(rightCard.left).toBe(MENU_WINDOW_SHADOW_PADDING);
+    expect(rightCard.top).toBe(440 - 384 - MENU_WINDOW_SHADOW_PADDING);
+    expect(rightCard.top + 384).toBe(440 - MENU_WINDOW_SHADOW_PADDING);
+
+    const noneCard = resolveStandaloneMenuPosition({
+      cursorY: 2,
+      width: 176,
+      height: 384,
+      viewportWidth: 216,
+      viewportHeight: 440,
+      panelSide: "none",
+    });
+    expect(noneCard).toEqual({
+      left: MENU_WINDOW_SHADOW_PADDING,
+      top: MENU_WINDOW_SHADOW_PADDING,
+    });
   });
 });

@@ -99,17 +99,6 @@ pub(crate) fn apply_main_window_scale(
     apply_main_window_scale_inner(window, scale, bubble_chat_open, panel, panel, false)
 }
 
-/// 为菜单面板展开、收起或跨侧切换同步主窗口尺寸，并按转换前后面板状态保持角色锚点不动
-pub(crate) fn apply_main_window_scale_for_menu_transition(
-    window: &WebviewWindow,
-    scale: f64,
-    bubble_chat_open: bool,
-    prev_panel: (MenuPanelSide, f64),
-    next_panel: (MenuPanelSide, f64),
-) -> bool {
-    apply_main_window_scale_inner(window, scale, bubble_chat_open, prev_panel, next_panel, true)
-}
-
 fn apply_main_window_scale_inner(
     window: &WebviewWindow,
     scale: f64,

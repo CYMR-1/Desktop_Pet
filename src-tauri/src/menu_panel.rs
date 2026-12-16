@@ -1,458 +1,731 @@
-//! 右键菜单净空与展开
+//! 独立右键菜单弹窗：窗口生命周期、屏幕定位与跨窗口状态同步
 //!
-//! 菜单不能盖住角色：展开时仅在角色旁边的**水平方向**为窗口长出一块专属净空，
-//! 收起时再还原；窗口高度与纵坐标全程保持不变（常态最小高度已覆盖完整主菜单），
-//! 从根源避免 Win32 向上扩高与 WebView2 异步重排之间的上下闪烁。
-//! 这里集中处理「往哪一侧长、长多少、什么时候收」，
-//! 避免同一套净空计算散落在命令、事件回调与尺寸回收逻辑里。
-//!
-//! 两条硬性约束：
-//! - 展开前必须先给前端「摆放预案」，让让位内边距与窗口尺寸变化在同一次布局中生效；
-//! - 收起是**被动路径**（失焦 / 隐藏 / 切角都会走到），`menu_open` 必须无条件清掉，
-//!   否则依赖它的防抢焦点与游戏上方保活会永久失效，只能重启恢复。
+//! 将桌面端右键菜单从透明主窗口拆分到独立的无边框透明置顶弹窗（`label = "menu"`）：
+//! - 主窗口在右键菜单开合全程 **零扩缩、零位移、零重排**，彻底消除右侧边缘展开时
+//!   Win32 窗口左移与 WebView2 `100vw` 重排异步错帧导致的「宠物向左闪烁」；
+//! - 同时避免主窗口缩扩期间过期视口布局上报污染夹紧，以及左键关闭菜单触发的坐标跳变。
 
-use tauri::{AppHandle, Manager, State, WebviewWindow};
+use std::sync::atomic::Ordering;
+use std::time::Duration;
 
-use crate::window_math::MenuPanelSide;
-use crate::window_size::apply_main_window_scale_for_menu_transition;
-use crate::{
-    compute_main_window_logical_size, ensure_window_label, refresh_main_window_no_activate,
-    PetWindowState, MENU_PANEL_EDGE_MARGIN, MENU_PANEL_WIDTH,
+use tauri::{
+    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Position, Size, State,
+    WebviewUrl, WebviewWindow, WebviewWindowBuilder,
 };
 
-/// 右键菜单展开布局（返回给前端）
-#[derive(Debug, Clone, serde::Serialize)]
+use crate::catalog;
+use crate::game_compat;
+use crate::position::resolve_visual_mapping;
+use crate::window_lifecycle::webview_additional_args;
+use crate::window_math::{InteractiveRect, MenuPanelSide, PhysicalBounds};
+use crate::{
+    ensure_window_label, refresh_main_window_no_activate, FlagResetGuard, PetWindowState,
+    APP_EXITING, MENU_PANEL_WIDTH, MENU_WINDOW_OPENING,
+};
+
+/// 独立菜单窗口四周预留的透明阴影净空（逻辑像素）
+pub(crate) const MENU_WINDOW_SHADOW_PAD: f64 = 12.0;
+/// 独立菜单窗口逻辑宽度（足够容纳切换角色子视图 192px 卡片与两侧 12px 阴影边距）
+pub(crate) const MENU_WINDOW_LOGICAL_WIDTH: f64 =
+    MENU_PANEL_WIDTH + MENU_WINDOW_SHADOW_PAD * 2.0;
+/// 独立菜单窗口逻辑高度（覆盖完整主菜单及底部阴影边距）
+pub(crate) const MENU_WINDOW_LOGICAL_HEIGHT: f64 = 440.0;
+/// 菜单卡片与角色可见轮廓之间的水平间距（逻辑像素）
+pub(crate) const MENU_PET_GAP: f64 = 6.0;
+/// 判断显示器某一侧是否够放菜单卡片时的安全边距（逻辑像素）
+pub(crate) const MENU_EDGE_MARGIN: f64 = 8.0;
+
+/// 菜单窗口角色主题色令牌
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ContextMenuLayout {
-    /// 菜单面板所在侧：`left` / `right` / `none`（两侧都放不下时退回「菜单覆盖角色」的旧行为）
-    pub side: String,
-    /// 为菜单展开的横向净空（逻辑像素，`none` 时为 0）
-    pub panel_width: f64,
+pub struct ContextMenuTheme {
+    pub accent: String,
+    pub accent_hover: String,
+    pub accent_soft: String,
+    pub accent_border: String,
 }
 
-impl ContextMenuLayout {
-    /// 未展开时的空布局
-    pub(crate) fn closed() -> Self {
-        Self {
-            side: MenuPanelSide::None.as_str().to_string(),
-            panel_width: 0.0,
-        }
-    }
-}
-
-/// 右键菜单摆放预案（纯查询，不改变窗口）
-///
-/// 前端必须**先**拿到侧向与「未展开菜单时的窗口宽度」，把让位内边距提前写进 DOM，
-/// 再触发展开；这样窗口尺寸变化与内边距会在同一次布局中生效，角色不会位移。
-#[derive(Debug, Clone, serde::Serialize)]
+/// 主窗口同步给菜单窗口的只读状态快照
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ContextMenuPlacement {
-    /// 菜单面板所在侧：`left` / `right` / `none`
+pub struct ContextMenuSnapshot {
+    pub current_pet_id: String,
+    pub always_on_top: bool,
+    pub passthrough_locked: bool,
+    pub lock_position: bool,
+    pub auto_walk_enabled: bool,
+    pub llm_enabled: bool,
+    pub supports_pixel_form: bool,
+    pub pixel_form: String,
+    pub pixel_form_phase: String,
+    pub pixel_flying: bool,
+    pub supports_frost_bell: bool,
+    pub frost_ritual_active: bool,
+    pub frost_focus_active: bool,
+    pub frost_focus_minutes: u32,
+    pub frost_focus_remaining_text: String,
+    pub theme: ContextMenuTheme,
+}
+
+/// 独立菜单窗口完整展示状态（供首次挂载水合与实时事件同步）
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextMenuPopupState {
+    pub open: bool,
     pub side: String,
-    /// 为菜单展开的横向净空（逻辑像素，`none` 时为 0）
-    pub panel_width: f64,
-    /// 未展开菜单时的窗口逻辑宽度（前端据此固定角色区域宽度）
-    pub nominal_width: f64,
+    pub cursor_y: f64,
+    pub request_seq: u64,
+    pub snapshot: ContextMenuSnapshot,
 }
 
-/// 纯几何决策：按未展开菜单时的名义窗口左右边界决定面板展开侧（优先右侧，其次左侧）
-///
-/// 若当前已处于展开态，先从当前窗口边界中扣除已展开的 `prev_panel_px`，
-/// 防止重复打开或查询预案时因「窗口自身已经占用了右侧净空」而误判翻转到另一侧导致瞬移。
-#[allow(clippy::too_many_arguments)]
-fn choose_menu_panel_side(
-    window_left: i64,
-    window_right: i64,
-    work_left: i64,
-    work_right: i64,
-    panel_px: i64,
-    margin_px: i64,
-    prev_side: MenuPanelSide,
-    prev_panel_px: i64,
-) -> MenuPanelSide {
-    let safe_prev_px = prev_panel_px.max(0);
-    let (nominal_left, nominal_right) = match prev_side {
-        MenuPanelSide::Right => (window_left, (window_right - safe_prev_px).max(window_left)),
-        MenuPanelSide::Left => ((window_left + safe_prev_px).min(window_right), window_right),
-        MenuPanelSide::None => (window_left, window_right),
-    };
-    let room_right = work_right - nominal_right - margin_px;
-    let room_left = nominal_left - work_left - margin_px;
-
-    // 面板当前已展开在左侧且左侧净空仍充足时保持左侧粘性，
-    // 防止连续右键期间因临界 1~2px 夹紧波动而翻侧横跳。
-    if prev_side == MenuPanelSide::Left && safe_prev_px > 0 && room_left >= panel_px {
-        return MenuPanelSide::Left;
-    }
-
-    if room_right >= panel_px {
-        MenuPanelSide::Right
-    } else if room_left >= panel_px {
-        MenuPanelSide::Left
-    } else {
-        MenuPanelSide::None
-    }
+/// 主窗口发起打开菜单的请求载荷
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenContextMenuRequest {
+    pub pet_rect: Option<InteractiveRect>,
+    pub cursor_x: f64,
+    pub cursor_y: f64,
+    pub request_seq: u64,
+    pub snapshot: ContextMenuSnapshot,
 }
 
-/// 计算打开菜单时的面板切换计划（同侧幂等复用，不重复触发缩扩）
+/// 独立菜单窗口发回主窗口的封闭动作枚举
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum ContextMenuAction {
+    TogglePixelForm,
+    TogglePixelFlight,
+    RingFrostBell,
+    ToggleFrostFocus,
+    SwitchPet {
+        #[serde(rename = "petId")]
+        pet_id: String,
+    },
+    ToggleAlwaysOnTop,
+    TogglePassthrough,
+    ToggleLockPosition,
+    ToggleAutoWalk,
+    ResetPosition,
+    OpenChat,
+    OpenBubbleChat,
+    OpenPetLibrary,
+    OpenSettings,
+    HidePet,
+    ExitApp,
+}
+
+/// 菜单窗口几何参数（物理像素）
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct MenuWindowGeometry {
+    pub width_px: u32,
+    pub height_px: u32,
+    pub gap_px: i32,
+    pub shadow_pad_px: i32,
+    pub edge_margin_px: i32,
+    pub panel_px: i32,
+}
+
+/// 独立菜单窗口屏幕定位结果
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct MenuOpenPlan {
-    side: MenuPanelSide,
-    panel_width: f64,
-    needs_resize: bool,
+pub(crate) struct ContextMenuWindowPlacement {
+    pub bounds: PhysicalBounds,
+    pub side: MenuPanelSide,
+    pub local_cursor_y: f64,
 }
 
-fn plan_menu_open_transition(
-    prev_side: MenuPanelSide,
-    prev_width: f64,
-    next_side: MenuPanelSide,
-    next_width: f64,
-) -> MenuOpenPlan {
-    let normalized_next_width = if next_side == MenuPanelSide::None {
-        0.0
-    } else {
-        next_width
-    };
-    let needs_resize =
-        next_side != prev_side || (normalized_next_width - prev_width).abs() > f64::EPSILON;
-    MenuOpenPlan {
-        side: next_side,
-        panel_width: normalized_next_width,
-        needs_resize,
+fn parse_menu_panel_side(raw: &str) -> MenuPanelSide {
+    match raw.trim() {
+        "left" => MenuPanelSide::Left,
+        "right" => MenuPanelSide::Right,
+        _ => MenuPanelSide::None,
     }
 }
 
-/// 按当前显示器工作区的可用空间决定菜单面板展开侧（优先右侧，其次左侧）
+/// 纯几何决策：根据角色可见轮廓、工作区与上一轮侧向计算独立菜单窗口的物理边界
 ///
-/// 只在水平方向申请净空，不改动窗口高度与顶边坐标，避免开/关右键菜单时宠物上下闪烁。
-pub(crate) fn resolve_menu_panel_layout(
-    window: &WebviewWindow,
+/// - 默认优先角色右侧，其次左侧；若上一轮已展开在左侧且左侧空间仍充足，保持左侧粘性；
+/// - `side == Right` 时卡片左缘紧贴 `pet_visual.right + gap`；
+/// - `side == Left` 时卡片右缘紧贴 `pet_visual.left - gap`（主视图 176px 与切换角色 192px 均不遮挡角色）；
+/// - 纵坐标夹紧在工作区内，并反推窗口内逻辑坐标 `local_cursor_y`。
+pub(crate) fn compute_context_menu_window_bounds(
+    pet_visual: PhysicalBounds,
+    cursor_px: (i32, i32),
+    work_area: PhysicalBounds,
+    dpi_scale: f64,
     prev_side: MenuPanelSide,
-    prev_width: f64,
-) -> (MenuPanelSide, f64) {
-    let (Ok(pos), Ok(size)) = (window.outer_position(), window.outer_size()) else {
-        return (MenuPanelSide::None, 0.0);
-    };
-    let monitor = window
-        .current_monitor()
-        .ok()
-        .flatten()
-        .or_else(|| window.primary_monitor().ok().flatten());
-    let Some(monitor) = monitor else {
-        return (MenuPanelSide::None, 0.0);
-    };
-
-    // 工作区与窗口位置均为物理像素，比较可用横向空间需按显示器 DPI 折算逻辑净空。
-    let dpi_scale = window.scale_factor().unwrap_or(1.0);
+    geometry: MenuWindowGeometry,
+) -> ContextMenuWindowPlacement {
     let safe_dpi = if dpi_scale.is_finite() && dpi_scale > 0.0 {
         dpi_scale
     } else {
         1.0
     };
-    let panel_px = (MENU_PANEL_WIDTH * safe_dpi).round().max(0.0) as i64;
-    let prev_panel_px = if prev_width > 0.0 {
-        (prev_width * safe_dpi).round().max(0.0) as i64
+    let work_left = i64::from(work_area.x);
+    let work_top = i64::from(work_area.y);
+    let work_right = work_left + i64::from(work_area.width);
+    let work_bottom = work_top + i64::from(work_area.height);
+
+    let pet_left = i64::from(pet_visual.x);
+    let pet_right = pet_left + i64::from(pet_visual.width);
+    let gap = i64::from(geometry.gap_px.max(0));
+    let shadow = i64::from(geometry.shadow_pad_px.max(0));
+    let margin = i64::from(geometry.edge_margin_px.max(0));
+    let required_panel = i64::from(geometry.panel_px.max(0));
+
+    let room_right = work_right - (pet_right + gap) - margin;
+    let room_left = (pet_left - gap) - work_left - margin;
+
+    let side = if prev_side == MenuPanelSide::Left && room_left >= required_panel {
+        MenuPanelSide::Left
+    } else if room_right >= required_panel {
+        MenuPanelSide::Right
+    } else if room_left >= required_panel {
+        MenuPanelSide::Left
     } else {
-        0
+        MenuPanelSide::None
     };
-    let margin_px = (MENU_PANEL_EDGE_MARGIN * safe_dpi).round().max(0.0) as i64;
 
-    let area = monitor.work_area();
-    let work_left = i64::from(area.position.x);
-    let work_right = work_left + i64::from(area.size.width);
-    let window_left = i64::from(pos.x);
-    let window_right = window_left + i64::from(size.width);
+    let menu_w = i64::from(geometry.width_px.max(1));
+    let menu_h = i64::from(geometry.height_px.max(1));
+    let desired_x = match side {
+        MenuPanelSide::Right => pet_right + gap - shadow,
+        MenuPanelSide::Left => pet_left - gap - (menu_w - shadow),
+        MenuPanelSide::None => i64::from(cursor_px.0) - shadow,
+    };
+    let max_x = work_right - menu_w;
+    let clamped_x = if max_x < work_left {
+        work_left
+    } else {
+        desired_x.clamp(work_left, max_x)
+    };
 
-    let side = choose_menu_panel_side(
-        window_left,
-        window_right,
-        work_left,
-        work_right,
-        panel_px,
-        margin_px,
-        prev_side,
-        prev_panel_px,
-    );
-    if side == MenuPanelSide::None {
-        return (MenuPanelSide::None, 0.0);
+    let desired_y = i64::from(cursor_px.1) - shadow;
+    let max_y = work_bottom - menu_h;
+    let clamped_y = if max_y < work_top {
+        work_top
+    } else {
+        desired_y.clamp(work_top, max_y)
+    };
+
+    let final_x = i32::try_from(clamped_x).unwrap_or(work_area.x);
+    let final_y = i32::try_from(clamped_y).unwrap_or(work_area.y);
+    let local_cursor_y = (f64::from(cursor_px.1) - f64::from(final_y)) / safe_dpi;
+
+    ContextMenuWindowPlacement {
+        bounds: PhysicalBounds {
+            x: final_x,
+            y: final_y,
+            width: geometry.width_px.max(1),
+            height: geometry.height_px.max(1),
+        },
+        side,
+        local_cursor_y,
     }
-
-    (side, MENU_PANEL_WIDTH)
 }
 
-/// 收起右键菜单面板并把窗口尺寸还原（失焦 / 隐藏等被动关闭路径共用）
-///
-/// 返回是否实际执行了一次尺寸回收（调用方可据此避免重复 apply）。
-pub(crate) fn collapse_menu_panel(app: &AppHandle, window: &WebviewWindow) -> bool {
-    let state = app.state::<PetWindowState>();
-    let (panel_side, panel_width, scale, bubble_chat_open, collapse_gen) = {
+/// 在异步工作线程中创建（或等待并发创建完成后复用）唯一独立右键菜单窗口
+fn create_menu_window_blocking(app: AppHandle) -> Result<WebviewWindow, String> {
+    if APP_EXITING.load(Ordering::SeqCst) {
+        return Err("应用正在退出".to_string());
+    }
+    if let Some(window) = app.get_webview_window("menu") {
+        return Ok(window);
+    }
+
+    if MENU_WINDOW_OPENING
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        for _ in 0..200 {
+            if let Some(window) = app.get_webview_window("menu") {
+                return Ok(window);
+            }
+            if !MENU_WINDOW_OPENING.load(Ordering::SeqCst) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if let Some(window) = app.get_webview_window("menu") {
+            return Ok(window);
+        }
+        if MENU_WINDOW_OPENING
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return Err("右键菜单窗口正在初始化，请稍后重试".to_string());
+        }
+    }
+    let _guard = FlagResetGuard(&MENU_WINDOW_OPENING);
+
+    if let Some(window) = app.get_webview_window("menu") {
+        return Ok(window);
+    }
+
+    let mut builder = WebviewWindowBuilder::new(
+        &app,
+        "menu",
+        WebviewUrl::App("index.html?window=menu".into()),
+    )
+    .title("Desktop Pet 菜单")
+    .decorations(false)
+    .transparent(true)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .shadow(false)
+    .resizable(false)
+    .visible(false)
+    .inner_size(MENU_WINDOW_LOGICAL_WIDTH, MENU_WINDOW_LOGICAL_HEIGHT);
+    if let Some(args) = webview_additional_args() {
+        builder = builder.additional_browser_args(&args);
+    }
+
+    let window = builder.build().map_err(|err| err.to_string())?;
+    let app_for_events = app.clone();
+    let win_for_events = window.clone();
+    window.on_window_event(move |event| match event {
+        tauri::WindowEvent::CloseRequested { api, .. } => {
+            if !APP_EXITING.load(Ordering::SeqCst) {
+                api.prevent_close();
+                let _ = win_for_events.hide();
+                hide_context_menu_window(&app_for_events);
+            }
+        }
+        tauri::WindowEvent::Focused(false) => {
+            hide_context_menu_window(&app_for_events);
+        }
+        _ => {}
+    });
+
+    Ok(window)
+}
+
+async fn ensure_menu_window(app: &AppHandle) -> Result<WebviewWindow, String> {
+    if let Some(window) = app.get_webview_window("menu") {
+        return Ok(window);
+    }
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || create_menu_window_blocking(app_handle))
+        .await
+        .map_err(|err| err.to_string())?
+}
+
+/// 无条件隐藏独立右键菜单窗口、同步清空后端状态并通知主窗口收起
+pub(crate) fn hide_context_menu_window(app: &AppHandle) {
+    if let Some(menu_window) = app.get_webview_window("menu") {
+        let _ = menu_window.hide();
+    }
+
+    let (was_open, closed_snapshot) = {
+        let state = app.state::<PetWindowState>();
         let mut guard = match state.inner.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        if !guard.menu_open
-            && guard.menu_panel_width <= 0.0
-            && guard.menu_panel_side == MenuPanelSide::None
-        {
-            return false;
-        }
-        let prev_side = guard.menu_panel_side;
-        let prev_width = guard.menu_panel_width;
-        let scale = guard.settings.scale;
-        let bubble_chat_open = guard.bubble_chat_open;
-
-        // 「菜单打开」标记必须无条件清掉：两侧都放不下时 `panel_width` 恒为 0，
-        // 若在这里提前返回，`menu_open` 会永久为 true —— 依赖它的
-        // `WS_EX_NOACTIVATE` 防抢焦点与游戏上方保活都会永久失效，只能重启恢复。
+        let was_open = guard.menu_open;
         guard.menu_open = false;
-        guard.menu_panel_width = 0.0;
         guard.menu_panel_side = MenuPanelSide::None;
-        if prev_side == MenuPanelSide::None || prev_width <= 0.0 {
-            return false;
-        }
+        guard.menu_panel_width = 0.0;
         guard.menu_generation = guard.menu_generation.saturating_add(1);
-        (
-            prev_side,
-            prev_width,
-            scale,
-            bubble_chat_open,
-            guard.menu_generation,
-        )
-    };
-
-    // 按旧面板侧把窗口收回常态尺寸（转换位置计算会固定对侧边缘，角色不会横向跳动）。
-    // 若收起期间有并发请求重新展开了新菜单（menu_generation 已变化或 menu_open 为 true），
-    // 绝不能把新菜单的 menu_panel_side 回滚到旧侧向。
-    let restored = apply_main_window_scale_for_menu_transition(
-        window,
-        scale,
-        bubble_chat_open,
-        (panel_side, panel_width),
-        (MenuPanelSide::None, 0.0),
-    );
-
-    let mut guard = match state.inner.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    if guard.menu_generation == collapse_gen && !guard.menu_open && !restored {
-        guard.menu_panel_side = panel_side;
-        guard.menu_panel_width = panel_width;
-    }
-    restored
-}
-
-/// 查询右键菜单摆放预案：菜单该放在角色哪一侧，以及未展开菜单时的窗口宽度
-#[tauri::command]
-pub(crate) fn get_context_menu_placement(
-    window: WebviewWindow,
-    state: State<'_, PetWindowState>,
-) -> Result<ContextMenuPlacement, String> {
-    ensure_window_label(&window, &["main"])?;
-    let (scale, bubble_chat_open, prev_side, prev_width) = {
-        let guard = match state.inner.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
+        let closed_snapshot = if let Some(snapshot) = guard.menu_state_snapshot.as_mut() {
+            snapshot.open = false;
+            Some(snapshot.clone())
+        } else {
+            None
         };
-        (
-            guard.settings.scale,
-            guard.bubble_chat_open,
-            guard.menu_panel_side,
-            guard.menu_panel_width,
-        )
+        (was_open, closed_snapshot)
     };
 
-    let (side, panel_width) = resolve_menu_panel_layout(&window, prev_side, prev_width);
-    let nominal_width = compute_main_window_logical_size(scale, bubble_chat_open, 0.0).0;
-
-    Ok(ContextMenuPlacement {
-        side: side.as_str().to_string(),
-        panel_width,
-        nominal_width,
-    })
+    refresh_main_window_no_activate(app);
+    if let Some(snapshot) = closed_snapshot {
+        let _ = app.emit_to("menu", "pet:menu-state", snapshot);
+    }
+    if was_open {
+        let _ = app.emit_to("main", "pet:menu-closed", ());
+    }
 }
 
-/// 同步右键菜单打开状态：打开时在角色旁边腾出菜单专属净空，并聚焦主窗口以便失焦自动关闭
+/// 收起右键菜单面板（失焦 / 隐藏 / 游戏兼容等被动关闭路径共用）
+///
+/// 菜单已迁移至独立弹窗，主窗口无需缩放尺寸，始终返回 `false`。
+pub(crate) fn collapse_menu_panel(app: &AppHandle, _window: &WebviewWindow) -> bool {
+    hide_context_menu_window(app);
+    false
+}
+
+/// 打开或原地刷新独立右键菜单弹窗（全程不改动主窗口位置与尺寸）
 #[tauri::command]
-pub(crate) fn set_context_menu_open(
-    open: bool,
+pub(crate) async fn open_context_menu_window(
+    request: OpenContextMenuRequest,
     window: WebviewWindow,
     app: AppHandle,
     state: State<'_, PetWindowState>,
-) -> Result<ContextMenuLayout, String> {
+) -> Result<(), String> {
     ensure_window_label(&window, &["main"])?;
 
-    let (scale, bubble_chat_open, prev_open, prev_side, prev_width) = {
-        let guard = match state.inner.lock() {
+    let (open_gen, prev_side) = {
+        let mut guard = match state.inner.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        (
-            guard.settings.scale,
-            guard.bubble_chat_open,
-            guard.menu_open,
-            guard.menu_panel_side,
-            guard.menu_panel_width,
-        )
+        guard.menu_generation = guard.menu_generation.saturating_add(1);
+        let prev_side = if guard.menu_open {
+            guard
+                .menu_state_snapshot
+                .as_ref()
+                .filter(|s| s.open)
+                .map(|s| parse_menu_panel_side(&s.side))
+                .unwrap_or(MenuPanelSide::None)
+        } else {
+            MenuPanelSide::None
+        };
+        (guard.menu_generation, prev_side)
     };
 
-    let layout = if open {
-        let (side, panel_width) = resolve_menu_panel_layout(&window, prev_side, prev_width);
-        let plan = plan_menu_open_transition(prev_side, prev_width, side, panel_width);
-        let open_gen = {
-            let mut guard = match state.inner.lock() {
-                Ok(guard) => guard,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            guard.menu_generation = guard.menu_generation.saturating_add(1);
-            guard.menu_open = true;
-            if plan.needs_resize {
-                guard.menu_panel_side = plan.side;
-                guard.menu_panel_width = plan.panel_width;
-            }
-            guard.menu_generation
-        };
-        if plan.needs_resize
-            && !apply_main_window_scale_for_menu_transition(
-                &window,
-                scale,
-                bubble_chat_open,
-                (prev_side, prev_width),
-                (plan.side, plan.panel_width),
-            )
-        {
-            let mut guard = match state.inner.lock() {
-                Ok(guard) => guard,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            if guard.menu_generation == open_gen {
-                guard.menu_open = prev_open;
-                guard.menu_panel_side = prev_side;
-                guard.menu_panel_width = prev_width;
-            }
-            return Err("调整右键菜单窗口尺寸失败".to_string());
-        }
-        ContextMenuLayout {
-            side: plan.side.as_str().to_string(),
-            panel_width: plan.panel_width,
-        }
+    let menu_window = ensure_menu_window(&app).await?;
+    if APP_EXITING.load(Ordering::SeqCst) {
+        return Ok(());
+    }
+
+    let monitor = window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| window.primary_monitor().ok().flatten())
+        .ok_or_else(|| "无法获取主窗口所在显示器工作区".to_string())?;
+    let dpi_raw = window.scale_factor().unwrap_or_else(|_| monitor.scale_factor());
+    let safe_dpi = if dpi_raw.is_finite() && dpi_raw > 0.0 {
+        dpi_raw
     } else {
-        collapse_menu_panel(&app, &window);
-        ContextMenuLayout::closed()
+        1.0
     };
+
+    let inner_pos = window.inner_position().map_err(|err| err.to_string())?;
+    let outer_pos = window.outer_position().map_err(|err| err.to_string())?;
+    let outer_size = window.outer_size().map_err(|err| err.to_string())?;
+    let cursor_px = (
+        (f64::from(inner_pos.x) + request.cursor_x * safe_dpi).round() as i32,
+        (f64::from(inner_pos.y) + request.cursor_y * safe_dpi).round() as i32,
+    );
+    let pet_visual = match request.pet_rect {
+        Some(rect)
+            if rect.x.is_finite()
+                && rect.y.is_finite()
+                && rect.width.is_finite()
+                && rect.height.is_finite()
+                && rect.width > 0.0
+                && rect.height > 0.0 =>
+        {
+            resolve_visual_mapping(&window, safe_dpi, rect)?.visual
+        }
+        _ => PhysicalBounds {
+            x: outer_pos.x,
+            y: outer_pos.y,
+            width: outer_size.width.max(1),
+            height: outer_size.height.max(1),
+        },
+    };
+
+    let area = monitor.work_area();
+    let work_area = PhysicalBounds {
+        x: area.position.x,
+        y: area.position.y,
+        width: area.size.width,
+        height: area.size.height,
+    };
+    let geometry = MenuWindowGeometry {
+        width_px: (MENU_WINDOW_LOGICAL_WIDTH * safe_dpi).round().max(1.0) as u32,
+        height_px: (MENU_WINDOW_LOGICAL_HEIGHT * safe_dpi).round().max(1.0) as u32,
+        gap_px: (MENU_PET_GAP * safe_dpi).round().max(0.0) as i32,
+        shadow_pad_px: (MENU_WINDOW_SHADOW_PAD * safe_dpi).round().max(0.0) as i32,
+        edge_margin_px: (MENU_EDGE_MARGIN * safe_dpi).round().max(0.0) as i32,
+        panel_px: (MENU_PANEL_WIDTH * safe_dpi).round().max(0.0) as i32,
+    };
+    let placement = compute_context_menu_window_bounds(
+        pet_visual,
+        cursor_px,
+        work_area,
+        safe_dpi,
+        prev_side,
+        geometry,
+    );
+
+    let popup_state = ContextMenuPopupState {
+        open: true,
+        side: placement.side.as_str().to_string(),
+        cursor_y: placement.local_cursor_y,
+        request_seq: request.request_seq,
+        snapshot: request.snapshot,
+    };
+
+    {
+        let mut guard = match state.inner.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        // 若首次建窗期间主窗口触发了失焦/隐藏/显式关闭，丢弃本次过时打开请求
+        if guard.menu_generation != open_gen {
+            return Ok(());
+        }
+        guard.menu_open = true;
+        guard.menu_panel_side = MenuPanelSide::None;
+        guard.menu_panel_width = 0.0;
+        guard.menu_state_snapshot = Some(popup_state.clone());
+    }
 
     refresh_main_window_no_activate(&app);
-    if open {
-        let _ = window.set_focus();
+    let _ = app.emit_to("menu", "pet:menu-state", &popup_state);
+
+    if !game_compat::set_window_bounds_atomic(
+        &menu_window,
+        placement.bounds.x,
+        placement.bounds.y,
+        placement.bounds.width as i32,
+        placement.bounds.height as i32,
+    ) {
+        let _ = menu_window.set_size(Size::Physical(PhysicalSize::new(
+            placement.bounds.width,
+            placement.bounds.height,
+        )));
+        let _ = menu_window.set_position(Position::Physical(PhysicalPosition::new(
+            placement.bounds.x,
+            placement.bounds.y,
+        )));
     }
-    Ok(layout)
+
+    // 跨异构 DPI 显示器首次移动后系统可能按目标屏重算外框尺寸，核验并在偏差时补发一次原子定位
+    let drifted = match (menu_window.outer_position(), menu_window.outer_size()) {
+        (Ok(pos), Ok(size)) => {
+            (pos.x - placement.bounds.x).abs() > 2
+                || (pos.y - placement.bounds.y).abs() > 2
+                || (i64::from(size.width) - i64::from(placement.bounds.width)).abs() > 2
+                || (i64::from(size.height) - i64::from(placement.bounds.height)).abs() > 2
+        }
+        _ => false,
+    };
+    if drifted {
+        let _ = game_compat::set_window_bounds_atomic(
+            &menu_window,
+            placement.bounds.x,
+            placement.bounds.y,
+            placement.bounds.width as i32,
+            placement.bounds.height as i32,
+        );
+    }
+
+    let _ = menu_window.set_always_on_top(true);
+    let _ = menu_window.show();
+    let _ = menu_window.set_focus();
+    Ok(())
+}
+
+/// 菜单打开期间由主窗口同步最新设置/状态快照到独立菜单窗口
+#[tauri::command]
+pub(crate) fn update_context_menu_state(
+    snapshot: ContextMenuSnapshot,
+    window: WebviewWindow,
+    app: AppHandle,
+    state: State<'_, PetWindowState>,
+) -> Result<(), String> {
+    ensure_window_label(&window, &["main"])?;
+    let next_state = {
+        let mut guard = match state.inner.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if !guard.menu_open {
+            return Ok(());
+        }
+        match guard.menu_state_snapshot.as_mut() {
+            Some(current) => {
+                current.snapshot = snapshot;
+                current.open = true;
+                Some(current.clone())
+            }
+            None => None,
+        }
+    };
+    if let Some(payload) = next_state {
+        let _ = app.emit_to("menu", "pet:menu-state", payload);
+    }
+    Ok(())
+}
+
+/// 显式关闭独立右键菜单窗口（允许 `main` 与 `menu` 窗口调用）
+#[tauri::command]
+pub(crate) fn close_context_menu_window(
+    window: WebviewWindow,
+    app: AppHandle,
+) -> Result<(), String> {
+    ensure_window_label(&window, &["main", "menu"])?;
+    hide_context_menu_window(&app);
+    Ok(())
+}
+
+/// 独立菜单窗口首次挂载时拉取最新展示快照（防止早于事件订阅发出的初始状态丢失）
+#[tauri::command]
+pub(crate) fn get_context_menu_state(
+    window: WebviewWindow,
+    state: State<'_, PetWindowState>,
+) -> Result<Option<ContextMenuPopupState>, String> {
+    ensure_window_label(&window, &["menu"])?;
+    let guard = match state.inner.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    Ok(guard.menu_state_snapshot.clone())
+}
+
+/// 将独立菜单窗口的用户操作转发回主窗口执行
+#[tauri::command]
+pub(crate) fn dispatch_context_menu_action(
+    action: ContextMenuAction,
+    window: WebviewWindow,
+    app: AppHandle,
+) -> Result<(), String> {
+    ensure_window_label(&window, &["menu"])?;
+    if let ContextMenuAction::SwitchPet { ref pet_id } = action {
+        if !catalog::is_valid_pet_id(pet_id) {
+            return Err(format!("未知角色 \"{pet_id}\""));
+        }
+    }
+    let _ = app.emit_to("main", "pet:menu-action", action);
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{choose_menu_panel_side, plan_menu_open_transition, MenuOpenPlan};
-    use crate::window_math::MenuPanelSide;
+    use super::{
+        compute_context_menu_window_bounds, MenuWindowGeometry, MENU_EDGE_MARGIN, MENU_PET_GAP,
+        MENU_WINDOW_LOGICAL_HEIGHT, MENU_WINDOW_LOGICAL_WIDTH, MENU_WINDOW_SHADOW_PAD,
+    };
+    use crate::window_math::{MenuPanelSide, PhysicalBounds};
+    use crate::MENU_PANEL_WIDTH;
 
-    #[test]
-    fn choose_menu_panel_side_deducts_existing_panel_width_when_already_open() {
-        // 工作区 [0, 1000]，未展开窗口 [700, 960] 占 260px，展开右侧 192px 后变成 [700, 1152]（或靠边 [540, 992]）
-        // 靠边 [540, 992] 已展开右侧面板 192px：未展开名义窗口为 [540, 800]
-        // 若不扣除 prev_panel_px=192，room_right = 1000 - 992 - 10 = -2 < 192 会翻转到左侧；
-        // 扣除后 room_right = 1000 - 800 - 10 = 190 < 192 → 试改 [530, 982]（留白 18px）：
-        // 扣除后 nominal_right = 790 -> room_right = 1000 - 790 - 10 = 200 >= 192，保持右侧不翻转！
-        assert_eq!(
-            choose_menu_panel_side(530, 982, 0, 1000, 192, 10, MenuPanelSide::Right, 192),
-            MenuPanelSide::Right
-        );
-
-        // 左侧已展开态 [10, 462]（名义窗口 [202, 462]，右侧若空间不足则保持左侧）：
-        // 假设工作区 [0, 600]，nominal_right=462 -> room_right=128<192，nominal_left=202 -> room_left=192>=192
-        assert_eq!(
-            choose_menu_panel_side(10, 462, 0, 600, 192, 10, MenuPanelSide::Left, 192),
-            MenuPanelSide::Left
-        );
-    }
-
-    #[test]
-    fn right_edge_repeated_right_clicks_stay_sticky_left_across_dpi_and_overhang() {
-        // 1920 工作区右侧停靠/贴边（包含透明留白探出 work_right 的情况），覆盖 1.0x/1.25x/1.5x/2.0x DPI
-        for dpi in [1.0_f64, 1.25, 1.5, 2.0] {
-            let work_right = (1920.0 * dpi).round() as i64;
-            let nominal_w = (260.0 * dpi).round() as i64;
-            let panel_px = (192.0 * dpi).round() as i64;
-            let margin_px = (10.0 * dpi).round() as i64;
-            let overhang = (14.0 * dpi).round() as i64;
-
-            // 首次打开：名义窗口右侧探出 work_right 14px，右侧无空间，判定展开到 Left
-            let nominal_right = work_right + overhang;
-            let nominal_left = nominal_right - nominal_w;
-            let first = choose_menu_panel_side(
-                nominal_left,
-                nominal_right,
-                0,
-                work_right,
-                panel_px,
-                margin_px,
-                MenuPanelSide::None,
-                0,
-            );
-            assert_eq!(first, MenuPanelSide::Left);
-
-            // 展开 Left 后窗口左边界向左扩宽 panel_px：连续第二次、第三次右键必须稳定保持 Left
-            let expanded_left = nominal_left - panel_px;
-            let repeated = choose_menu_panel_side(
-                expanded_left,
-                nominal_right,
-                0,
-                work_right,
-                panel_px,
-                margin_px,
-                MenuPanelSide::Left,
-                panel_px,
-            );
-            assert_eq!(repeated, MenuPanelSide::Left);
+    fn make_geometry(dpi: f64) -> MenuWindowGeometry {
+        MenuWindowGeometry {
+            width_px: (MENU_WINDOW_LOGICAL_WIDTH * dpi).round() as u32,
+            height_px: (MENU_WINDOW_LOGICAL_HEIGHT * dpi).round() as u32,
+            gap_px: (MENU_PET_GAP * dpi).round() as i32,
+            shadow_pad_px: (MENU_WINDOW_SHADOW_PAD * dpi).round() as i32,
+            edge_margin_px: (MENU_EDGE_MARGIN * dpi).round() as i32,
+            panel_px: (MENU_PANEL_WIDTH * dpi).round() as i32,
         }
-
-        // 临界边界粘性：已展开 Left 且左侧空间充足时，即使名义窗口被微调向内使得右侧恰好够放，
-        // 仍保持 Left 不翻侧；仅当左侧空间确实不足时才允许切到 Right。
-        assert_eq!(
-            choose_menu_panel_side(500, 952, 0, 1160, 192, 10, MenuPanelSide::Left, 192),
-            MenuPanelSide::Left
-        );
-        assert_eq!(
-            choose_menu_panel_side(0, 452, 0, 1000, 192, 10, MenuPanelSide::Left, 192),
-            MenuPanelSide::Right
-        );
     }
 
     #[test]
-    fn plan_menu_open_transition_skips_resize_when_side_and_width_unchanged() {
-        // 右侧边缘连续右键重入：Left(192) -> Left(192) 不触发任何窗口缩扩
+    fn standalone_menu_opens_left_at_right_edge_and_clamps_bottom_across_dpis() {
+        for dpi in [1.0_f64, 1.5, 2.0] {
+            let work = PhysicalBounds {
+                x: 0,
+                y: 0,
+                width: (1920.0 * dpi).round() as u32,
+                height: (1040.0 * dpi).round() as u32,
+            };
+            let geom = make_geometry(dpi);
+            // 角色贴右边缘（含透明留白探出屏幕右缘 14px，角色视觉右缘正好在 work_right）
+            let pet_w = (140.0 * dpi).round() as u32;
+            let pet_h = (180.0 * dpi).round() as u32;
+            let pet_x = work.x + work.width as i32 - pet_w as i32 + (14.0 * dpi).round() as i32;
+            let pet_y = work.y + work.height as i32 - pet_h as i32;
+            let pet = PhysicalBounds {
+                x: pet_x,
+                y: pet_y,
+                width: pet_w,
+                height: pet_h,
+            };
+            let cursor = (pet_x + (40.0 * dpi).round() as i32, pet_y + (110.0 * dpi).round() as i32);
+
+            let first = compute_context_menu_window_bounds(
+                pet,
+                cursor,
+                work,
+                dpi,
+                MenuPanelSide::None,
+                geom,
+            );
+            assert_eq!(first.side, MenuPanelSide::Left);
+            // 卡片右边界 = bounds.x + bounds.width - shadow_pad_px，应严格等于 pet.x - gap_px
+            let card_right = first.bounds.x + first.bounds.width as i32 - geom.shadow_pad_px;
+            assert_eq!(card_right, pet.x - geom.gap_px);
+            // 贴底时窗口底边不得超出工作区，并保持相对鼠标的局部纵坐标
+            assert_eq!(first.bounds.y + first.bounds.height as i32, work.height as i32);
+            let expected_local_y = f64::from(cursor.1 - first.bounds.y) / dpi;
+            assert!((first.local_cursor_y - expected_local_y).abs() < 0.01);
+
+            // 连续右键时保持 Left 粘性与完全一致的窗口定位
+            let second = compute_context_menu_window_bounds(
+                pet,
+                cursor,
+                work,
+                dpi,
+                MenuPanelSide::Left,
+                geom,
+            );
+            assert_eq!(second, first);
+        }
+    }
+
+    #[test]
+    fn standalone_menu_supports_negative_secondary_monitor_and_sticky_left() {
+        let secondary = PhysicalBounds {
+            x: -1920,
+            y: -200,
+            width: 1920,
+            height: 1040,
+        };
+        let geom = make_geometry(1.0);
+        // 副屏右边界 x = 0：角色贴副屏右缘
+        let pet_right_edge = PhysicalBounds {
+            x: -150,
+            y: 400,
+            width: 140,
+            height: 180,
+        };
+        let right_edge_place = compute_context_menu_window_bounds(
+            pet_right_edge,
+            (-80, 480),
+            secondary,
+            1.0,
+            MenuPanelSide::None,
+            geom,
+        );
+        assert_eq!(right_edge_place.side, MenuPanelSide::Left);
         assert_eq!(
-            plan_menu_open_transition(MenuPanelSide::Left, 192.0, MenuPanelSide::Left, 192.0),
-            MenuOpenPlan {
-                side: MenuPanelSide::Left,
-                panel_width: 192.0,
-                needs_resize: false,
-            }
+            right_edge_place.bounds.x + right_edge_place.bounds.width as i32 - geom.shadow_pad_px,
+            pet_right_edge.x - geom.gap_px
+        );
+        assert!(right_edge_place.bounds.x >= secondary.x);
+
+        // 副屏居中：首次优先右侧，卡片左缘紧贴角色右缘 + gap
+        let pet_center = PhysicalBounds {
+            x: -1000,
+            y: 300,
+            width: 140,
+            height: 180,
+        };
+        let center_place = compute_context_menu_window_bounds(
+            pet_center,
+            (-930, 360),
+            secondary,
+            1.0,
+            MenuPanelSide::None,
+            geom,
+        );
+        assert_eq!(center_place.side, MenuPanelSide::Right);
+        assert_eq!(
+            center_place.bounds.x + geom.shadow_pad_px,
+            pet_center.x + pet_center.width as i32 + geom.gap_px
         );
 
-        // 首次展开、跨侧切换与退回 None 必须执行窗口尺寸同步
-        assert!(
-            plan_menu_open_transition(MenuPanelSide::None, 0.0, MenuPanelSide::Left, 192.0)
-                .needs_resize
+        // 临界粘性：上一轮已展开在 Left 且左侧仍够放时，不轻易翻到右侧
+        let sticky_left = compute_context_menu_window_bounds(
+            pet_center,
+            (-930, 360),
+            secondary,
+            1.0,
+            MenuPanelSide::Left,
+            geom,
         );
-        assert!(
-            plan_menu_open_transition(MenuPanelSide::Left, 192.0, MenuPanelSide::Right, 192.0)
-                .needs_resize
-        );
-        assert_eq!(
-            plan_menu_open_transition(MenuPanelSide::Left, 192.0, MenuPanelSide::None, 192.0),
-            MenuOpenPlan {
-                side: MenuPanelSide::None,
-                panel_width: 0.0,
-                needs_resize: true,
-            }
-        );
+        assert_eq!(sticky_left.side, MenuPanelSide::Left);
     }
 }

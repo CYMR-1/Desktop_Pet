@@ -16,6 +16,9 @@ export const MENU_VIEWPORT_PADDING = 8;
 /** 菜单与角色轮廓之间的间距（逻辑像素）：紧挨但不重叠 */
 export const MENU_PET_GAP = 6;
 
+/** 独立菜单窗口四周预留的透明阴影边距（逻辑像素） */
+export const MENU_WINDOW_SHADOW_PADDING = 12;
+
 /** 收起菜单后等待视口缩回常态宽度的像素容差（逻辑像素，吸收 DPI 舍入误差） */
 export const MENU_VIEWPORT_SETTLE_TOLERANCE_PX = 2;
 
@@ -145,6 +148,39 @@ export function resolveMenuPosition(input: MenuPositionInput): {
   }
 
   return clampMenuPosition(cursorX, cursorY, width, height, viewportWidth, viewportHeight);
+}
+
+/** 独立菜单弹窗内的卡片定位输入 */
+export interface StandaloneMenuPositionInput {
+  cursorY: number;
+  width: number;
+  height: number;
+  viewportWidth: number;
+  viewportHeight: number;
+  panelSide: MenuPanelSide;
+}
+
+/**
+ * 解析独立右键菜单弹窗内的卡片坐标
+ *
+ * - `panelSide === "left"` 时右对齐（`viewportWidth - width - 12`），使主菜单（176px）与
+ *   切换角色子视图（192px）的右缘始终紧贴角色左轮廓（间隔 6px）而不跳位；
+ * - 其余情况左对齐到 `12px`；
+ * - 纵坐标夹紧在 `[12, viewportHeight - height - 12]` 内防止越界裁切。
+ */
+export function resolveStandaloneMenuPosition(
+  input: StandaloneMenuPositionInput
+): { left: number; top: number } {
+  const pad = MENU_WINDOW_SHADOW_PADDING;
+  const maxLeft = input.viewportWidth - input.width - pad;
+  const left =
+    input.panelSide === "left" ? clampRange(maxLeft, pad, maxLeft) : pad;
+  const top = clampRange(
+    input.cursorY,
+    pad,
+    input.viewportHeight - input.height - pad
+  );
+  return { left, top };
 }
 
 /**

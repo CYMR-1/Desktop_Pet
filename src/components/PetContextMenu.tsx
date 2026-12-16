@@ -1,5 +1,10 @@
 import { forwardRef, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { resolveMenuPosition, type MenuAnchorRect, type MenuPanelSide } from "../core/menuLayout";
+import {
+  resolveMenuPosition,
+  resolveStandaloneMenuPosition,
+  type MenuAnchorRect,
+  type MenuPanelSide,
+} from "../core/menuLayout";
 import {
   PET_CATEGORIES,
   getCategoryCounts,
@@ -12,6 +17,12 @@ interface PetContextMenuProps {
   open: boolean;
   x: number;
   y: number;
+  /** 是否运行在独立菜单弹窗中（启用按弹窗视口左右对齐与独立边距定位） */
+  standaloneWindow?: boolean;
+  /** 独立菜单弹窗当前视口宽度（缺省读取 `window.innerWidth`） */
+  viewportWidth?: number;
+  /** 独立菜单弹窗当前视口高度（缺省读取 `window.innerHeight`） */
+  viewportHeight?: number;
   /** 后端为菜单腾出的面板所在侧；`none` 表示空间不足、按光标位置显示 */
   panelSide: MenuPanelSide;
   /** 面板横向净空（逻辑像素） */
@@ -60,7 +71,7 @@ type MenuView = "main" | "pets";
 const MENU_ESTIMATED_WIDTH = 176;
 const MENU_ESTIMATED_HEIGHT = 384;
 
-/** 以当前视口尺寸调用纯定位函数（视口尺寸只在浏览器环境可得） */
+/** 以当前视口尺寸调用纯定位函数（区分独立弹窗与主窗口内联降级模式） */
 function computeMenuPosition(
   x: number,
   y: number,
@@ -68,15 +79,28 @@ function computeMenuPosition(
   height: number,
   panelSide: MenuPanelSide,
   panelWidth: number,
-  petRect: MenuAnchorRect | null
+  petRect: MenuAnchorRect | null,
+  standaloneWindow: boolean,
+  viewportWidth: number,
+  viewportHeight: number
 ): { left: number; top: number } {
+  if (standaloneWindow) {
+    return resolveStandaloneMenuPosition({
+      cursorY: y,
+      width,
+      height,
+      viewportWidth,
+      viewportHeight,
+      panelSide,
+    });
+  }
   return resolveMenuPosition({
     cursorX: x,
     cursorY: y,
     width,
     height,
-    viewportWidth: window.innerWidth,
-    viewportHeight: window.innerHeight,
+    viewportWidth,
+    viewportHeight,
     panelSide,
     panelWidth,
     petRect,
@@ -90,6 +114,9 @@ export const PetContextMenu = forwardRef<HTMLDivElement, PetContextMenuProps>(
       open,
       x,
       y,
+      standaloneWindow = false,
+      viewportWidth,
+      viewportHeight,
       panelSide,
       panelWidth,
       getPetRect,
@@ -140,6 +167,9 @@ export const PetContextMenu = forwardRef<HTMLDivElement, PetContextMenuProps>(
       selectedCategory: "all" | PetCategoryId;
       side: MenuPanelSide;
       panelWidth: number;
+      standaloneWindow: boolean;
+      viewportWidth: number;
+      viewportHeight: number;
       left: number;
       top: number;
     } | null>(null);
@@ -180,6 +210,11 @@ export const PetContextMenu = forwardRef<HTMLDivElement, PetContextMenuProps>(
       prevOpenRef.current = open;
     }, [open]);
 
+    const effectiveViewportWidth =
+      viewportWidth ?? (typeof window !== "undefined" ? window.innerWidth : 0);
+    const effectiveViewportHeight =
+      viewportHeight ?? (typeof window !== "undefined" ? window.innerHeight : 0);
+
     const estimatedPos = computeMenuPosition(
       x,
       y,
@@ -187,18 +222,24 @@ export const PetContextMenu = forwardRef<HTMLDivElement, PetContextMenuProps>(
       MENU_ESTIMATED_HEIGHT,
       panelSide,
       panelWidth,
-      getPetRect()
+      standaloneWindow ? null : getPetRect(),
+      standaloneWindow,
+      effectiveViewportWidth,
+      effectiveViewportHeight
     );
     const displayPos =
       measuredPos &&
       measuredPos.x === x &&
       measuredPos.y === y &&
       measuredPos.side === panelSide &&
-      measuredPos.panelWidth === panelWidth
+      measuredPos.panelWidth === panelWidth &&
+      measuredPos.standaloneWindow === standaloneWindow &&
+      measuredPos.viewportWidth === effectiveViewportWidth &&
+      measuredPos.viewportHeight === effectiveViewportHeight
         ? { left: measuredPos.left, top: measuredPos.top }
         : estimatedPos;
 
-    // 挂载及切换视图/分类后用真实 DOM 尺寸重新夹紧定位，防止被主窗口裁切
+    // 挂载及切换视图/分类后用真实 DOM 尺寸重新夹紧定位，防止被窗口裁切
     useLayoutEffect(() => {
       if (!open) {
         return;
@@ -216,7 +257,10 @@ export const PetContextMenu = forwardRef<HTMLDivElement, PetContextMenuProps>(
         height,
         panelSide,
         panelWidth,
-        getPetRect()
+        standaloneWindow ? null : getPetRect(),
+        standaloneWindow,
+        effectiveViewportWidth,
+        effectiveViewportHeight
       );
       setMeasuredPos((prev) => {
         if (
@@ -227,6 +271,9 @@ export const PetContextMenu = forwardRef<HTMLDivElement, PetContextMenuProps>(
           prev.selectedCategory === selectedCategory &&
           prev.side === panelSide &&
           prev.panelWidth === panelWidth &&
+          prev.standaloneWindow === standaloneWindow &&
+          prev.viewportWidth === effectiveViewportWidth &&
+          prev.viewportHeight === effectiveViewportHeight &&
           prev.left === next.left &&
           prev.top === next.top
         ) {
@@ -239,6 +286,9 @@ export const PetContextMenu = forwardRef<HTMLDivElement, PetContextMenuProps>(
           selectedCategory,
           side: panelSide,
           panelWidth,
+          standaloneWindow,
+          viewportWidth: effectiveViewportWidth,
+          viewportHeight: effectiveViewportHeight,
           left: next.left,
           top: next.top,
         };
@@ -251,6 +301,9 @@ export const PetContextMenu = forwardRef<HTMLDivElement, PetContextMenuProps>(
       selectedCategory,
       panelSide,
       panelWidth,
+      standaloneWindow,
+      effectiveViewportWidth,
+      effectiveViewportHeight,
       getPetRect,
       supportsPixelForm,
       pixelForm,
